@@ -6,7 +6,7 @@ import logging
 
 from telegram import Update
 from telegram.constants import ParseMode
-from telegram.ext import ContextTypes
+from telegram.ext import ApplicationHandlerStop, ContextTypes
 
 from admin import handle_admin_photo, handle_admin_text
 from config import is_admin
@@ -14,6 +14,27 @@ from handlers import nokos as nokos_handlers, user as user_handlers
 from keyboards import admin_kb, menus, nokos_kb
 
 logger = logging.getLogger(__name__)
+
+
+async def dedup_update(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Proses satu ``update_id`` Telegram tepat satu kali.
+
+    Dijalankan di grup -1 dan bertahan setelah restart karena dicatat di
+    database. Update yang sama (retry Telegram, polling ganda, atau dua
+    instance pada periode pendek) dihentikan sebelum handler mana pun.
+    """
+
+    db = context.application.bot_data.get("db")
+    if db is None:
+        return
+    try:
+        first_time = await db.claim_update(update.update_id)
+    except Exception:  # noqa: BLE001 - jangan blokir bot karena DB sibuk
+        logger.exception("Gagal mencatat update %s.", update.update_id)
+        return
+    if not first_time:
+        logger.info("Update %s sudah pernah diproses; diabaikan.", update.update_id)
+        raise ApplicationHandlerStop
 
 
 async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

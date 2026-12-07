@@ -128,21 +128,46 @@ CREDENTIAL_ERROR_WORDS = (
 )
 
 
+def _normalized(message: str) -> str:
+    """Huruf kecil, tanpa tanda hubung/garis bawah, spasi dirapikan."""
+
+    return " ".join(
+        str(message or "").lower().replace("-", " ").replace("_", " ").split()
+    )
+
+
+def is_timestamp_error(message: str) -> bool:
+    """True bila DOKU menolak request karena ``Request-Timestamp`` melenceng.
+
+    Kesalahan ini terjadi sebelum signature diperiksa, jadi TIDAK boleh
+    dianggap sebagai bukti bahwa Client ID/Secret Key valid.
+    """
+
+    normalized = _normalized(message)
+    return (
+        "request timestamp" in normalized
+        or "timestamp is not in" in normalized
+        or "not in +- 60 second" in normalized
+    )
+
+
 def credentials_accepted(status_code: int, message: str) -> bool:
     """Tafsirkan balasan DOKU saat tes kredensial.
 
     Hanya 401/403 atau pesan yang menyebut Client ID/signature/API key yang
     dianggap kredensial ditolak. HTTP 400 lain (misalnya format invoice uji
     tidak dikenal) berarti signature sudah diterima, dan 404 hanya berarti
-    invoice uji tidak ada. Tanda hubung dinormalisasi lebih dulu supaya
-    ``Invalid Client-Id`` terbaca sama dengan ``invalid client id``.
+    invoice uji tidak ada. Penolakan karena ``Request-Timestamp`` di luar
+    ±60 detik juga dianggap belum lolos: DOKU berhenti di pemeriksaan waktu,
+    sehingga signature belum diverifikasi. Tanda hubung dinormalisasi lebih
+    dulu supaya ``Invalid Client-Id`` terbaca sama dengan ``invalid client id``.
     """
 
     if status_code in (401, 403):
         return False
-    normalized = " ".join(
-        str(message or "").lower().replace("-", " ").replace("_", " ").split()
-    )
+    if is_timestamp_error(message):
+        return False
+    normalized = _normalized(message)
     if any(word in normalized for word in CREDENTIAL_ERROR_WORDS):
         return False
     return True
@@ -151,18 +176,21 @@ def credentials_accepted(status_code: int, message: str) -> bool:
 def is_client_id_error(message: str) -> bool:
     """True bila pesan DOKU menunjuk Client ID yang tidak dikenali."""
 
-    normalized = " ".join(
-        str(message or "").lower().replace("-", " ").replace("_", " ").split()
-    )
+    normalized = _normalized(message)
     return "client id" in normalized or "clientid" in normalized
 
 
 def credential_hint(message: str) -> str:
     """Saran perbaikan saat DOKU menolak Client ID atau signature."""
 
-    normalized = " ".join(
-        str(message or "").lower().replace("-", " ").replace("_", " ").split()
-    )
+    normalized = _normalized(message)
+    if is_timestamp_error(message):
+        return (
+            "Jam server/perangkat bot melenceng lebih dari 60 detik dari jam "
+            "DOKU. Sinkronkan jam dulu (Android: Set time automatically; VPS: "
+            "timedatectl set-ntp true), lalu tekan ✅ Tes Kredensial DOKU lagi. "
+            "Selama jam belum benar, status kredensial belum bisa dipastikan."
+        )
     if is_client_id_error(message):
         return (
             "Client ID tidak dikenali DOKU untuk mode yang dipakai. Client ID "

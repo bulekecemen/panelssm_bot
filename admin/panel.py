@@ -1179,7 +1179,24 @@ async def _test_doku_credentials(
                 "yang sesuai (sandbox.doku.com atau dashboard.doku.com) dan "
                 "pastikan akun sudah mengaktifkan DOKU Checkout."
             )
-    if result["ok"]:
+    if doku_service.is_timestamp_error(result["message"]):
+        text = (
+            "🧪 <b>Tes Kredensial DOKU</b>\n\n"
+            f"Mode: <b>{mode}</b>\n"
+            f"Endpoint: <code>{esc(client.base_url)}</code>\n"
+            f"{id_line}"
+            f"HTTP: {code}\n\n"
+            "⏱️ <b>Jam perangkat bot melenceng.</b> Pesan dari DOKU:\n"
+            f"<pre>{message}</pre>\n\n"
+            "DOKU menolak request karena <code>Request-Timestamp</code> di luar "
+            "±60 detik, jadi signature belum diperiksa. Hasil ini <b>belum "
+            "membuktikan Client ID/Secret Key valid</b>.\n\n"
+            "Sinkronkan jam lalu tes lagi:\n"
+            "• Android/Termux: Pengaturan → Tanggal & waktu → aktifkan "
+            "<i>Set time automatically</i>, cek dengan <code>date -u</code>.\n"
+            "• VPS: <code>sudo timedatectl set-ntp true</code>."
+        )
+    elif result["ok"]:
         text = (
             "🧪 <b>Tes Kredensial DOKU</b>\n\n"
             f"Mode: <b>{mode}</b>\n"

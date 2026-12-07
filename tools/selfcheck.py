@@ -24,8 +24,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from database import Database  # noqa: E402
-from services import catalog, orders as order_service, pricing, smm_api  # noqa: E402
-from utils import validators  # noqa: E402
+from services import catalog, doku, orders as order_service, pricing, smm_api  # noqa: E402
+from utils import flags, validators  # noqa: E402
 from utils.helpers import utc_iso  # noqa: E402
 
 PASSED = 0
@@ -527,6 +527,96 @@ async def run() -> None:
             )
         finally:
             smm_api.httpx.AsyncClient = original_client
+
+        # ------------------------------------------------- anti-duplikasi update
+        print("\n[10] Anti-duplikasi update & kredensial DOKU")
+        check(await db.claim_update(424242) is True, "update baru berhasil diklaim")
+        check(
+            await db.claim_update(424242) is False,
+            "update yang sama ditolak saat diproses ulang",
+        )
+        reopened = Database(db.path)
+        await reopened.connect()
+        try:
+            check(
+                await reopened.claim_update(424242) is False,
+                "dedup update bertahan setelah koneksi dibuka ulang (restart)",
+            )
+            check(
+                await reopened.claim_event("doku:INV-1:paid") is True
+                and await reopened.claim_event("doku:INV-1:paid") is False,
+                "kunci idempoten pembayaran hanya lolos sekali",
+            )
+        finally:
+            await reopened.close()
+
+        timestamp_error = "Header Request-Timestamp is not in +- 60 second of now"
+        check(doku.is_timestamp_error(timestamp_error), "pesan timestamp DOKU dikenali")
+        check(
+            doku.credentials_accepted(400, timestamp_error) is False,
+            "jam melenceng tidak dianggap kredensial valid",
+        )
+        check(
+            doku.credentials_accepted(404, "Transaction not found") is True,
+            "404 invoice uji tetap dianggap kredensial lolos",
+        )
+
+        # ------------------------------------------------------ bendera & Instagram
+        print("\n[11] Bendera negara 5SIM & kategori Instagram")
+        check(flags.flag_for("indonesia") == "🇮🇩", "Indonesia → 🇮🇩")
+        check(flags.flag_for("usa") == "🇺🇸", "USA → 🇺🇸")
+        check(flags.flag_for("england") == "🇬🇧", "England → 🇬🇧")
+        check(flags.flag_for("uk") == "🇬🇧", "UK → 🇬🇧 (bukan 🇺🇰)")
+        check(flags.flag_for("ID") == "🇮🇩", "kode ISO langsung (ID) → 🇮🇩")
+        check(flags.flag_for("saudiarabia") == "🇸🇦", "Saudi Arabia → 🇸🇦")
+        check(flags.flag_for("southkorea") == "🇰🇷", "South Korea → 🇰🇷")
+        check(
+            flags.flag_for("atlantis") == flags.FALLBACK_FLAG,
+            "kode negara tak dikenal memakai ikon alternatif",
+        )
+        check(
+            flags.with_flag("Indonesia", "indonesia") == "🇮🇩 Indonesia",
+            "label negara mendapat bendera",
+        )
+
+        stamp = utc_iso()
+        await db.execute(
+            "INSERT INTO providers(name, api_url, api_key, created_at) "
+            "VALUES(?, ?, ?, ?)",
+            ("IG Test Provider", "https://example.test", "key", stamp),
+        )
+        ig_provider = await db.scalar(
+            "SELECT id FROM providers WHERE name = 'IG Test Provider'"
+        )
+        await db.execute(
+            "INSERT INTO categories(provider_id, name, created_at) VALUES(?, ?, ?)",
+            (ig_provider, "Instagram Followers", stamp),
+        )
+        ig_category = await db.scalar(
+            "SELECT id FROM categories WHERE name = 'Instagram Followers'"
+        )
+        await db.execute(
+            "INSERT INTO services(provider_id, category_id, provider_service_id, "
+            "name, provider_rate, updated_at) VALUES(?, ?, ?, ?, ?, ?)",
+            (
+                ig_provider,
+                ig_category,
+                "IG-TEST-1",
+                "Instagram Followers Test",
+                "1000",
+                stamp,
+            ),
+        )
+        ig_categories = await catalog.instagram_categories(db)
+        ig_services = await catalog.instagram_services(db)
+        check(
+            any(row["name"] == "Instagram Followers" for row in ig_categories),
+            "sub-kategori Instagram terdeteksi dari database",
+        )
+        check(
+            any(row["provider_service_id"] == "IG-TEST-1" for row in ig_services),
+            "layanan Instagram ikut tampil di daftar gabungan",
+        )
 
         await db.close()
 

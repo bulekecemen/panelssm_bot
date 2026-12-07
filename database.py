@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, AsyncIterator, Iterable
 
@@ -208,6 +209,20 @@ CREATE TABLE IF NOT EXISTS audit_log (
     actor_id           INTEGER,
     action             TEXT NOT NULL,
     detail             TEXT,
+    created_at         TEXT NOT NULL
+);
+
+-- Penjaga anti-duplikasi yang bertahan setelah bot restart.
+-- ``update_id`` Telegram hanya diproses sekali; PRIMARY KEY membuat klaim
+-- kedua untuk id yang sama gagal tanpa error.
+CREATE TABLE IF NOT EXISTS processed_updates (
+    update_id          INTEGER PRIMARY KEY,
+    created_at         TEXT NOT NULL
+);
+
+-- Kunci idempoten umum (mis. id notifikasi/webhook) untuk proses lain.
+CREATE TABLE IF NOT EXISTS processed_events (
+    key                TEXT PRIMARY KEY,
     created_at         TEXT NOT NULL
 );
 
@@ -450,6 +465,52 @@ class Database:
             )
         except Exception:  # noqa: BLE001 - audit tidak boleh menghentikan bot
             logger.exception("Gagal menulis audit log: %s", action)
+
+    # ------------------------------------------------------- anti-duplikasi
+    async def claim_update(self, update_id: int) -> bool:
+        """Klaim satu ``update_id`` Telegram.
+
+        True bila update baru (berhak diproses), False bila sudah pernah
+        diproses sebelum bot restart. Aman dipanggil bersamaan karena
+        PRIMARY KEY pada tabel yang sama.
+        """
+
+        async with self._lock:
+            cursor = await self.conn.execute(
+                "INSERT OR IGNORE INTO processed_updates(update_id, created_at) "
+                "VALUES(?, ?)",
+                (int(update_id), utc_iso()),
+            )
+            await self.conn.commit()
+            return cursor.rowcount == 1
+
+    async def claim_event(self, key: str) -> bool:
+        """Klaim kunci idempoten (mis. ``doku:<invoice>:paid``)."""
+
+        async with self._lock:
+            cursor = await self.conn.execute(
+                "INSERT OR IGNORE INTO processed_events(key, created_at) "
+                "VALUES(?, ?)",
+                (str(key)[:200], utc_iso()),
+            )
+            await self.conn.commit()
+            return cursor.rowcount == 1
+
+    async def prune_updates(self, days: int = 7) -> int:
+        """Hapus catatan update lama agar tabel tidak tumbuh terus."""
+
+        cutoff = utc_iso(now_utc() - timedelta(days=max(1, int(days))))
+        async with self._lock:
+            cursor = await self.conn.execute(
+                "DELETE FROM processed_updates WHERE created_at < ?", (cutoff,)
+            )
+            await self.conn.commit()
+            removed = cursor.rowcount
+            cursor = await self.conn.execute(
+                "DELETE FROM processed_events WHERE created_at < ?", (cutoff,)
+            )
+            await self.conn.commit()
+            return int(removed or 0) + int(cursor.rowcount or 0)
 
     # ------------------------------------------------------------------ backup
     async def backup(self, backup_dir: Path = BACKUP_DIR, keep: int = BACKUP_KEEP) -> Path:

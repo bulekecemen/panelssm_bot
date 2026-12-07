@@ -135,6 +135,18 @@ async def doku_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         logger.exception("Job sinkronisasi DOKU gagal.")
 
 
+async def cleanup_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Buang catatan anti-duplikasi yang sudah tua (default 7 hari)."""
+
+    db = context.application.bot_data["db"]
+    try:
+        removed = await db.prune_updates(7)
+        if removed:
+            logger.info("%s catatan update lama dibersihkan.", removed)
+    except Exception:  # noqa: BLE001 - job tidak boleh mematikan bot
+        logger.exception("Job pembersihan catatan update gagal.")
+
+
 async def backup_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     db = context.application.bot_data["db"]
     try:
@@ -180,6 +192,9 @@ def setup_jobs(application, sync_interval: int = 300) -> None:
     )
     job_queue.run_repeating(
         doku_sync_job, interval=60, first=30, name="doku_sync"
+    )
+    job_queue.run_repeating(
+        cleanup_job, interval=24 * 3600, first=900, name="cleanup_updates"
     )
     job_queue.run_repeating(
         backup_job,

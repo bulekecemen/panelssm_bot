@@ -180,6 +180,41 @@ async def services_in_category(db: Database, category_id: int) -> "list[dict[str
     )
 
 
+INSTAGRAM_KEYWORD = "instagram"
+
+
+async def instagram_categories(db: Database) -> "list[dict[str, Any]]":
+    """Sub-kategori Instagram (Followes, Likes, Views, …) dari data API."""
+
+    return await db.fetchall(
+        """
+        SELECT c.id, c.name, COUNT(s.id) AS total
+        FROM categories c
+        JOIN services  s ON s.category_id = c.id AND s.is_active = 1
+        JOIN providers p ON p.id = c.provider_id AND p.is_active = 1
+        WHERE c.is_active = 1
+          AND (LOWER(c.name) LIKE ? OR LOWER(s.name) LIKE ?)
+        GROUP BY c.id
+        ORDER BY c.name COLLATE NOCASE ASC
+        """,
+        (f"%{INSTAGRAM_KEYWORD}%", f"%{INSTAGRAM_KEYWORD}%"),
+    )
+
+
+async def instagram_services(db: Database) -> "list[dict[str, Any]]":
+    """Seluruh layanan Instagram lintas kategori, diambil dari katalog API."""
+
+    return await db.fetchall(
+        SERVICE_SELECT
+        + """
+        WHERE s.is_active = 1 AND c.is_active = 1 AND p.is_active = 1
+          AND (LOWER(c.name) LIKE ? OR LOWER(s.name) LIKE ?)
+        ORDER BY c.name COLLATE NOCASE ASC, s.name COLLATE NOCASE ASC
+        """,
+        (f"%{INSTAGRAM_KEYWORD}%", f"%{INSTAGRAM_KEYWORD}%"),
+    )
+
+
 async def get_service(db: Database, service_id: int) -> "dict[str, Any] | None":
     return await db.fetchone(
         SERVICE_SELECT

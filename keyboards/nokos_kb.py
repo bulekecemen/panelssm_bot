@@ -66,8 +66,11 @@ def operators(rows_data: Sequence[Mapping[str, Any]]) -> InlineKeyboardMarkup:
 def summary() -> InlineKeyboardMarkup:
     return kb(
         [
-            [btn("✅ Buat Pesanan", "nks:mk", style="success")],
-            [btn("⬅️ Ganti Operator", "nks:o"), btn("❌ Batal", "nks:home")],
+            [btn("🟢 Buat Pesanan", "nks:mk", style="success")],
+            [
+                btn("⬅️ Ganti Operator", "nks:o", style="primary"),
+                btn("🔴 Batal", "nks:home", style="danger"),
+            ],
         ]
     )
 
@@ -88,16 +91,22 @@ def payment_methods(
         )
     rows.extend(
         [
-            [btn(f"💳 {row['label']}", f"nks:pm:{order_id}:{row['id']}")]
+            [
+                btn(
+                    f"💳 {row['label']}",
+                    f"nks:pm:{order_id}:{row['id']}",
+                    style="primary",
+                )
+            ]
             for row in methods
         ]
     )
     if not methods:
-        rows.append([btn("📞 Hubungi Admin", "m:contact")])
+        rows.append([btn("📞 Hubungi Admin", "m:contact", style="danger")])
     rows.append(
         [
-            btn("🔎 Detail Pesanan", f"nks:od:{order_id}"),
-            btn("🏠 Menu", "m:home"),
+            btn("🔎 Detail Pesanan", f"nks:od:{order_id}", style="primary"),
+            btn("🏠 Menu", "m:home", style="primary"),
         ]
     )
     return kb(rows)
@@ -111,13 +120,13 @@ def order_actions(
     if can_refresh:
         actions.append(btn("🔄 Cek SMS", f"nks:ck:{order_id}", style="primary"))
     if can_finish:
-        actions.append(btn("✅ Selesai", f"nks:fin:{order_id}", style="success"))
+        actions.append(btn("🟢 Selesai", f"nks:fin:{order_id}", style="success"))
     if actions:
         rows.append(actions)
     rows.append(
         [
-            btn("🧾 Riwayat Nokos", "nks:hist:0"),
-            btn("🏠 Menu", "m:home"),
+            btn("🧾 Riwayat Nokos", "nks:hist:0", style="primary"),
+            btn("🏠 Menu", "m:home", style="primary"),
         ]
     )
     return kb(rows)

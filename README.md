@@ -43,6 +43,9 @@ Bot Telegram profesional untuk berjualan layanan **SMM Panel** (followers, likes
 | Harga | Markup global %, markup nominal, markup per kategori, markup per layanan, harga manual per layanan, semua memakai `Decimal` |
 | Pembelian | Kategori → layanan → detail → link target → jumlah → validasi → ringkasan → konfirmasi → invoice |
 | Nokos | Nomor virtual via API 5SIM: negara → layanan → operator → invoice → verifikasi admin → nomor dibeli otomatis → kode SMS dipantau (lihat [bagian 20](#20-layanan-nokos-nomor-virtual-5sim)) |
+| Bendera negara | Setiap negara 5SIM diberi emoji bendera menurut ISO 3166-1 alpha-2 (`utils/flags.py`); kode tak dikenal memakai 🌐 |
+| Instagram | Tombol 📸 Instagram mengelompokkan seluruh layanan Instagram dari API: sub-kategori (Followers, Likes, Views, …) + daftar gabungan dengan pagination |
+| Anti-duplikasi | `update_id` Telegram, pembayaran, dan OTP diproses tepat sekali, dicatat di SQLite sehingga tetap berlaku setelah restart |
 | Pembayaran | Manual: transfer bank, QRIS (dengan gambar), e-wallet, lainnya. Tanpa deposit/saldo |
 | Verifikasi | Bukti foto diteruskan ke admin, admin pilih **Verifikasi** / **Tolak** |
 | Pengiriman | Otomatis ke API provider **hanya setelah** verifikasi; idempoten (tidak mungkin dobel) |
@@ -604,7 +607,7 @@ Buka dengan `/admin`. Menu:
 
 SQLite dalam mode **WAL** dengan `foreign_keys` dan `busy_timeout`. Semua penulisan penting dibungkus `BEGIN IMMEDIATE` + commit/rollback.
 
-Tabel: `users`, `providers`, `categories`, `services`, `payment_methods`, `orders`, `payments`, `settings`, `audit_log`.
+Tabel: `users`, `providers`, `categories`, `services`, `payment_methods`, `orders`, `payments`, `nokos_orders`, `settings`, `audit_log`, `processed_updates`, `processed_events`.
 
 - Data bertahan setelah restart (file `data/penelssmstore.db`).
 - Bukti transfer disimpan sebagai `file_id` Telegram + referensi pesan; gambar tetap tersedia di chat.
@@ -621,6 +624,15 @@ sudo systemctl start penelssmstore
 ```
 
 Selalu hentikan bot sebelum menyalin file database secara manual; gunakan tombol backup untuk salinan yang konsisten saat bot berjalan.
+
+### Anti-duplikasi & satu instance
+
+- **Update Telegram**: setiap `update_id` diklaim lebih dulu di tabel `processed_updates` (grup handler `-1`). Update yang dikirim ulang Telegram, atau diterima setelah restart, langsung dihentikan sebelum handler mana pun berjalan.
+- **Pembayaran**: verifikasi memakai `UPDATE ... WHERE payment_status IN (...)` di dalam `BEGIN IMMEDIATE`, jadi satu invoice hanya diproses sekali (manual maupun DOKU).
+- **OTP nokos**: kode hanya dinotifikasi bila berbeda dari `sms_code` terakhir yang tersimpan di pesanan.
+- **Kunci idempoten tambahan**: tabel `processed_events` menyediakan `claim_event()` untuk kunci seperti `doku:<invoice>:paid`.
+- **Satu instance**: `main.py` mengambil lock `data/bot.lock`; bila masih dipegang proses lain, bot berhenti dengan pesan jelas alih-alih polling ganda.
+- Catatan update lebih tua dari 7 hari dibersihkan otomatis oleh job harian `cleanup_updates`.
 
 ## 17. Keamanan
 
@@ -805,6 +817,19 @@ Artinya DOKU tidak mengenali nilai Client ID pada mode yang dipakai.
    Bila kunci itu diterima di sana, layar tes menyebutkan mode yang benar dan
    nilai **🧪 Mode DOKU** yang harus dipakai; bila ditolak di kedua mode, kunci
    memang tidak terdaftar — buat/ambil ulang dari dashboard yang sesuai.
+
+### Kalau tes menampilkan `Request-Timestamp is not in +- 60 second of now`
+
+Ini **bukan** masalah Client ID/Secret Key: jam perangkat/server bot melenceng
+lebih dari 60 detik dari jam DOKU, sehingga DOKU menolak request sebelum
+memeriksa signature. Layar tes sekarang menampilkannya sebagai peringatan jam,
+bukan sebagai “kredensial valid”.
+
+1. Sinkronkan jam: Android → Pengaturan → Tanggal & waktu → **Set time
+automatically**; VPS → `sudo timedatectl set-ntp true`.
+2. Pastikan dengan `date -u` (harus sama dengan jam UTC sekarang).
+3. Tekan **✅ Tes Kredensial DOKU** lagi — baru setelah itu status kredensial
+   bisa dipastikan (dan bila mode salah, akan muncul `Invalid Client-Id`).
 
 ### Cara kerja
 

@@ -13,6 +13,27 @@ from utils.helpers import format_price
 BUTTON_STYLES = {"success", "primary", "danger"}
 
 
+def _clip_button_text(text: str, limit: int = 64) -> str:
+    """Potong teks tombol menurut batas Telegram (64 unit UTF-16)."""
+
+    out: list[str] = []
+    used = 0
+    for char in str(text):
+        width = 2 if ord(char) > 0xFFFF else 1
+        if used + width > limit:
+            break
+        out.append(char)
+        used += width
+    return "".join(out)
+
+
+def _clip_callback(data: str, limit: int = 64) -> str:
+    """Potong callback_data menurut batas 64 BYTE (bukan karakter)."""
+
+    raw = str(data).encode("utf-8")[:limit]
+    return raw.decode("utf-8", "ignore")
+
+
 def btn(text: str, data: str, style: str | None = None) -> InlineKeyboardButton:
     """Tombol callback; ``style`` = success (hijau), primary (biru), danger (merah)."""
 
@@ -20,7 +41,9 @@ def btn(text: str, data: str, style: str | None = None) -> InlineKeyboardButton:
     if style in BUTTON_STYLES:
         # PTB 21.6 belum punya parameter ``style``; api_kwargs ikut dikirim apa adanya.
         kwargs["api_kwargs"] = {"style": style}
-    return InlineKeyboardButton(text[:60], callback_data=data[:64], **kwargs)
+    return InlineKeyboardButton(
+        _clip_button_text(text), callback_data=_clip_callback(data), **kwargs
+    )
 
 
 def kb(rows: Iterable[Sequence[InlineKeyboardButton]]) -> InlineKeyboardMarkup:
@@ -45,20 +68,28 @@ def main_menu(is_admin_user: bool = False) -> InlineKeyboardMarkup:
         [btn("📞 Hubungi Admin", "m:contact", style="danger")],
     ]
     if is_admin_user:
-        rows.append([btn("🛠️ Panel Admin", "adm:home", style="primary")])
+        rows.append([btn("⚙️ Panel Admin", "adm:home", style="primary")])
     return kb(rows)
 
 
-def back_menu(label: str = "🏠 Menu Utama", data: str = "m:home") -> InlineKeyboardMarkup:
-    return kb([[btn(label, data)]])
+def back_menu(label: str = "🔵 Menu Utama", data: str = "m:home") -> InlineKeyboardMarkup:
+    return kb([[btn(label, data, style="primary")]])
 
 
-def categories(categories_list: Sequence[Mapping[str, Any]], page: int, pages: int) -> InlineKeyboardMarkup:
+def categories(
+    categories_list: Sequence[Mapping[str, Any]],
+    page: int,
+    pages: int,
+    has_instagram: bool = False,
+) -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
+    if has_instagram:
+        rows.append([btn("📸 Instagram — Semua Layanan", "m:ig", style="primary")])
     buttons = [
         btn(f"📁 {row['name']} ({row['total']})", f"c:{row['id']}:0")
         for row in categories_list
     ]
-    rows = _grid(buttons, 2)
+    rows.extend(_grid(buttons, 2))
     nav: list[InlineKeyboardButton] = []
     if page > 0:
         nav.append(btn("⬅️ Sebelumnya", f"cat:{page - 1}"))
@@ -66,7 +97,12 @@ def categories(categories_list: Sequence[Mapping[str, Any]], page: int, pages: i
         nav.append(btn("Berikutnya ➡️", f"cat:{page + 1}"))
     if nav:
         rows.append(nav)
-    rows.append([btn("🔍 Cari Layanan", "m:search"), btn("🏠 Menu", "m:home")])
+    rows.append(
+        [
+            btn("🔍 Cari Layanan", "m:search", style="primary"),
+            btn("🏠 Menu", "m:home", style="primary"),
+        ]
+    )
     return kb(rows)
 
 
@@ -89,28 +125,36 @@ def services(
         nav.append(btn("➡️", f"s:{category_id}:{page + 1}"))
     if nav:
         rows.append(nav)
-    rows.append([btn("📂 Kategori", "m:cats"), btn("🏠 Menu", "m:home")])
+    rows.append(
+        [
+            btn("📂 Kategori", "m:cats", style="primary"),
+            btn("🏠 Menu", "m:home", style="primary"),
+        ]
+    )
     return kb(rows)
 
 
 def service_detail(service_id: int, category_id: int) -> InlineKeyboardMarkup:
     return kb(
         [
-            [btn("🛒 Beli Sekarang", f"buy:{service_id}")],
-            [btn("⬅️ Kembali", f"s:{category_id}:0"), btn("📂 Kategori", "m:cats")],
+            [btn("🛒 Beli Sekarang", f"buy:{service_id}", style="success")],
+            [
+                btn("⬅️ Kembali", f"s:{category_id}:0", style="primary"),
+                btn("📂 Kategori", "m:cats", style="primary"),
+            ],
         ]
     )
 
 
 def cancel_draft() -> InlineKeyboardMarkup:
-    return kb([[btn("❌ Batalkan", "m:home")]])
+    return kb([[btn("🔴 Batalkan", "m:home", style="danger")]])
 
 
 def confirm_order(service_id: int) -> InlineKeyboardMarkup:
     return kb(
         [
-            [btn("✅ Konfirmasi Pesanan", f"co:{service_id}")],
-            [btn("❌ Batalkan", "m:home")],
+            [btn("🟢 Konfirmasi Pesanan", f"co:{service_id}", style="success")],
+            [btn("🔴 Batalkan", "m:home", style="danger")],
         ]
     )
 
@@ -130,11 +174,19 @@ def payment_methods(
             ]
         )
     rows.extend(
-        [[btn(f"💳 {row['label']}", f"pm:{order_id}:{row['id']}")] for row in methods]
+        [
+            [btn(f"💳 {row['label']}", f"pm:{order_id}:{row['id']}", style="primary")]
+            for row in methods
+        ]
     )
     if not methods:
-        rows.append([btn("📞 Hubungi Admin", "m:contact")])
-    rows.append([btn("🔎 Cek Pesanan", f"od:{order_id}"), btn("🏠 Menu", "m:home")])
+        rows.append([btn("📞 Hubungi Admin", "m:contact", style="danger")])
+    rows.append(
+        [
+            btn("🔎 Cek Pesanan", f"od:{order_id}", style="primary"),
+            btn("🏠 Menu", "m:home", style="primary"),
+        ]
+    )
     return kb(rows)
 
 
@@ -147,7 +199,12 @@ def order_detail_user(order_id: int, can_refresh: bool, can_pay: bool) -> Inline
         actions.append(btn("💳 Info Pembayaran", f"pay:{order_id}"))
     if actions:
         rows.append(actions)
-    rows.append([btn("🧾 Riwayat", "m:hist"), btn("🏠 Menu", "m:home")])
+    rows.append(
+        [
+            btn("🧾 Riwayat", "m:hist", style="primary"),
+            btn("🏠 Menu", "m:home", style="primary"),
+        ]
+    )
     return kb(rows)
 
 
@@ -196,6 +253,43 @@ def search_results(results: Sequence[Mapping[str, Any]], page: int, pages: int) 
     if nav:
         rows.append(nav)
     rows.append([btn("🔍 Cari Lagi", "m:search"), btn("🏠 Menu", "m:home")])
+    return kb(rows)
+
+
+def instagram_menu(categories_list: Sequence[Mapping[str, Any]]) -> InlineKeyboardMarkup:
+    """Sub-kategori Instagram + akses ke seluruh layanan Instagram."""
+
+    rows = [
+        [btn(f"📁 {row['name']} ({row['total']})", f"c:{row['id']}:0")]
+        for row in categories_list
+    ]
+    rows.append([btn("🗂️ Semua Layanan Instagram", "ig:0", style="primary")])
+    rows.append([btn("🔍 Cari Layanan", "m:search"), btn("🏠 Menu", "m:home")])
+    return kb(rows)
+
+
+def instagram_services(
+    services_list: Sequence[Mapping[str, Any]], page: int, pages: int
+) -> InlineKeyboardMarkup:
+    rows = [
+        [
+            btn(
+                f"{row['name']} — {format_price(row['sell_price'])}/1K",
+                f"d:{row['id']}",
+            )
+        ]
+        for row in services_list
+    ]
+    nav: list[InlineKeyboardButton] = []
+    if page > 0:
+        nav.append(btn("⬅️", f"ig:{page - 1}"))
+    if page < pages - 1:
+        nav.append(btn("➡️", f"ig:{page + 1}"))
+    if nav:
+        rows.append(nav)
+    rows.append(
+        [btn("📸 Sub-Kategori", "m:ig"), btn("🏠 Menu", "m:home")]
+    )
     return kb(rows)
 
 

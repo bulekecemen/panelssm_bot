@@ -278,12 +278,15 @@ async def _show_categories(
         return
 
     page_rows, safe_page, pages, total = paginate(rows, page, PER_PAGE)
+    has_instagram = any("instagram" in str(row["name"]).lower() for row in rows)
     text = (
         "📂 <b>Kategori Layanan</b>\n\n"
         f"Tersedia <b>{total}</b> kategori. Pilih kategori untuk melihat layanan:\n\n"
         "💡 Harga yang tampil adalah harga jual final (per 1.000)."
     )
-    kb = menus.categories(page_rows, safe_page, pages)
+    if has_instagram:
+        text += "\n\n📸 Tombol <b>Instagram</b> mengumpulkan seluruh layanan Instagram."
+    kb = menus.categories(page_rows, safe_page, pages, has_instagram=has_instagram)
     if update.callback_query:
         await helpers.render(update.callback_query, text, kb)
     else:
@@ -332,6 +335,59 @@ async def _show_services(
         await update.effective_message.reply_text(
             text, reply_markup=kb, parse_mode=ParseMode.HTML
         )
+
+
+async def _show_instagram(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Menu Instagram: sub-kategori dari API + akses seluruh layanan."""
+
+    db = get_db(context)
+    rows = await catalog.instagram_categories(db)
+    if not rows:
+        await helpers.render(
+            update.callback_query,
+            "📸 <b>Layanan Instagram</b>\n\n"
+            "Belum ada layanan Instagram aktif dari provider. "
+            "Coba lagi setelah admin melakukan sinkronisasi layanan.",
+            menus.back_menu("📂 Kategori", "m:cats"),
+        )
+        return
+    total = sum(int(row["total"]) for row in rows)
+    lines = [
+        "📸 <b>Layanan Instagram</b>",
+        "",
+        f"Tersedia <b>{total}</b> layanan dalam {len(rows)} sub-kategori.",
+        "Pilih sub-kategori, atau buka semua layanan Instagram:",
+    ]
+    await helpers.render(update.callback_query, "\n".join(lines), menus.instagram_menu(rows))
+
+
+async def _show_instagram_services(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, page: int = 0
+) -> None:
+    """Semua layanan Instagram (Followers, Likes, Views, …) dengan pagination."""
+
+    db = get_db(context)
+    settings = await db.get_settings()
+    rows = await catalog.instagram_services(db)
+    if not rows:
+        await helpers.render(
+            update.callback_query,
+            "📸 <b>Layanan Instagram</b>\n\nBelum ada layanan Instagram aktif.",
+            menus.back_menu("📂 Kategori", "m:cats"),
+        )
+        return
+    enriched = _enrich_prices(rows, settings)
+    page_rows, safe_page, pages, total = paginate(enriched, page, PER_PAGE)
+    text = (
+        "📸 <b>Semua Layanan Instagram</b>\n\n"
+        f"Menampilkan {len(page_rows)} dari {total} layanan.\n"
+        "Pilih layanan untuk melihat detail harga & ketentuan."
+    )
+    await helpers.render(
+        update.callback_query,
+        text,
+        menus.instagram_services(page_rows, safe_page, pages),
+    )
 
 
 def _service_detail_text(service: Mapping[str, Any], settings: Mapping[str, Any]) -> str:
@@ -1049,6 +1105,8 @@ async def cb_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await show_main(update, context)
     elif action in ("buy", "cats"):
         await _show_categories(update, context, 0)
+    elif action == "ig":
+        await _show_instagram(update, context)
     elif action == "check":
         await _show_active_orders(update, context)
     elif action == "hist":
@@ -1109,6 +1167,9 @@ async def cb_catalog(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     if action == "cat":
         page = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
         await _show_categories(update, context, page)
+    elif action == "ig":
+        page = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
+        await _show_instagram_services(update, context, page)
     elif action == "c" and len(parts) >= 3:
         category_id = int(parts[1]) if parts[1].isdigit() else 0
         page = int(parts[2]) if parts[2].isdigit() else 0

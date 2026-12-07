@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+from pathlib import Path
 
 from telegram import BotCommand, Update
 from telegram.ext import (
@@ -14,10 +16,11 @@ from telegram.ext import (
     CallbackQueryHandler,
     CommandHandler,
     MessageHandler,
+    TypeHandler,
     filters,
 )
 
-from config import ADMIN_IDS, BOT_NAME, BOT_TOKEN, ensure_directories
+from config import ADMIN_IDS, BASE_DIR, BOT_NAME, BOT_TOKEN, ensure_directories
 from admin import admin_entry, cb_admin
 from database import open_database
 from handlers import common, nokos as nokos_handlers, user as user_handlers
@@ -77,6 +80,9 @@ async def post_shutdown(application: Application) -> None:
 
 
 def register_handlers(application: Application) -> None:
+    # Grup -1: saring update ganda SEBELUM handler lain berjalan.
+    application.add_handler(TypeHandler(Update, common.dedup_update), group=-1)
+
     application.add_handler(CommandHandler("start", user_handlers.start))
     application.add_handler(CommandHandler("menu", user_handlers.start))
     application.add_handler(CommandHandler(["panduan", "help"], user_handlers.guide_command))
@@ -97,7 +103,7 @@ def register_handlers(application: Application) -> None:
     )
     application.add_handler(
         CallbackQueryHandler(
-            user_handlers.cb_catalog, pattern=r"^(cat|c|s|d|buy|srch):"
+            user_handlers.cb_catalog, pattern=r"^(cat|ig|c|s|d|buy|srch):"
         )
     )
     application.add_handler(
@@ -133,6 +139,42 @@ def build_application() -> Application:
     return application
 
 
+_LOCK_HANDLE = None
+
+
+def _acquire_instance_lock() -> None:
+    """Pastikan hanya satu proses bot yang mem-polling token yang sama.
+
+    Dua instance membuat Telegram mengirim update bergantian (pesan/handler
+    ganda). Lock dilepas otomatis oleh OS saat proses berhenti. Di platform
+    tanpa ``fcntl`` pemeriksaan dilewati.
+    """
+
+    global _LOCK_HANDLE
+    try:
+        import fcntl
+    except ImportError:  # pragma: no cover - Windows
+        return
+    path = Path(BASE_DIR) / "data" / "bot.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(path, "a+")  # noqa: SIM115 - harus tetap terbuka selama bot hidup
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        logger.critical(
+            "Instance bot lain masih berjalan (lock %s). Hentikan dulu proses "
+            "itu sebelum menjalankan bot lagi.",
+            path,
+        )
+        raise SystemExit(1)
+    handle.seek(0)
+    handle.truncate()
+    handle.write(str(os.getpid()))
+    handle.flush()
+    _LOCK_HANDLE = handle
+
+
 def _prepare_event_loop() -> None:
     """Siapkan event loop sebelum polling.
 
@@ -162,6 +204,7 @@ def main() -> None:
             "Isi Telegram ID admin di .env (gunakan /id pada bot)."
         )
 
+    _acquire_instance_lock()
     application = build_application()
     _prepare_event_loop()
     logger.info("Memulai polling Telegram…")

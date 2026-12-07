@@ -16,6 +16,7 @@ from keyboards import admin_kb, nokos_kb
 from services import doku, nokos as nokos_service, notify
 from services.nokos_api import NokosError
 from utils import helpers
+from utils.flags import flag_for
 from utils.helpers import (
     esc,
     fmt_dt,
@@ -140,8 +141,13 @@ async def _load_countries(settings: Mapping[str, Any]) -> "list[dict[str, Any]]"
     for key, info in raw.items():
         if not isinstance(info, dict):
             continue
-        label = str(info.get("text_en") or key).strip() or str(key)
-        entry = {"key": str(key), "label": label}
+        name = str(info.get("text_en") or key).strip() or str(key)
+        # Bendera mengikuti ISO 3166-1 alpha-2; kode tak dikenal → 🌐.
+        entry = {
+            "key": str(key),
+            "name": name,
+            "label": f"{flag_for(str(key), name)} {name}",
+        }
         fallback.append(entry)
         has_activation = any(
             isinstance(value, dict) and "activation" in value
@@ -154,7 +160,7 @@ async def _load_countries(settings: Mapping[str, Any]) -> "list[dict[str, Any]]"
     items.sort(
         key=lambda item: (
             0 if item["key"] in POPULAR_COUNTRIES else 1,
-            item["label"].lower(),
+            item.get("name", item["label"]).lower(),
         )
     )
     _COUNTRY_CACHE["items"] = items
