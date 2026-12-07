@@ -23,11 +23,21 @@ import tempfile
 import time
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from database import Database  # noqa: E402
-from services import catalog, doku, orders as order_service, pricing, smm_api  # noqa: E402
+from services import (  # noqa: E402
+    catalog,
+    channel,
+    chatlog,
+    doku,
+    orders as order_service,
+    pricing,
+    receipts,
+    smm_api,
+)
 from utils import flags, helpers, throttle, validators  # noqa: E402
 from utils.helpers import utc_iso  # noqa: E402
 
@@ -193,14 +203,34 @@ def _unrouted_callbacks(root: Path = ROOT) -> "list[tuple[str, str]]":
 
 class FakeBot:
     def __init__(self) -> None:
+        self.id = 424242
         self.sent: "list[dict]" = []
+        self.photos: "list[dict]" = []
 
     async def send_message(self, **kwargs):
         self.sent.append(kwargs)
         return True
 
+    async def send_photo(self, **kwargs):
+        self.photos.append(kwargs)
+        return SimpleNamespace(
+            message_id=len(self.photos),
+            photo=[SimpleNamespace(file_id=f"photo-file-{len(self.photos)}")],
+        )
+
     async def copy_message(self, **kwargs):
         return True
+
+    async def get_chat(self, chat_id):
+        return SimpleNamespace(
+            id=-1001234567890,
+            title="Penelssmstore Official",
+            username="penelssmstore",
+            type="channel",
+        )
+
+    async def get_chat_member(self, chat_id, user_id):
+        return SimpleNamespace(status="administrator", can_post_messages=True)
 
 
 class FakeProviderAdapter:
@@ -803,6 +833,151 @@ async def run() -> None:
         check(
             time.monotonic() - start < 0.04,
             "chat berbeda tidak ikut menunggu",
+        )
+
+        # --------------------------------------- struk, channel, chat history
+        print("\n[14] Struk PNG, channel Telegram, dan kelola riwayat chat")
+        paid_ready = await db.fetchone(
+            "SELECT * FROM orders WHERE payment_status = 'paid' "
+            "AND order_status = 'pending' LIMIT 1"
+        )
+        check(paid_ready is not None, "ada pesanan lunas yang siap diselesaikan")
+        await db.set_setting("channel_id", "@penelssmstore")
+        bot.photos = []
+        if paid_ready is not None:
+            await order_service.set_order_status(
+                bot, db, int(paid_ready["id"]), "completed", 1
+            )
+        completed_id = int(paid_ready["id"]) if paid_ready else 0
+        receipt = await db.fetchone(
+            "SELECT * FROM receipts WHERE order_kind = 'smm' AND order_id = ?",
+            (completed_id,),
+        )
+        check(receipt is not None, "struk dibuat otomatis saat pesanan selesai")
+        receipt_no = str((receipt or {}).get("receipt_no") or "")
+        check(receipt_no.startswith("RCPT-"), f"nomor struk unik: {receipt_no}")
+        check(len(bot.photos) == 2, "struk dikirim ke pembeli dan channel")
+        receipt_again = await receipts.issue(bot, db, "smm", completed_id)
+        check(
+            receipt_again is not None and receipt_again["id"] == (receipt or {})["id"],
+            "pemanggilan struk ulang memakai baris yang sama",
+        )
+        check(len(bot.photos) == 2, "struk tidak terkirim dua kali")
+        check(
+            int(
+                await db.scalar(
+                    "SELECT COUNT(*) FROM receipts WHERE order_kind = 'smm' "
+                    "AND order_id = ?",
+                    (completed_id,),
+                    default=0,
+                )
+            )
+            == 1,
+            "unique constraint: satu transaksi satu struk",
+        )
+        if receipts.PILLOW_AVAILABLE:
+            sample = receipts.build_receipt_png(
+                {
+                    "rows": [("Uji", "123"), ("Layanan", "Instagram Followers")],
+                    "total": "Rp 1.000",
+                    "chip": "SELESAI",
+                    "note": "Uji struk",
+                }
+            )
+            check(sample[:8] == b"\x89PNG\r\n\x1a\n", "gambar struk valid berformat PNG")
+        else:
+            check(False, "Pillow belum terpasang sehingga struk PNG tidak dibuat")
+        pending_order = await order_service.create_order(
+            db, user, service, 1000, "https://x.com/struk", settings
+        )
+        check(
+            await receipts.issue(bot, db, "smm", int(pending_order["id"])) is None,
+            "struk tidak dibuat untuk pesanan yang belum dibayar",
+        )
+        await db.set_setting("channel_receipts_enabled", "0")
+        await db.execute(
+            "UPDATE orders SET payment_status = 'paid', order_status = 'queued', "
+            "paid_at = ? WHERE id = ?",
+            (utc_iso(), int(pending_order["id"])),
+        )
+        bot.photos = []
+        await order_service.set_order_status(
+            bot, db, int(pending_order["id"]), "completed", 1
+        )
+        check(len(bot.photos) == 1, "channel nonaktif: struk hanya ke pembeli")
+        await db.set_setting("channel_receipts_enabled", "1")
+        check(channel.parse_ref("@penelssmstore") == "@penelssmstore", "username channel diterima")
+        check(
+            channel.parse_ref("https://t.me/penelssmstore") == "@penelssmstore",
+            "URL t.me channel diterima",
+        )
+        check(
+            channel.parse_ref("-1001234567890") == "-1001234567890",
+            "ID channel numerik diterima",
+        )
+        check(channel.parse_ref("bukan channel") is None, "nama channel tidak valid ditolak")
+        settings = await db.get_settings()
+        caption = channel.render_caption(
+            settings,
+            {
+                "receipt_no": "RCPT-1",
+                "invoice": "INV-1",
+                "buyer": "Tester",
+                "service": "IG",
+                "total": "Rp 1",
+                "date": "07/12/2026",
+            },
+        )
+        check(
+            "RCPT-1" in caption and "{receipt_no}" not in caption,
+            "caption channel mengisi placeholder",
+        )
+        ok, text = await channel.test_connection(bot, db)
+        check(ok and "Penelssmstore Official" in text, "tes koneksi channel membaca izin bot")
+        proof = await db.fetchone(
+            "SELECT * FROM payments WHERE proof_file_id = 'file-id' LIMIT 1"
+        )
+        check(
+            proof is not None
+            and int(proof.get("sender_id") or 0) == 555001
+            and int(proof["amount"]) > 0,
+            "bukti menyimpan pengirim, nominal, dan file_id",
+        )
+        orders_before = int(await db.scalar("SELECT COUNT(*) FROM orders", default=0))
+        payments_before = int(await db.scalar("SELECT COUNT(*) FROM payments", default=0))
+        receipts_before = int(await db.scalar("SELECT COUNT(*) FROM receipts", default=0))
+        await chatlog.record(db, 555001, "in", "text", "halo admin")
+        await chatlog.record(db, 555001, "out", "notif", "pesanan diterima")
+        await chatlog.record(db, 555002, "in", "text", "hai")
+        log_stats = await chatlog.stats(db)
+        check(log_stats["total"] == 3, f"3 pesan tercatat ({log_stats['total']})")
+        removed = await chatlog.delete_for_user(db, 555001)
+        check(removed == 2, "hapus riwayat satu pengguna")
+        check(
+            await chatlog.count_for_user(db, 555002) == 1,
+            "riwayat pengguna lain tetap ada",
+        )
+        check(
+            int(await db.scalar("SELECT COUNT(*) FROM orders", default=0)) == orders_before
+            and int(await db.scalar("SELECT COUNT(*) FROM payments", default=0))
+            == payments_before
+            and int(await db.scalar("SELECT COUNT(*) FROM receipts", default=0))
+            == receipts_before,
+            "transaksi, pembayaran, dan struk tidak ikut terhapus",
+        )
+        await chatlog.record(db, 555001, "in", "text", "pesan lama")
+        await db.execute(
+            "UPDATE chat_logs SET created_at = '2000-01-01T00:00:00+00:00' "
+            "WHERE content = 'pesan lama'"
+        )
+        check(
+            await chatlog.delete_older_than(db, 7) == 1,
+            "bersihkan riwayat lebih dari 7 hari",
+        )
+        total_removed = await chatlog.delete_all(db)
+        check(
+            total_removed == 1 and (await chatlog.stats(db))["total"] == 0,
+            "hapus semua riwayat chat tersimpan",
         )
 
         await db.close()

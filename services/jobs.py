@@ -7,7 +7,7 @@ import logging
 from telegram.ext import ContextTypes
 
 from config import BACKUP_INTERVAL_HOURS
-from services import doku, nokos as nokos_service, orders
+from services import chatlog, doku, nokos as nokos_service, orders, receipts
 from utils.helpers import utc_iso
 
 logger = logging.getLogger(__name__)
@@ -135,8 +135,20 @@ async def doku_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         logger.exception("Job sinkronisasi DOKU gagal.")
 
 
+async def receipt_retry_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Kirim ulang struk yang belum terkirim (setelah restart / gangguan)."""
+
+    db = context.application.bot_data["db"]
+    try:
+        count = await receipts.deliver_pending(context.bot, db, 3)
+        if count:
+            logger.info("%s struk berhasil dikirim ulang.", count)
+    except Exception:  # noqa: BLE001 - job tidak boleh mematikan bot
+        logger.exception("Job pengiriman ulang struk gagal.")
+
+
 async def cleanup_job(context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Buang catatan anti-duplikasi yang sudah tua (default 7 hari)."""
+    """Buang catatan anti-duplikasi & riwayat chat yang sudah tua."""
 
     db = context.application.bot_data["db"]
     try:
@@ -145,6 +157,12 @@ async def cleanup_job(context: ContextTypes.DEFAULT_TYPE) -> None:
             logger.info("%s catatan update lama dibersihkan.", removed)
     except Exception:  # noqa: BLE001 - job tidak boleh mematikan bot
         logger.exception("Job pembersihan catatan update gagal.")
+    try:
+        old_logs = await chatlog.prune(db, 30)
+        if old_logs:
+            logger.info("%s riwayat chat lama dibersihkan.", old_logs)
+    except Exception:  # noqa: BLE001
+        logger.exception("Job pembersihan riwayat chat gagal.")
 
 
 async def backup_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -192,6 +210,9 @@ def setup_jobs(application, sync_interval: int = 300) -> None:
     )
     job_queue.run_repeating(
         doku_sync_job, interval=60, first=30, name="doku_sync"
+    )
+    job_queue.run_repeating(
+        receipt_retry_job, interval=120, first=100, name="receipt_retry"
     )
     job_queue.run_repeating(
         cleanup_job, interval=24 * 3600, first=900, name="cleanup_updates"

@@ -489,15 +489,24 @@ async def _show_order(
             f"💳 Bukti: {esc(latest.get('method_label') or '-')} • "
             f"{fmt_dt(latest.get('submitted_at'))} • {esc(latest.get('status'))}"
         )
+        lines.append(
+            f"👤 Pengirim bukti: <code>{esc(latest.get('sender_id') or latest.get('proof_chat_id') or '-')}</code> • "
+            f"Nominal: {format_rupiah(latest.get('amount'))}"
+        )
 
     if note:
         lines.insert(0, esc(note) + "\n")
 
+    has_proof = any(payment.get("proof_file_id") for payment in payments)
     # Tampilkan bukti transfer terbaru (jika ada) di chat admin.
-    if payments:
+    if has_proof:
         latest = payments[0]
         chat_id = latest.get("proof_chat_id")
         message_id = latest.get("proof_message_id")
+        lines.append(
+            "🖼️ Bukti foto tersedia — tekan <b>Lihat Bukti Pembayaran</b> "
+            "untuk membuka ukuran penuh."
+        )
         if chat_id and message_id:
             try:
                 await context.bot.copy_message(
@@ -510,10 +519,14 @@ async def _show_order(
 
     if query and update.callback_query:
         await helpers.render(
-            update.callback_query, "\n".join(lines), admin_kb.order_actions(order)
+            update.callback_query,
+            "\n".join(lines),
+            admin_kb.order_actions(order, has_proof),
         )
     else:
-        await _reply(update, "\n".join(lines), admin_kb.order_actions(order))
+        await _reply(
+            update, "\n".join(lines), admin_kb.order_actions(order, has_proof)
+        )
 
 
 async def _pending_payments(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1264,6 +1277,65 @@ async def _route(
         await nokos_panel.route(update, context, args)
         return
 
+    if section in ("ch", "chat"):
+        from admin import channel_panel
+
+        await channel_panel.route(update, context, section, args)
+        return
+
+    if section == "proof" and args and args[0].isdigit():
+        order_id = int(args[0])
+        payment = await db.fetchone(
+            "SELECT * FROM payments WHERE order_id = ? AND proof_file_id IS NOT NULL "
+            "ORDER BY id DESC LIMIT 1",
+            (order_id,),
+        )
+        back = admin_kb.back_admin(f"adm:order:{order_id}", "⬅️ Detail Pesanan")
+        if payment is None:
+            await helpers.render(
+                update.callback_query,
+                "🖼️ <b>Bukti Pembayaran</b>\n\n"
+                "Belum ada foto bukti untuk pesanan ini.",
+                back,
+            )
+            return
+        order = await db.fetchone(
+            "SELECT invoice, total_price FROM orders WHERE id = ?", (order_id,)
+        )
+        caption = (
+            "🖼️ <b>Bukti Pembayaran</b>\n\n"
+            f"Invoice: <code>{esc(payment.get('invoice') or (order or {}).get('invoice') or '-')}</code>\n"
+            f"Pengirim: <code>{esc(payment.get('sender_id') or payment.get('proof_chat_id') or '-')}</code>\n"
+            f"Nominal: <b>{format_rupiah(payment.get('amount'))}</b>\n"
+            f"Dikirim: {fmt_dt(payment.get('submitted_at'))}\n"
+            f"Status: {esc(payment.get('status') or '-')}\n\n"
+            "Tekan foto untuk memperbesar, lalu simpan bila perlu."
+        )
+        try:
+            await context.bot.send_photo(
+                chat_id=update.effective_chat.id,
+                photo=str(payment["proof_file_id"]),
+                caption=helpers.clip_html_text(caption, 1000),
+                parse_mode=ParseMode.HTML,
+            )
+        except Exception:  # noqa: BLE001 - file lama bisa tidak tersedia
+            logger.exception("Bukti pembayaran pesanan %s gagal dibuka.", order_id)
+            await helpers.render(
+                update.callback_query,
+                "❌ <b>Bukti tidak dapat dibuka</b>\n\n"
+                "File Telegram untuk bukti ini sudah tidak tersedia.",
+                back,
+            )
+            return
+        await helpers.render(
+            update.callback_query,
+            "🖼️ <b>Bukti Pembayaran Dikirim</b>\n\n"
+            f"Invoice: <code>{esc((order or {}).get('invoice') or '-')}</code>\n"
+            "Gunakan tombol di bawah untuk memverifikasi atau menolak pembayaran.",
+            admin_kb.payment_review(order_id),
+        )
+        return
+
     if section == "home":
         await _show_dashboard(update, context)
         return
@@ -1900,6 +1972,12 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     from admin import nokos_panel
 
     if await nokos_panel.handle_text(update, context):
+        return True
+
+    # Input pengaturan channel & kelola chat.
+    from admin import channel_panel
+
+    if await channel_panel.handle_text(update, context):
         return True
 
     # ------------------------------------------------------------- markup

@@ -204,6 +204,47 @@ CREATE TABLE IF NOT EXISTS settings (
     value  TEXT NOT NULL
 );
 
+-- Struk pembelian (PNG) yang dibuat otomatis setelah pesanan selesai.
+-- UNIQUE(order_kind, order_id) menjamin satu transaksi hanya punya satu struk,
+-- dan kolom *_status menyimpan status pengiriman agar aman di-retry.
+CREATE TABLE IF NOT EXISTS receipts (
+    id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+    receipt_no           TEXT NOT NULL UNIQUE,
+    order_kind           TEXT NOT NULL DEFAULT 'smm',
+    order_id             INTEGER NOT NULL,
+    invoice              TEXT NOT NULL,
+    user_telegram_id     INTEGER NOT NULL,
+    total                INTEGER NOT NULL DEFAULT 0,
+    caption              TEXT,
+    buyer_caption        TEXT,
+    file_id              TEXT,
+    buyer_status         TEXT NOT NULL DEFAULT 'pending',
+    buyer_sent_at        TEXT,
+    buyer_message_id     INTEGER,
+    channel_status       TEXT NOT NULL DEFAULT 'pending',
+    channel_chat_id      TEXT,
+    channel_message_id   INTEGER,
+    channel_sent_at      TEXT,
+    attempts             INTEGER NOT NULL DEFAULT 0,
+    last_error           TEXT,
+    created_at           TEXT NOT NULL,
+    updated_at           TEXT NOT NULL,
+    UNIQUE (order_kind, order_id)
+);
+
+-- Riwayat percakapan yang disimpan bot (bukan riwayat Telegram).
+-- Tabel ini terpisah dari pesanan/pembayaran sehingga bisa dibersihkan tanpa
+-- menyentuh data transaksi.
+CREATE TABLE IF NOT EXISTS chat_logs (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    telegram_id  INTEGER NOT NULL,
+    direction    TEXT NOT NULL,
+    kind         TEXT NOT NULL,
+    content      TEXT,
+    message_id   INTEGER,
+    created_at   TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS audit_log (
     id                 INTEGER PRIMARY KEY AUTOINCREMENT,
     actor_id           INTEGER,
@@ -237,6 +278,10 @@ CREATE INDEX IF NOT EXISTS idx_users_telegram     ON users(telegram_id);
 CREATE INDEX IF NOT EXISTS idx_nokos_user         ON nokos_orders(user_telegram_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_nokos_payment      ON nokos_orders(payment_status);
 CREATE INDEX IF NOT EXISTS idx_nokos_status       ON nokos_orders(order_status);
+CREATE INDEX IF NOT EXISTS idx_receipts_order     ON receipts(order_kind, order_id);
+CREATE INDEX IF NOT EXISTS idx_receipts_pending   ON receipts(buyer_status, channel_status);
+CREATE INDEX IF NOT EXISTS idx_chat_logs_user     ON chat_logs(telegram_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_chat_logs_created  ON chat_logs(created_at);
 """
 
 DEFAULT_SETTINGS = {
@@ -274,6 +319,20 @@ DEFAULT_SETTINGS = {
     "doku_production": "0",
     "doku_client_id": "",
     "doku_secret_key": "",
+    # Channel Telegram untuk struk & notifikasi toko (diatur dari panel admin).
+    "channel_id": "",
+    "channel_receipts_enabled": "1",
+    "channel_orders_enabled": "1",
+    "channel_payments_enabled": "1",
+    "channel_caption": (
+        "🧾 <b>STRUK PEMBELIAN</b>\n"
+        "No. Struk: <code>{receipt_no}</code>\n"
+        "Invoice: <code>{invoice}</code>\n"
+        "Layanan: {service}\n"
+        "Total: <b>{total}</b>\n"
+        "Status: ✅ Selesai\n"
+        "Tanggal: {date}"
+    ),
 }
 
 
@@ -343,6 +402,27 @@ class Database:
                 logger.info(
                     "Migrasi database: kolom %s.%s ditambahkan.", table, column
                 )
+
+        # Identitas pengirim bukti pembayaran (chat_id Telegram pengirim).
+        cursor = await self.conn.execute("PRAGMA table_info(payments)")
+        columns = {row["name"] for row in await cursor.fetchall()}
+        await cursor.close()
+        if "sender_id" not in columns:
+            await self.conn.execute("ALTER TABLE payments ADD COLUMN sender_id INTEGER")
+            await self.conn.commit()
+            logger.info("Migrasi database: kolom payments.sender_id ditambahkan.")
+
+        # ID pesan bot pada riwayat chat, agar pesan yang masih dalam batas
+        # waktu Telegram bisa dihapus saat admin membersihkan riwayat.
+        cursor = await self.conn.execute("PRAGMA table_info(chat_logs)")
+        columns = {row["name"] for row in await cursor.fetchall()}
+        await cursor.close()
+        if "message_id" not in columns:
+            await self.conn.execute(
+                "ALTER TABLE chat_logs ADD COLUMN message_id INTEGER"
+            )
+            await self.conn.commit()
+            logger.info("Migrasi database: kolom chat_logs.message_id ditambahkan.")
 
         # Field API Key DOKU tidak dipakai: hapus sisa nilainya bila pernah ada.
         cursor = await self.conn.execute(

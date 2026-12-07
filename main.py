@@ -24,6 +24,7 @@ from config import ADMIN_IDS, BASE_DIR, BOT_NAME, BOT_TOKEN, ensure_directories
 from admin import admin_entry, cb_admin
 from database import open_database
 from handlers import common, nokos as nokos_handlers, user as user_handlers
+from services import chatlog
 from services.jobs import setup_jobs
 from utils.logger import setup_logging
 
@@ -43,6 +44,8 @@ COMMANDS = [
 async def post_init(application: Application) -> None:
     db = await open_database()
     application.bot_data["db"] = db
+    # Pesan keluar dari services.notify ikut dicatat di tabel chat_logs.
+    chatlog.bind(db)
 
     try:
         await application.bot.set_my_commands(COMMANDS)

@@ -137,6 +137,8 @@ def order_detail(
     can_refresh: bool,
     can_finish: bool,
     can_pay: bool,
+    has_receipt: bool = False,
+    has_proof: bool = False,
 ) -> InlineKeyboardMarkup:
     rows: "list[list[InlineKeyboardButton]]" = []
     actions: "list[InlineKeyboardButton]" = []
@@ -148,6 +150,13 @@ def order_detail(
         actions.append(btn("✅ Selesai", f"nks:fin:{order_id}", style="success"))
     if actions:
         rows.append(actions)
+    documents: "list[InlineKeyboardButton]" = []
+    if has_proof:
+        documents.append(btn("🖼️ Lihat Bukti", f"nks:pf:{order_id}", style="success"))
+    if has_receipt:
+        documents.append(btn("🧾 Lihat Struk", f"nks:r:{order_id}", style="success"))
+    if documents:
+        rows.append(documents)
     rows.append(
         [
             btn("🧾 Riwayat Nokos", "nks:hist:0", style="success"),

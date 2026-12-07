@@ -45,6 +45,8 @@ def admin_home() -> InlineKeyboardMarkup:
                 btn("🔵 Broadcast Pesan", "adm:bcast", style="primary"),
                 btn("⚙️ Pengaturan Bot", "adm:set", style="primary"),
             ],
+            [btn("📢 Pengaturan Channel Telegram", "adm:ch", style="primary")],
+            [btn("🧹 Kelola Chat Bot", "adm:chat", style="primary")],
             [
                 btn("🔵 Laporan Transaksi", "adm:report:30", style="primary"),
                 btn("🔵 Backup Database", "adm:backup", style="primary"),
@@ -128,9 +130,15 @@ def admin_orders_list(
     return kb(rows)
 
 
-def order_actions(order: Mapping[str, Any]) -> InlineKeyboardMarkup:
+def order_actions(
+    order: Mapping[str, Any], has_proof: bool = False
+) -> InlineKeyboardMarkup:
     order_id = order["id"]
     rows: list[list[InlineKeyboardButton]] = []
+    if has_proof:
+        rows.append(
+            [btn("🖼️ Lihat Bukti Pembayaran", f"adm:proof:{order_id}", style="primary")]
+        )
     if order["payment_status"] == "awaiting_verification":
         rows.append(
             [

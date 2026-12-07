@@ -13,7 +13,15 @@ from telegram.ext import ContextTypes
 from config import ADMIN_IDS, BASE_DIR, MENU_BANNER, is_admin
 from database import Database
 from keyboards import admin_kb, menus
-from services import catalog, doku, notify, orders as order_service, pricing
+from services import (
+    catalog,
+    channel,
+    doku,
+    notify,
+    orders as order_service,
+    pricing,
+    receipts,
+)
 from services.orders import is_final_status, order_label, payment_label
 from utils import helpers, validators
 from utils.helpers import esc, fmt_dt, format_price, format_rupiah, paginate, utc_iso
@@ -728,6 +736,17 @@ async def _confirm_order(
         + f"\nTotal: <b>{format_rupiah(order['total_price'])}</b>\n"
         "Status: Menunggu Pembayaran",
     )
+    await channel.notify(
+        context.bot,
+        db,
+        "orders",
+        "🆕 <b>Pesanan Baru</b>\n\n"
+        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+        f"Layanan: {esc(order['service_name'])}\n"
+        f"Jumlah: {int(order['quantity']):,}".replace(",", ".")
+        + f"\nTotal: <b>{format_rupiah(order['total_price'])}</b>\n"
+        "Status: Menunggu Pembayaran",
+    )
 
 
 # ------------------------------------------------------------------ payments
@@ -968,19 +987,48 @@ async def handle_proof_photo(update: Update, context: ContextTypes.DEFAULT_TYPE)
         except Exception:  # noqa: BLE001 - satu admin gagal tidak menghentikan
             logger.warning("Gagal meneruskan bukti pembayaran ke admin %s", admin_id)
 
+    await channel.notify(
+        context.bot,
+        db,
+        "payments",
+        "💳 <b>Bukti Pembayaran Masuk</b>\n\n"
+        f"Invoice: <code>{esc(updated['invoice'])}</code>\n"
+        f"Total: <b>{format_rupiah(updated['total_price'])}</b>\n"
+        f"Metode: {esc(method['label']) if method else 'Transfer Manual'}\n"
+        "Status: Menunggu verifikasi admin\n"
+        "Foto bukti hanya dikirim ke admin (tidak dipublikasikan di channel).",
+        event_key=f"chan:proof:{updated['invoice']}",
+    )
+
     context.user_data.pop("proof_order_id", None)
     context.user_data.pop("payment_method_id", None)
     context.user_data["state"] = None
-    await message.reply_text(
+    confirmation = (
         "📨 <b>Bukti pembayaran diterima</b>\n\n"
         f"Invoice: <code>{esc(updated['invoice'])}</code>\n"
         f"Total: {format_rupiah(updated['total_price'])}\n"
         "Status: Menunggu Verifikasi Admin\n\n"
         "Admin akan memeriksa pembayaranmu. Pesanan otomatis diproses setelah "
-        "pembayaran diverifikasi.",
-        reply_markup=menus.main_menu(is_admin(update.effective_user.id)),
-        parse_mode=ParseMode.HTML,
+        "pembayaran diverifikasi."
     )
+    keyboard = menus.main_menu(is_admin(update.effective_user.id))
+    echoed = False
+    if file_id:
+        # Tampilkan kembali foto bukti di percakapan bot sebagai konfirmasi.
+        try:
+            await message.reply_photo(
+                photo=file_id,
+                caption=helpers.clip_html_text(confirmation, helpers.MAX_CAPTION),
+                reply_markup=keyboard,
+                parse_mode=ParseMode.HTML,
+            )
+            echoed = True
+        except Exception:  # noqa: BLE001 - fallback ke teks
+            logger.info("Bukti pembayaran tidak bisa ditampilkan ulang.")
+    if not echoed:
+        await message.reply_text(
+            confirmation, reply_markup=keyboard, parse_mode=ParseMode.HTML
+        )
 
 
 # ------------------------------------------------------------------- history
@@ -1050,7 +1098,7 @@ async def _show_history(
     await helpers.render(update.callback_query, text, kb)
 
 
-def order_detail_text(order: Mapping[str, Any]) -> str:
+def order_detail_text(order: Mapping[str, Any], has_proof: bool = False) -> str:
     status_lines = [
         f"Invoice: <code>{esc(order['invoice'])}</code>",
         f"Layanan: {esc(order['service_name'])}",
@@ -1081,6 +1129,8 @@ def order_detail_text(order: Mapping[str, Any]) -> str:
         lines.append(f"ID Pesanan Provider: <code>{esc(order['provider_order_id'])}</code>")
     if order.get("admin_note"):
         lines.append(f"Catatan Admin: {helpers.clip_html(order['admin_note'], 200)}")
+    if has_proof:
+        lines.append("🖼️ Bukti transfer tersedia — tekan tombol di bawah.")
     return "\n".join(lines)
 
 
@@ -1099,11 +1149,86 @@ async def _show_order_detail(
         order["order_status"]
     )
     can_pay = order["payment_status"] == "pending_payment"
+    has_proof = int(
+        await db.scalar(
+            "SELECT COUNT(*) FROM payments WHERE order_id = ? "
+            "AND proof_file_id IS NOT NULL",
+            (int(order["id"]),),
+            default=0,
+        )
+    ) > 0
+    has_receipt = int(
+        await db.scalar(
+            "SELECT COUNT(*) FROM receipts WHERE order_kind = 'smm' AND order_id = ?",
+            (int(order["id"]),),
+            default=0,
+        )
+    ) > 0
     await helpers.render(
         update.callback_query,
-        order_detail_text(order),
-        menus.order_detail_user(int(order["id"]), can_refresh, can_pay),
+        order_detail_text(order, has_proof),
+        menus.order_detail_user(
+            int(order["id"]), can_refresh, can_pay, has_proof, has_receipt
+        ),
     )
+
+
+async def _show_proof(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, order_id: int
+) -> None:
+    """Tampilkan kembali foto bukti pembayaran milik pelanggan."""
+
+    db = get_db(context)
+    query = update.callback_query
+    order = await db.fetchone(
+        "SELECT * FROM orders WHERE id = ? AND user_telegram_id = ?",
+        (order_id, int(update.effective_user.id)),
+    )
+    if not order:
+        await helpers.safe_answer(query, "Pesanan tidak ditemukan.", True)
+        return
+    payment = await db.fetchone(
+        "SELECT * FROM payments WHERE order_id = ? AND proof_file_id IS NOT NULL "
+        "ORDER BY id DESC LIMIT 1",
+        (order_id,),
+    )
+    if not payment:
+        await helpers.safe_answer(
+            query, "Belum ada bukti pembayaran untuk pesanan ini.", True
+        )
+        return
+    caption = (
+        "🖼️ <b>Bukti Pembayaran</b>\n\n"
+        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+        f"Metode: {esc(payment.get('method_label') or '-')}\n"
+        f"Dikirim: {fmt_dt(payment.get('submitted_at'))}\n"
+        f"Status: {esc(payment.get('status') or '-')}"
+    )
+    try:
+        await context.bot.send_photo(
+            chat_id=int(update.effective_user.id),
+            photo=str(payment["proof_file_id"]),
+            caption=helpers.clip_html_text(caption, helpers.MAX_CAPTION),
+            parse_mode=ParseMode.HTML,
+        )
+        await helpers.safe_answer(query, "Bukti pembayaran ditampilkan.")
+    except Exception:  # noqa: BLE001 - file lama bisa tidak tersedia
+        logger.exception("Gagal menampilkan bukti pesanan %s", order_id)
+        await helpers.safe_answer(
+            query, "Bukti pembayaran tidak dapat ditampilkan.", True
+        )
+
+
+async def _show_receipt(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, order_id: int
+) -> None:
+    """Kirim ulang struk PNG milik pesanan ini."""
+
+    db = get_db(context)
+    ok, message = await receipts.resend_to_user(
+        context.bot, db, "smm", order_id, int(update.effective_user.id)
+    )
+    await helpers.safe_answer(update.callback_query, message, show_alert=not ok)
 
 
 # ----------------------------------------------------------------- callbacks
@@ -1271,15 +1396,41 @@ async def cb_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             can_refresh = bool(order.get("provider_order_id")) and not is_final_status(
                 order["order_status"]
             )
+            has_proof = int(
+                await db.scalar(
+                    "SELECT COUNT(*) FROM payments WHERE order_id = ? "
+                    "AND proof_file_id IS NOT NULL",
+                    (int(order["id"]),),
+                    default=0,
+                )
+            ) > 0
+            has_receipt = int(
+                await db.scalar(
+                    "SELECT COUNT(*) FROM receipts WHERE order_kind = 'smm' "
+                    "AND order_id = ?",
+                    (int(order["id"]),),
+                    default=0,
+                )
+            ) > 0
             await helpers.render(
                 query,
-                order_detail_text(order),
+                order_detail_text(order, has_proof),
                 menus.order_detail_user(
-                    int(order["id"]), can_refresh, order["payment_status"] == "pending_payment"
+                    int(order["id"]),
+                    can_refresh,
+                    order["payment_status"] == "pending_payment",
+                    has_proof,
+                    has_receipt,
                 ),
             )
     elif action == "od" and len(parts) >= 2 and parts[1].isdigit():
-        await _show_order_detail(update, context, int(parts[1]))
+        sub = parts[2] if len(parts) > 2 else ""
+        if sub == "p":
+            await _show_proof(update, context, int(parts[1]))
+        elif sub == "r":
+            await _show_receipt(update, context, int(parts[1]))
+        else:
+            await _show_order_detail(update, context, int(parts[1]))
     elif action == "h":
         page = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
         await _show_history(update, context, page)

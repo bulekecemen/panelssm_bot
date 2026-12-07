@@ -29,6 +29,7 @@ Bot Telegram profesional untuk berjualan layanan **SMM Panel** (followers, likes
 19. [Troubleshooting](#19-troubleshooting)
 20. [Layanan Nokos (Nomor Virtual 5SIM)](#20-layanan-nokos-nomor-virtual-5sim)
 21. [Pembayaran Online DOKU Checkout](#21-pembayaran-online-doku-checkout-opsional)
+22. [Struk Pembelian, Channel Telegram & Kelola Riwayat Chat](#22-struk-pembelian-channel-telegram--kelola-riwayat-chat)
 
 ---
 
@@ -46,9 +47,12 @@ Bot Telegram profesional untuk berjualan layanan **SMM Panel** (followers, likes
 | Bendera negara | Setiap negara 5SIM diberi emoji bendera menurut ISO 3166-1 alpha-2 (`utils/flags.py`); kode tak dikenal memakai 🌐 |
 | Platform | Empat tombol hijau di paling atas daftar layanan, urut **Instagram → TikTok → Telegram → WhatsApp**. Tiap tombol membuka sub-kategori platform itu + daftar gabungannya dengan pagination |
 | Tampilan | Semua tombol layanan pelanggan (kategori, layanan, pencarian, riwayat, nokos, pembayaran) memakai warna hijau `success`; merah hanya untuk tombol batal |
-| Anti-duplikasi | `update_id` Telegram, pembayaran, dan OTP diproses tepat sekali, dicatat di SQLite sehingga tetap berlaku setelah restart |
+| Anti-duplikasi | `update_id` Telegram, pembayaran, OTP, bukti foto, dan struk diproses tepat sekali; status pengiriman struk disimpan di SQLite sehingga aman setelah restart |
 | Pembayaran | Manual: transfer bank, QRIS (dengan gambar), e-wallet, lainnya. Tanpa deposit/saldo |
-| Verifikasi | Bukti foto diteruskan ke admin, admin pilih **Verifikasi** / **Tolak** |
+| Verifikasi | Bukti foto diteruskan ke admin, admin pilih **Verifikasi** / **Tolak**. Foto bukti bisa dibuka lagi dari detail pesanan pelanggan maupun panel admin |
+| Struk | Struk pembelian **PNG** otomatis (desain Canva-inspired, logo & 16 informasi transaksi) setelah pesanan selesai; bisa dibuka lagi dari riwayat |
+| Channel Telegram | Struk & notifikasi toko dikirim otomatis ke channel yang diatur admin dari panel (lihat [bagian 22](#22-struk-pembelian-channel-telegram--kelola-riwayat-chat)) |
+| Kelola chat | Menu admin untuk menghapus riwayat percakapan tersimpan per pengguna / per rentang waktu / semua, tanpa menyentuh data transaksi |
 | Pengiriman | Otomatis ke API provider **hanya setelah** verifikasi; idempoten (tidak mungkin dobel) |
 | Status | Menunggu Pembayaran, Menunggu Verifikasi, Ditolak, Sedang Diproses, Pending, Processing, Completed, Partial, Canceled, Failed |
 | Panel admin | Dashboard, statistik, pesanan, verifikasi, layanan, kategori, markup, provider, pembayaran, pengguna, broadcast, pengaturan, laporan, backup |
@@ -180,8 +184,13 @@ Buka Telegram, kirim `/start` ke bot. Jika muncul menu, tekan `Ctrl+C` lalu lanj
 
 ```bash
 pkg update -y && pkg upgrade -y
-pkg install -y python git nano sqlite tmux
+pkg install -y python git nano sqlite tmux libjpeg-turbo zlib
 ```
+
+`libjpeg-turbo` dan `zlib` dibutuhkan Pillow untuk membuat gambar struk. Jika
+`pip install pillow` tetap gagal, pasang paket bawaan Termux
+(`pkg install -y python-pillow`) atau lewati dulu: bot tetap berjalan, struk
+ditandai gagal dan dicoba ulang otomatis setelah Pillow terpasang.
 
 ### 5.2 Ambil proyek
 
@@ -596,7 +605,9 @@ Buka dengan `/admin`. Menu:
 - **📢 Broadcast** — kirim pesan ke semua pengguna aktif dengan jeda anti flood.
 - **⚙️ Pengaturan Bot** — nama toko, tagline menu, info toko, banner menu (kirim foto atau URL), kontak admin, panduan, batas bayar, interval sinkron status (langsung diterapkan).
 - **💾 Backup** — backup manual database.
-- Pada detail pesanan: verifikasi/tolak, kirim ulang ke provider, sinkron status, ubah status manual (pending/processing/completed/partial/canceled/failed), dan batalkan pesanan dengan alasan.
+- Pada detail pesanan: verifikasi/tolak, **🖼️ Lihat Bukti Pembayaran** (buka foto ukuran penuh), kirim ulang ke provider, sinkron status, ubah status manual (pending/processing/completed/partial/canceled/failed), dan batalkan pesanan dengan alasan.
+- **📢 Pengaturan Channel Telegram** — tambah/ubah/hapus channel, aktif/nonaktif struk, notifikasi pesanan, notifikasi pembayaran, format caption, tes koneksi, dan cek izin bot.
+- **🧹 Kelola Chat Bot** — hapus riwayat chat satu pengguna, bersihkan riwayat lebih dari 7/30/90 hari, atau hapus semua (dengan backup otomatis lebih dulu).
 
 ## 15. Notifikasi Otomatis
 
@@ -606,14 +617,17 @@ Buka dengan `/admin`. Menu:
 
 Semua pengiriman melewati pembatas laju per chat (`utils/throttle.py`): minimal ±1,05 detik antar-pesan ke chat yang sama, sehingga ketukan tombol beruntun tidak memicu HTTP 429. Pesan panjang dipotong dengan `clip_html_text` agar tag/entity HTML tetap valid dan notifikasi tidak hilang karena `BadRequest`.
 
+**Ke channel Telegram (opsional):** pesanan baru, bukti pembayaran masuk, pembayaran berhasil/gagal, pesanan diproses, selesai, gagal, pembelian nomor 5SIM, dan OTP diterima. Foto bukti transfer dan kode OTP **tidak** dipublikasikan ke channel; struk yang dikirim hanya memuat informasi aman untuk dibagikan. Setiap grup notifikasi bisa dinyalakan/dimatikan dari panel admin.
+
 ## 16. Database, Transaksi & Backup
 
 SQLite dalam mode **WAL** dengan `foreign_keys` dan `busy_timeout`. Semua penulisan penting dibungkus `BEGIN IMMEDIATE` + commit/rollback.
 
-Tabel: `users`, `providers`, `categories`, `services`, `payment_methods`, `orders`, `payments`, `nokos_orders`, `settings`, `audit_log`, `processed_updates`, `processed_events`.
+Tabel: `users`, `providers`, `categories`, `services`, `payment_methods`, `orders`, `payments`, `nokos_orders`, `settings`, `audit_log`, `processed_updates`, `processed_events`, `receipts`, `chat_logs`.
 
 - Data bertahan setelah restart (file `data/penelssmstore.db`).
-- Bukti transfer disimpan sebagai `file_id` Telegram + referensi pesan; gambar tetap tersedia di chat.
+- Bukti transfer disimpan sebagai `file_id` Telegram + referensi pesan, pengirim (`sender_id`), nominal, dan waktu; gambar tetap tersedia di chat dan bisa dibuka kembali dari detail pesanan.
+- Struk disimpan di `receipts` (satu baris per transaksi) beserta `file_id` hasil kiriman agar bisa dikirim ulang dari riwayat.
 - **Backup otomatis** setiap `BACKUP_INTERVAL_HOURS` ke `backups/`, menyimpan `BACKUP_KEEP` file terakhir.
 - **Backup manual**: Panel Admin → 💾.
 - **Restore**:
@@ -664,7 +678,7 @@ Tersedia pemeriksaan mandiri tanpa Telegram/internet:
 python tools/selfcheck.py
 ```
 
-Hasil pada build ini: **44 pemeriksaan lulus**, mencakup:
+Hasil pada build ini: **105 pemeriksaan lulus**, mencakup:
 
 - perhitungan markup, prioritas markup, harga manual, pembulatan ke atas;
 - validasi link & jumlah;
@@ -674,7 +688,10 @@ Hasil pada build ini: **44 pemeriksaan lulus**, mencakup:
 - pembayaran ditolak & invoice kedaluwarsa tidak diproses;
 - invoice unik, backup & restore baca ulang;
 - sinkronisasi katalog & penonaktifan layanan yang hilang dari API;
-- race condition dua admin → hanya satu pengiriman.
+- race condition dua admin → hanya satu pengiriman;
+- struk PNG dibuat sekali per transaksi selesai, terkirim ke pembeli + channel, tidak dobel saat dipanggil ulang, dan tidak dibuat untuk pesanan belum dibayar;
+- konfigurasi channel (username/URL/ID, caption) dan pemeriksaan izin bot;
+- penghapusan riwayat chat per pengguna/semua **tidak** menghapus pesanan, pembayaran, bukti, atau struk.
 
 Selain itu sudah diverifikasi: seluruh file berhasil dikompilasi, semua modul dapat di-import, `build_application()` berhasil mendaftarkan seluruh handler, dan setiap keyboard dapat dirender.
 
@@ -925,3 +942,116 @@ transaksi di atas Rp100.000 (0% + biaya proses Rp1.000 + PPN untuk transaksi
 
 > Uji dulu di sandbox dengan kredensial sandbox. Jangan mencampur Client ID/Secret
 > sandbox dengan mode produksi (atau sebaliknya) karena DOKU akan menolak permintaan.
+
+## 22. Struk Pembelian, Channel Telegram & Kelola Riwayat Chat
+
+### 22.1 Bukti pembayaran berupa foto
+
+1. Pelanggan membuat pesanan → bot menampilkan instruksi pembayaran.
+2. Pelanggan transfer, lalu mengirim **foto** bukti ke chat bot.
+3. Bot menyimpan `file_id` foto, `chat_id` pengirim (`payments.sender_id`), ID pesanan, nominal, metode, tanggal, dan waktu.
+4. Bot menampilkan kembali foto itu di chat dengan status “Menunggu Verifikasi Admin”, lalu meneruskan foto + ringkasan ke semua admin.
+5. Admin membuka **Daftar Pesanan → detail → 🖼️ Lihat Bukti Pembayaran** untuk melihat ukuran penuh, lalu memilih **Verifikasi** atau **Tolak**.
+
+Mengirim foto **tidak** otomatis melunasi invoice. Status baru berubah setelah admin menekan Verifikasi. Untuk pembayaran DOKU, status tetap diverifikasi lewat Check Status API resmi DOKU (server-to-server), bukan dari foto.
+
+Pelanggan dapat membuka lagi bukti yang pernah dikirim lewat **detail pesanan → 🖼️ Lihat Bukti Transfer**.
+
+### 22.2 Struk pembelian PNG
+
+Struk dibuat otomatis **hanya** ketika `payment_status = paid` dan `order_status = completed`:
+
+- gambar PNG 900 px (Pillow) dengan header hijau, logo PENELSSMSTORE, chip status, kartu putih, dan kotak total — nyaman dibaca di Telegram Android;
+- memuat nomor struk unik (`RCPT-YYYYMMDD-S0001` / `N0001` untuk nokos), nomor transaksi, ID pesanan, nama/username pembeli, layanan, kategori, target, jumlah, harga satuan, total, metode, status pembayaran, status pesanan, tanggal & waktu, dan keterangan selesai;
+- tidak memuat token, API key, secret, atau data sensitif lain;
+- satu transaksi hanya punya satu baris `receipts` (`UNIQUE(order_kind, order_id)`), jadi nomor struk dan pengiriman tidak pernah ganda;
+- jika pembuatan gambar gagal, tidak ada transaksi/struk baru yang dibuat; job `receipt_retry` mencoba lagi setiap 2 menit (maksimal 8 percobaan).
+
+Struk dikirim ke **pembeli** dan, bila diaktifkan, ke **channel**. Pelanggan bisa membuka ulang struk dari **Riwayat Transaksi → detail → 🧾 Lihat Struk** (SMM) atau **Riwayat Nokos → detail → 🧾 Lihat Struk**.
+
+### 22.3 Mengatur channel Telegram
+
+Panel Admin → **📢 Pengaturan Channel Telegram**:
+
+| Fitur | Tombol |
+|---|---|
+| Tambah/ubah channel | ➕ Tambah/Ubah Channel (username `@nama`, `t.me/nama`, atau ID `-100…`) |
+| Hapus channel | 🗑️ Hapus Channel (dengan konfirmasi) |
+| Lihat channel aktif | Tampil di halaman pengaturan |
+| Kirim struk | 🟢/🔴 Kirim Struk ke Channel |
+| Notifikasi pesanan | 🟢/🔴 Notifikasi Pesanan |
+| Notifikasi pembayaran | 🟢/🔴 Notifikasi Pembayaran |
+| Format caption | ✏️ Format Caption Channel |
+| Tes koneksi | 🧪 Tes Koneksi |
+| Cek izin bot | 🔐 Cek Izin Bot |
+
+Langkah menyiapkan channel:
+
+1. Tambahkan bot ke channel sebagai **admin** dan aktifkan izin **Post Messages**.
+2. Di panel, tekan ➕ lalu kirim `@namachannel` atau ID `-100…`.
+3. Bot langsung memeriksa hak akses dan menampilkan hasilnya.
+4. Tekan 🧪 Tes Koneksi untuk memastikan bot bisa mengirim pesan.
+
+Semua pengaturan disimpan di tabel `settings` (`channel_id`, `channel_receipts_enabled`, `channel_orders_enabled`, `channel_payments_enabled`, `channel_caption`) sehingga mengganti channel **tidak** perlu mengubah source code dan langsung berlaku untuk transaksi berikutnya.
+
+Placeholder caption: `{receipt_no}`, `{invoice}`, `{buyer}`, `{service}`, `{total}`, `{date}`. Contoh format bawaan:
+
+```
+🧾 <b>STRUK PEMBELIAN</b>
+No. Struk: <code>{receipt_no}</code>
+Invoice: <code>{invoice}</code>
+Layanan: {service}
+Total: <b>{total}</b>
+Status: ✅ Selesai
+Tanggal: {date}
+```
+
+### 22.4 Notifikasi channel
+
+Pesanan baru, bukti pembayaran masuk, pembayaran berhasil/gagal, pesanan diproses, selesai, gagal/dibatalkan, pembelian nomor 5SIM, dan OTP diterima. Foto bukti dan kode OTP tidak dipublikasikan ke channel — channel hanya menerima ringkasan yang aman dibagikan.
+
+Notifikasi pembayaran memakai kunci idempoten (`processed_events`) sehingga tidak terkirim dua kali meski fungsi verifikasi dipanggil ulang.
+
+### 22.5 Kelola riwayat chat
+
+Panel Admin → **🧹 Kelola Chat Bot** menampilkan jumlah pesan tersimpan, jumlah pengguna, dan rentang waktunya. Tersedia:
+
+- **🗑️ Hapus Chat Pengguna** — masukkan Telegram ID atau `@username`; bot menampilkan jumlah pesan yang akan dihapus, meminta konfirmasi, lalu melaporkan hasilnya.
+- **🧹 Bersihkan Riwayat Chat** — pilih 7/30/90 hari; bot menampilkan jumlah pesan yang akan dihapus dan meminta konfirmasi sebelum menghapus.
+- **🗑️ Hapus Semua Riwayat Chat** — dengan konfirmasi dan **backup database** otomatis lebih dulu.
+- **↩️ Kembali** dan **❌ Batalkan**.
+
+Yang dicatat adalah pesan masuk pengguna, layar/menu bot (dengan `message_id` bila tersedia), dan notifikasi bot. Yang dihapus hanya tabel `chat_logs`. Tabel `orders`, `payments`, `nokos_orders`, dan `receipts` **tidak pernah** disentuh.
+
+**Batasan Telegram (penting):** Bot API tidak mengizinkan bot menghapus seluruh riwayat chat pribadi pengguna. Untuk pesan bot yang tercatat (`chat_logs.message_id`), bot mencoba `delete_message` saat menghapus chat pengguna; pesan yang lebih dari 48 jam atau tanpa hak akses akan gagal dan dihitung sebagai “tidak bisa dihapus” di laporan. Bot tidak mengklaim riwayat Telegram pengguna sudah bersih total.
+
+### 22.6 Anti-duplikasi fitur baru
+
+| Risiko | Penjaga |
+|---|---|
+| Satu foto bukti diproses berulang | `attach_proof` hanya menerima status `pending_payment`; bukti kedua ditolak |
+| Dua struk untuk satu transaksi | `receipts` UNIQUE(`order_kind`, `order_id`) + nomor struk unik |
+| Struk terkirim dua kali ke pembeli/channel | status `pending → sending → sent/failed` diklaim dengan UPDATE bersyarat |
+| Notifikasi pembayaran berulang | transisi status atomik + `claim_event()` untuk channel |
+| Bot restart saat mengirim | job `receipt_retry` mengulang baris `pending/failed`; status `sending` yang macet > 15 menit direset |
+| Pesan ganda dari Telegram | `processed_updates` (sudah ada) |
+
+### 22.7 Uji manual yang disarankan
+
+1. Buat pesanan, kirim foto bukti → foto tampil lagi di chat, admin menerima foto + ringkasan.
+2. Buka detail pesanan sebagai admin → 🖼️ Lihat Bukti Pembayaran tampil ukuran penuh.
+3. Verifikasi pembayaran → pesanan diproses provider.
+4. Selesaikan pesanan (atau ubah status ke `completed`) → struk PNG masuk ke pembeli.
+5. Atur channel → struk transaksi berikutnya masuk ke channel; 🧪 Tes Koneksi hijau.
+6. Matikan “Kirim Struk ke Channel” → transaksi berikutnya hanya mengirim ke pembeli.
+7. Matikan/nyalakan notifikasi pesanan dan pembayaran.
+8. Hapus chat satu pengguna → laporan jumlah pesan, data transaksi tetap ada.
+9. Hapus semua riwayat → backup dibuat, `orders/payments/receipts` tidak berubah.
+10. Panggil ulang verifikasi/struk → tidak ada pesan atau struk kedua.
+
+### 22.8 Batasan yang jujur
+
+- Uji langsung ke Telegram/DOKU/5SIM membutuhkan token bot, kredensial DOKU, API key 5SIM, dan channel sungguhan; lingkungan pengembangan ini hanya memverifikasi lewat `python tools/selfcheck.py` (105 pemeriksaan) dan objek keyboard/DB, bukan aplikasi Telegram asli.
+- Pembayaran DOKU diverifikasi lewat **Check Status API** resmi (polling tiap 60 detik + tombol Cek Status). Bot ini tidak menjalankan server HTTP webhook karena dijalankan dengan polling di Termux/VPS tanpa domain publik; jangan menganggap foto bukti sebagai pengganti verifikasi DOKU.
+- Telegram membatasi penghapusan pesan bot (48 jam). Pesan yang lebih lama tetap ada di chat pengguna meski baris database-nya sudah dihapus.
+- Perubahan channel hanya berlaku untuk transaksi **berikutnya**; struk lama yang sudah ditandai `skipped` tidak dikirim ulang ke channel baru.

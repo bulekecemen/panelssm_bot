@@ -13,7 +13,7 @@ from telegram.ext import ContextTypes
 from config import ADMIN_IDS
 from handlers.user import get_db, upsert_user
 from keyboards import admin_kb, nokos_kb
-from services import doku, nokos as nokos_service, notify
+from services import channel, doku, nokos as nokos_service, notify, receipts
 from services.nokos_api import NokosError
 from utils import helpers
 from utils.flags import flag_for
@@ -776,6 +776,14 @@ async def _show_order_detail(
     )
     can_finish = can_refresh
     can_pay = order["payment_status"] == "pending_payment"
+    has_receipt = int(
+        await db.scalar(
+            "SELECT COUNT(*) FROM receipts WHERE order_kind = 'nokos' AND order_id = ?",
+            (int(order["id"]),),
+            default=0,
+        )
+    ) > 0
+    has_proof = bool(order.get("proof_file_id"))
     text = _detail_text(order)
     if note:
         text = f"{esc(note)}\n\n{text}"
@@ -783,9 +791,60 @@ async def _show_order_detail(
         update,
         text,
         nokos_kb.order_detail(
-            int(order["id"]), can_refresh, can_finish, can_pay
+            int(order["id"]),
+            can_refresh,
+            can_finish,
+            can_pay,
+            has_receipt,
+            has_proof,
         ),
     )
+
+
+async def _show_receipt(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, order_id: int
+) -> None:
+    """Kirim ulang struk nokos yang sudah dibuat."""
+
+    db = get_db(context)
+    ok, message = await receipts.resend_to_user(
+        context.bot, db, "nokos", order_id, int(update.effective_user.id)
+    )
+    await helpers.safe_answer(update.callback_query, message, show_alert=not ok)
+
+
+async def _show_proof(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, order_id: int
+) -> None:
+    """Tampilkan kembali foto bukti pembayaran nokos milik pelanggan."""
+
+    db = get_db(context)
+    query = update.callback_query
+    order = await db.fetchone(
+        "SELECT * FROM nokos_orders WHERE id = ? AND user_telegram_id = ?",
+        (order_id, int(update.effective_user.id)),
+    )
+    if not order or not order.get("proof_file_id"):
+        await helpers.safe_answer(query, "Bukti pembayaran tidak ditemukan.", True)
+        return
+    caption = (
+        "🖼️ <b>Bukti Pembayaran Nokos</b>\n\n"
+        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+        f"Dikirim: {fmt_dt(order.get('updated_at'))}"
+    )
+    try:
+        await context.bot.send_photo(
+            chat_id=int(update.effective_user.id),
+            photo=str(order["proof_file_id"]),
+            caption=helpers.clip_html_text(caption, helpers.MAX_CAPTION),
+            parse_mode=ParseMode.HTML,
+        )
+        await helpers.safe_answer(query, "Bukti pembayaran ditampilkan.")
+    except Exception:  # noqa: BLE001 - file lama bisa tidak tersedia
+        logger.exception("Gagal menampilkan bukti nokos %s", order_id)
+        await helpers.safe_answer(
+            query, "Bukti pembayaran tidak dapat ditampilkan.", True
+        )
 
 
 async def _show_history(
@@ -936,6 +995,14 @@ async def cb_nokos(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     if action == "od" and len(parts) > 2 and parts[2].isdigit():
         await _show_order_detail(update, context, int(parts[2]))
+        return
+
+    if action == "r" and len(parts) > 2 and parts[2].isdigit():
+        await _show_receipt(update, context, int(parts[2]))
+        return
+
+    if action == "pf" and len(parts) > 2 and parts[2].isdigit():
+        await _show_proof(update, context, int(parts[2]))
         return
 
     if action == "ck" and len(parts) > 2 and parts[2].isdigit():
@@ -1115,18 +1182,45 @@ async def handle_proof_photo(
         except Exception:  # noqa: BLE001 - satu admin gagal tidak menghentikan
             logger.warning("Gagal meneruskan bukti nokos ke admin %s", admin_id)
 
+    await channel.notify(
+        context.bot,
+        db,
+        "payments",
+        "💳 <b>Bukti Pembayaran Nokos Masuk</b>\n\n"
+        f"Invoice: <code>{esc(updated['invoice'])}</code>\n"
+        f"Total: <b>{format_rupiah(updated['total_price'])}</b>\n"
+        "Status: Menunggu verifikasi admin\n"
+        "Foto bukti hanya dikirim ke admin (tidak dipublikasikan di channel).",
+        event_key=f"chan:nks-proof:{updated['invoice']}",
+    )
+
     context.user_data.pop("nokos_proof_order_id", None)
     context.user_data.pop("nokos_method_id", None)
     context.user_data["state"] = None
-    await message.reply_text(
+    confirmation = (
         "📨 <b>Bukti pembayaran diterima</b>\n\n"
         f"Invoice: <code>{esc(updated['invoice'])}</code>\n"
         f"Total: {format_rupiah(updated['total_price'])}\n"
         "Status: Menunggu Verifikasi Admin\n\n"
-        "Nomor virtual dibeli otomatis setelah admin memverifikasi pembayaran.",
-        reply_markup=nokos_kb.back_home("🏠 Menu Utama", "m:home"),
-        parse_mode=ParseMode.HTML,
+        "Nomor virtual dibeli otomatis setelah admin memverifikasi pembayaran."
     )
+    keyboard = nokos_kb.back_home("🏠 Menu Utama", "m:home")
+    echoed = False
+    if file_id:
+        try:
+            await message.reply_photo(
+                photo=file_id,
+                caption=helpers.clip_html_text(confirmation, helpers.MAX_CAPTION),
+                reply_markup=keyboard,
+                parse_mode=ParseMode.HTML,
+            )
+            echoed = True
+        except Exception:  # noqa: BLE001 - fallback ke teks
+            logger.info("Bukti pembayaran nokos tidak bisa ditampilkan ulang.")
+    if not echoed:
+        await message.reply_text(
+            confirmation, reply_markup=keyboard, parse_mode=ParseMode.HTML
+        )
     return True
 
 

@@ -201,7 +201,13 @@ def payment_methods(
     return kb(rows)
 
 
-def order_detail_user(order_id: int, can_refresh: bool, can_pay: bool) -> InlineKeyboardMarkup:
+def order_detail_user(
+    order_id: int,
+    can_refresh: bool,
+    can_pay: bool,
+    has_proof: bool = False,
+    has_receipt: bool = False,
+) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
     actions: list[InlineKeyboardButton] = []
     if can_refresh:
@@ -210,6 +216,13 @@ def order_detail_user(order_id: int, can_refresh: bool, can_pay: bool) -> Inline
         actions.append(_green("💳 Info Pembayaran", f"pay:{order_id}"))
     if actions:
         rows.append(actions)
+    documents: list[InlineKeyboardButton] = []
+    if has_proof:
+        documents.append(_green("🖼️ Lihat Bukti Transfer", f"od:{order_id}:p"))
+    if has_receipt:
+        documents.append(_green("🧾 Lihat Struk", f"od:{order_id}:r"))
+    if documents:
+        rows.append(documents)
     rows.append(
         [
             _green("🧾 Riwayat", "m:hist"),

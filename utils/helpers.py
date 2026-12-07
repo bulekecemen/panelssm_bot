@@ -249,21 +249,23 @@ async def render(
         user = getattr(query, "from_user", None)
         if user is not None:
             await wait_turn(user.id)
-            await query.bot.send_message(
+            sent_message = await query.bot.send_message(
                 chat_id=user.id,
                 text=text,
                 reply_markup=kb,
                 parse_mode=parse_mode,
                 disable_web_page_preview=True,
             )
+            await _record_screen(user.id, text, sent_message)
         return
 
     sent = False
+    sent_message = None
     if photo is not None:
         caption = clip_html_text(text, MAX_CAPTION)
         await wait_turn(chat.id)
         try:
-            await chat.send_photo(
+            sent_message = await chat.send_photo(
                 photo=photo,
                 caption=caption,
                 reply_markup=kb,
@@ -289,7 +291,7 @@ async def render(
     if not sent:
         await wait_turn(chat.id)
         try:
-            await chat.send_message(
+            sent_message = await chat.send_message(
                 text,
                 reply_markup=kb,
                 parse_mode=parse_mode,
@@ -299,11 +301,26 @@ async def render(
             logger.warning("Gagal kirim layar: %s", exc)
             return
 
+    await _record_screen(chat.id, text, sent_message)
+
     # Pesan lama dihapus setelah layar baru terkirim.
     try:
         await message.delete()
     except Exception:  # noqa: BLE001 - pesan lama boleh gagal dihapus
         pass
+
+
+async def _record_screen(chat_id: int, text: str, message: Any) -> None:
+    """Catat pesan layar bot ke riwayat chat (tanpa mengganggu pengiriman)."""
+
+    try:
+        from services import chatlog
+
+        await chatlog.record_out(
+            chat_id, "screen", plain_text(text), getattr(message, "message_id", None)
+        )
+    except Exception:  # noqa: BLE001 - pencatatan bersifat opsional
+        logger.debug("Gagal mencatat layar bot ke riwayat chat.", exc_info=True)
 
 
 async def safe_answer(query, text: str = "", show_alert: bool = False) -> None:

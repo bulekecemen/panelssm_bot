@@ -9,6 +9,7 @@ from telegram.constants import ParseMode
 from telegram.error import Forbidden, TelegramError
 
 from config import ADMIN_IDS
+from services import chatlog
 from utils.helpers import clip_html_text
 from utils.throttle import wait_turn
 
@@ -31,12 +32,15 @@ async def send(
         text = clip_html_text(text, MAX_NOTIFY_CHARS)
     await wait_turn(chat_id)
     try:
-        await bot.send_message(
+        message = await bot.send_message(
             chat_id=chat_id,
             text=text,
             reply_markup=kb,
             parse_mode=ParseMode.HTML,
             disable_web_page_preview=True,
+        )
+        await chatlog.record_out(
+            chat_id, "notif", text, getattr(message, "message_id", None)
         )
         return True
     except Forbidden:

@@ -21,7 +21,7 @@ from telegram import Bot
 
 from config import FIVESIM_API_KEY
 from database import Database
-from services import notify
+from services import channel, notify, receipts
 from services.nokos_api import FiveSimClient, NokosError
 from services.orders import payment_label
 from utils.helpers import (
@@ -348,6 +348,16 @@ async def approve_payment(
         ),
     )
 
+    await channel.notify(
+        bot,
+        db,
+        "payments",
+        "✅ <b>Pembayaran Nokos Terverifikasi</b>\n\n"
+        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+        f"Total: <b>{format_rupiah(order['total_price'])}</b>",
+        event_key=f"chan:nks-paid:{order['invoice']}",
+    )
+
     ok, message = await buy_number(bot, db, order_id)
     if not ok:
         await notify.notify_admins(
@@ -432,6 +442,16 @@ async def confirm_online_payment(
         f"Total: <b>{format_rupiah(order['total_price'])}</b>\n"
         f"Metode: {esc(label)}",
     )
+    await channel.notify(
+        bot,
+        db,
+        "payments",
+        "✅ <b>Pembayaran Online Nokos Diterima</b>\n\n"
+        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+        f"Total: <b>{format_rupiah(order['total_price'])}</b>\n"
+        f"Metode: {esc(label)}",
+        event_key=f"chan:nks-online:{order['invoice']}",
+    )
 
     ok, message = await buy_number(bot, db, order_id)
     if not ok:
@@ -490,6 +510,15 @@ async def reject_payment(
             "pembayaran sudah benar."
         ),
     )
+    await channel.notify(
+        bot,
+        db,
+        "payments",
+        "❌ <b>Pembayaran Nokos Ditolak</b>\n\n"
+        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+        f"Total: {format_rupiah(order['total_price'])}",
+        event_key=f"chan:nks-rejected:{order['invoice']}",
+    )
     return True, "Pembayaran ditolak dan pelanggan sudah diberi tahu."
 
 
@@ -515,6 +544,15 @@ async def _mark_failed(
             "provider. Admin akan menindaklanjuti pesanan ini.\n\n"
             f"Catatan: {esc(str(reason)[:200])}"
         ),
+    )
+    await channel.notify(
+        bot,
+        db,
+        "orders",
+        "⚠️ <b>Pembelian Nomor 5SIM Gagal</b>\n\n"
+        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+        "Pembayaran sudah diterima; admin akan menindaklanjuti.",
+        event_key=f"chan:nks-fail:{order['invoice']}",
     )
     return False, f"Gagal membeli nomor: {reason}"
 
@@ -617,6 +655,16 @@ async def buy_number(bot: Bot, db: Database, order_id: int) -> "tuple[bool, str]
         f"Nomor: <code>{esc(phone or '-')}</code>\n"
         f"ID 5SIM: <code>{esc(provider_order_id)}</code>",
     )
+    await channel.notify(
+        bot,
+        db,
+        "orders",
+        "📱 <b>Pembelian Nomor 5SIM</b>\n\n"
+        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+        f"Layanan: {esc(order['product_text'])} — {esc(order['country_text'])}\n"
+        f"Operator: {esc(order['operator'])}\n"
+        "Status: Nomor berhasil dibeli",
+    )
     return True, f"Nomor berhasil dibeli: {phone or provider_order_id}."
 
 
@@ -707,6 +755,16 @@ async def refresh_order(
             "📨 SMS nokos diterima — "
             f"<code>{esc(order['invoice'])}</code> kode <b>{esc(new_code or '-')}</b>",
         )
+        await channel.notify(
+            bot,
+            db,
+            "orders",
+            "📨 <b>OTP Diterima</b>\n\n"
+            f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+            f"Layanan: {esc(order['product_text'])} — {esc(order['country_text'])}\n"
+            "Kode dikirim ke pembeli melalui bot (tidak dipublikasikan di channel).",
+            event_key=f"chan:otp:{order['invoice']}:{new_code or new_text}",
+        )
     elif new_status != order["order_status"]:
         if new_status in ("expired", "failed", "canceled"):
             await notify.notify_user(
@@ -720,6 +778,22 @@ async def refresh_order(
                     "kamu belum menerima kode."
                 ),
             )
+            await channel.notify(
+                bot,
+                db,
+                "orders",
+                "⌛ <b>Nomor Nokos Tidak Aktif</b>\n\n"
+                f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+                f"Status: <b>{order_label(new_status)}</b>",
+            )
+
+    # Struk dibuat sekali saat status berubah menjadi selesai, baik karena SMS
+    # diterima pada putaran ini maupun sebelumnya.
+    if new_status == "completed" and new_status != order["order_status"]:
+        try:
+            await receipts.issue(bot, db, "nokos", order_id)
+        except Exception:  # noqa: BLE001 - struk tidak boleh menghentikan bot
+            logger.exception("Gagal membuat struk nokos %s", order["invoice"])
 
     if code or text:
         return True, f"Kode SMS: {new_code or new_text}"
@@ -761,6 +835,18 @@ async def finish_order(
             "Terima kasih sudah berbelanja. Nomor sudah dilepas dari sistem."
         ),
     )
+    await channel.notify(
+        bot,
+        db,
+        "orders",
+        "✅ <b>Pesanan Nokos Selesai</b>\n\n"
+        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+        f"Layanan: {esc(order['product_text'])} — {esc(order['country_text'])}",
+    )
+    try:
+        await receipts.issue(bot, db, "nokos", order_id)
+    except Exception:  # noqa: BLE001
+        logger.exception("Gagal membuat struk nokos %s", order["invoice"])
     return True, "Pesanan nokos ditandai selesai."
 
 
@@ -797,6 +883,14 @@ async def cancel_order(
             f"Alasan: {esc(note)}\n\n"
             "Hubungi admin untuk pengembalian dana bila kamu sudah membayar."
         ),
+    )
+    await channel.notify(
+        bot,
+        db,
+        "orders",
+        "⛔ <b>Pesanan Nokos Dibatalkan</b>\n\n"
+        f"Invoice: <code>{esc(order['invoice'])}</code>",
+        event_key=f"chan:nks-canceled:{order['invoice']}",
     )
     return True, "Pesanan nokos dibatalkan."
 

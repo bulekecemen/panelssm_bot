@@ -18,7 +18,7 @@ import aiosqlite
 from telegram import Bot
 
 from database import Database
-from services import notify, pricing
+from services import channel, notify, pricing, receipts
 from services.smm_api import ProviderError, get_adapter
 from utils.helpers import (
     LOCAL_TZ,
@@ -224,8 +224,9 @@ async def attach_proof(
             """
             INSERT INTO payments(
                 order_id, method_id, method_label, amount, proof_file_id,
-                proof_chat_id, proof_message_id, proof_type, status, submitted_at
-            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?)
+                proof_chat_id, sender_id, proof_message_id, proof_type, status,
+                submitted_at
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?)
             """,
             (
                 order_id,
@@ -233,6 +234,7 @@ async def attach_proof(
                 method_label,
                 int(order["total_price"]),
                 file_id,
+                chat_id,
                 chat_id,
                 message_id,
                 proof_type,
@@ -308,6 +310,16 @@ async def approve_payment(bot: Bot, db: Database, order_id: int, admin_id: int) 
             "Pesanan kamu sedang diteruskan ke provider. "
             "Kami akan mengirim notifikasi ketika status pesanan berubah."
         ),
+    )
+    await channel.notify(
+        bot,
+        db,
+        "payments",
+        "✅ <b>Pembayaran Terverifikasi</b>\n\n"
+        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+        f"Total: <b>{format_rupiah(order['total_price'])}</b>\n"
+        "Metode: Transfer Manual (bukti diperiksa admin)",
+        event_key=f"chan:paid:{order['invoice']}",
     )
 
     ok, message = await submit_to_provider(bot, db, order_id)
@@ -415,6 +427,16 @@ async def confirm_online_payment(
         f"Total: <b>{format_rupiah(order['total_price'])}</b>\n"
         f"Metode: {esc(label)}",
     )
+    await channel.notify(
+        bot,
+        db,
+        "payments",
+        "✅ <b>Pembayaran Online Diterima</b>\n\n"
+        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+        f"Total: <b>{format_rupiah(order['total_price'])}</b>\n"
+        f"Metode: {esc(label)}",
+        event_key=f"chan:online:{order['invoice']}",
+    )
 
     ok, message = await submit_to_provider(bot, db, order_id)
     if not ok:
@@ -477,6 +499,15 @@ async def reject_payment(
             "pembayaran sudah benar."
         ),
     )
+    await channel.notify(
+        bot,
+        db,
+        "payments",
+        "❌ <b>Pembayaran Ditolak</b>\n\n"
+        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+        f"Total: {format_rupiah(order['total_price'])}",
+        event_key=f"chan:rejected:{order['invoice']}",
+    )
     return True, "Pembayaran ditolak dan pelanggan sudah diberi tahu."
 
 
@@ -501,6 +532,15 @@ async def _mark_submission_failed(
             "Pembayaranmu sudah kami terima, tetapi pesanan gagal dikirim ke "
             "provider. Admin akan menindaklanjuti pesanan ini secara manual."
         ),
+    )
+    await channel.notify(
+        bot,
+        db,
+        "orders",
+        "⚠️ <b>Pesanan Gagal Dikirim ke Provider</b>\n\n"
+        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+        "Pembayaran sudah diterima; admin akan menindaklanjuti secara manual.",
+        event_key=f"chan:submitfail:{order['invoice']}",
     )
     return False, f"Gagal mengirim ke provider: {reason}"
 
@@ -585,6 +625,16 @@ async def submit_to_provider(bot: Bot, db: Database, order_id: int) -> "tuple[bo
         f"ID Provider: <code>{esc(result['order_id'])}</code>\n"
         f"Status: {order_label(status)}",
     )
+    await channel.notify(
+        bot,
+        db,
+        "orders",
+        "🚀 <b>Pesanan Sedang Diproses</b>\n\n"
+        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+        f"Layanan: {esc(order['service_name'])}\n"
+        f"Jumlah: {int(order['quantity']):,}".replace(",", ".")
+        + f"\nStatus: {order_label(status)}",
+    )
     return True, "Pesanan berhasil dikirim ke provider."
 
 
@@ -655,6 +705,19 @@ async def refresh_status(bot: Bot, db: Database, order_id: int) -> "tuple[bool, 
                 f"{icon} Pesanan {esc(order['invoice'])} berstatus "
                 f"<b>{order_label(new_status)}</b>.",
             )
+            await channel.notify(
+                bot,
+                db,
+                "orders",
+                f"{icon} <b>Update Status Pesanan</b>\n\n"
+                f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+                f"Status: <b>{order_label(new_status)}</b>",
+            )
+        if new_status == "completed":
+            try:
+                await receipts.issue(bot, db, "smm", order_id)
+            except Exception:  # noqa: BLE001 - struk tidak boleh menghentikan bot
+                logger.exception("Gagal membuat struk %s", order["invoice"])
 
     return True, f"Status provider: {order_label(new_status)}" + (f" ({note})" if note else "")
 
@@ -687,6 +750,14 @@ async def cancel_order(
             f"Alasan: {esc(note)}"
         ),
     )
+    await channel.notify(
+        bot,
+        db,
+        "orders",
+        "⛔ <b>Pesanan Dibatalkan</b>\n\n"
+        f"Invoice: <code>{esc(order['invoice'])}</code>",
+        event_key=f"chan:canceled:{order['invoice']}",
+    )
     return True, "Pesanan dibatalkan."
 
 
@@ -714,6 +785,19 @@ async def set_order_status(
         "Info: Diperbarui oleh admin"
         "</blockquote>",
     )
+    await channel.notify(
+        bot,
+        db,
+        "orders",
+        "🔄 <b>Update Status Pesanan</b>\n\n"
+        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+        f"Status: <b>{order_label(status)}</b>",
+    )
+    if status == "completed":
+        try:
+            await receipts.issue(bot, db, "smm", order_id)
+        except Exception:  # noqa: BLE001
+            logger.exception("Gagal membuat struk %s", order["invoice"])
     return True, f"Status diubah menjadi {order_label(status)}."
 
 

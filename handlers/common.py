@@ -12,6 +12,7 @@ from admin import handle_admin_photo, handle_admin_text
 from config import is_admin
 from handlers import nokos as nokos_handlers, user as user_handlers
 from keyboards import admin_kb, menus, nokos_kb
+from services import chatlog
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +48,10 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if await handle_admin_text(update, context):
             return
 
+    await chatlog.record(
+        context.application.bot_data["db"], user.id, "in", "text", message.text
+    )
+
     state = context.user_data.get("state")
     if state == "await_search":
         await user_handlers.handle_search_text(update, context)
@@ -69,6 +74,14 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = update.effective_user
+    if user and not is_admin(user.id):
+        await chatlog.record(
+            context.application.bot_data["db"],
+            user.id,
+            "in",
+            "photo",
+            "📷 Foto/gambar dikirim",
+        )
     if user and is_admin(user.id):
         pending = context.user_data.get("admin_input") or {}
         if pending.get("kind") in ("pm_image", "menu_banner"):
@@ -82,7 +95,14 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = update.effective_user
-    for key in ("state", "draft", "admin_input", "proof_order_id", "payment_method_id"):
+    for key in (
+        "state",
+        "draft",
+        "admin_input",
+        "proof_order_id",
+        "nokos_proof_order_id",
+        "payment_method_id",
+    ):
         context.user_data.pop(key, None)
     kb = admin_kb.back_admin() if user and is_admin(user.id) else menus.main_menu()
     await update.effective_message.reply_text(
