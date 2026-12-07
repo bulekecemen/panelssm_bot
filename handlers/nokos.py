@@ -634,10 +634,16 @@ async def _start_doku_payment(
     try:
         result = await doku.create_payment_for(db, "nokos_orders", order)
     except doku.DokuError as exc:
+        hint = doku.credential_hint(str(exc))
+        note = (
+            f"\n\n💡 {esc(hint)}"
+            if hint and update.effective_user and update.effective_user.id in ADMIN_IDS
+            else ""
+        )
         await _render(
             update,
             "❌ <b>Pembayaran online belum bisa dibuat</b>\n\n"
-            f"{esc(str(exc))}\n\n"
+            f"{esc(str(exc))}{note}\n\n"
             "Kamu masih bisa memakai transfer manual lewat tombol di bawah.",
             nokos_kb.back_home("⬅️ Metode Lain", f"nks:pay:{order_id}"),
         )

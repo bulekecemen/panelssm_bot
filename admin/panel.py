@@ -1145,6 +1145,8 @@ async def _test_doku_credentials(
     secret_key = str(settings.get("doku_secret_key") or "").strip()
     production = doku_service.is_production(settings)
     mode = "Produksi" if production else "Sandbox"
+    masked_id = mask_key(client_id)
+    id_line = f"Client ID terpasang: <code>{esc(masked_id)}</code> ({len(client_id)} karakter)\n"
     back = admin_kb.back_admin("adm:set", "⬅️ Pengaturan")
 
     if not client_id or not secret_key:
@@ -1168,7 +1170,8 @@ async def _test_doku_credentials(
             update.callback_query,
             "🧪 <b>Tes Kredensial DOKU</b>\n\n"
             f"Mode: <b>{mode}</b>\n"
-            f"Endpoint: <code>{esc(client.base_url)}</code>\n\n"
+            f"Endpoint: <code>{esc(client.base_url)}</code>\n"
+            f"{id_line}\n"
             f"❌ Gagal menghubungi DOKU:\n<pre>{esc(str(exc))}</pre>",
             back,
         )
@@ -1181,11 +1184,13 @@ async def _test_doku_credentials(
         "doku_credential_test",
         f"{mode}: {'ok' if result['ok'] else 'ditolak'} (HTTP {code})",
     )
+    hint = doku_service.credential_hint(result["message"])
     if result["ok"]:
         text = (
             "🧪 <b>Tes Kredensial DOKU</b>\n\n"
             f"Mode: <b>{mode}</b>\n"
-            f"Endpoint: <code>{esc(client.base_url)}</code>\n\n"
+            f"Endpoint: <code>{esc(client.base_url)}</code>\n"
+            f"{id_line}\n"
             "✅ <b>Client ID dan Secret Key valid.</b>\n"
             f"DOKU menerima signature (HTTP {code}) saat invoice uji acak "
             "ditanyakan:\n"
@@ -1197,10 +1202,12 @@ async def _test_doku_credentials(
             "🧪 <b>Tes Kredensial DOKU</b>\n\n"
             f"Mode: <b>{mode}</b>\n"
             f"Endpoint: <code>{esc(client.base_url)}</code>\n"
+            f"{id_line}"
             f"HTTP: {code}\n\n"
             "❌ <b>Kredensial ditolak DOKU.</b> Pesan dari DOKU:\n"
             f"<pre>{message}</pre>\n"
-            "Periksa: mode (Sandbox/Produksi) harus cocok dengan akun kunci, "
+            + (f"💡 {esc(hint)}\n\n" if hint else "")
+            + "Periksa: mode (Sandbox/Produksi) harus cocok dengan akun kunci, "
             "dan Client ID/Secret Key ditempel utuh tanpa spasi."
         )
     await helpers.render(update.callback_query, text, back)

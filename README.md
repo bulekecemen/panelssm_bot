@@ -754,6 +754,21 @@ dikirim ke DOKU, tidak dipakai tes kredensial, dan boleh dibiarkan kosong.
 4. Buka invoice mana pun; tombol **⚡ Bayar Online (QRIS/VA/E-Wallet)** muncul di
    halaman pembayaran SMM maupun nokos.
 
+### Kalau muncul `Invalid Client-Id`
+
+Artinya DOKU tidak mengenali nilai Client ID pada mode yang dipakai.
+
+1. **Mode harus cocok dengan asal kunci**: kunci sandbox (`sandbox.doku.com`) →
+   **🧪 Mode DOKU** = `0`; kunci produksi (`dashboard.doku.com`) → `1`.
+   Client ID sandbox berbeda dari Client ID produksi.
+2. **Salin ulang lewat tombol** **🆔 Client ID DOKU** — jangan menempel Client ID
+   dan Secret Key dalam satu pesan, dan jangan menaruh Secret Key di kolom Client ID.
+3. **Tekan ✅ Tes Kredensial DOKU**. Layar hasil menampilkan Client ID tersamarkan
+   dan jumlah karakternya, jadi Anda bisa memastikan nilai yang tersimpan benar
+   (mis. `BRN-0239-1736742088036` = 21 karakter).
+4. Jika tes juga menolak dengan pesan yang sama, kuncinya memang tidak terdaftar
+   untuk mode tersebut — buat/ambil ulang kredensial dari dashboard yang benar.
+
 ### Cara kerja
 
 1. Pelanggan menekan **⚡ Bayar Online** → bot memanggil

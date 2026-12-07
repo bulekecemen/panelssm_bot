@@ -720,10 +720,17 @@ async def _start_doku_payment(
     try:
         result = await doku.create_payment_for(db, "orders", order)
     except doku.DokuError as exc:
+        hint = doku.credential_hint(str(exc))
+        # Petunjuk perbaikan hanya untuk admin; pelanggan cukup melihat singkat.
+        note = (
+            f"\n\n💡 {esc(hint)}"
+            if hint and is_admin(update.effective_user.id)
+            else ""
+        )
         await helpers.render(
             query,
             "❌ <b>Pembayaran online belum bisa dibuat</b>\n\n"
-            f"{esc(str(exc))}\n\n"
+            f"{esc(str(exc))}{note}\n\n"
             "Kamu masih bisa memakai transfer manual lewat tombol di bawah.",
             menus.back_menu("⬅️ Metode Lain", f"pay:{order_id}"),
         )

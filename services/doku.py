@@ -147,6 +147,27 @@ def credentials_accepted(status_code: int, message: str) -> bool:
     return True
 
 
+def credential_hint(message: str) -> str:
+    """Saran perbaikan saat DOKU menolak Client ID atau signature."""
+
+    normalized = " ".join(
+        str(message or "").lower().replace("-", " ").replace("_", " ").split()
+    )
+    if "client id" in normalized or "clientid" in normalized:
+        return (
+            "Client ID tidak dikenali DOKU untuk mode yang dipakai. Client ID "
+            "sandbox berbeda dari Client ID produksi, jadi salin ulang dari "
+            "dashboard dengan mode yang sama: Panel Admin → ⚙️ Pengaturan Bot "
+            "→ 🆔 Client ID DOKU, lalu tekan ✅ Tes Kredensial DOKU."
+        )
+    if "signature" in normalized:
+        return (
+            "Signature ditolak: Secret Key tidak cocok dengan Client ID. Pastikan "
+            "keduanya berasal dari akun dan mode DOKU yang sama."
+        )
+    return ""
+
+
 def _error_message(payload: Any, fallback: str) -> str:
     if isinstance(payload, Mapping):
         message = payload.get("message")
