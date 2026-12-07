@@ -96,7 +96,7 @@ PENELSSMSTORE/
 
 ## 3. Persyaratan
 
-- Python **3.10+** (disarankan 3.11/3.12 — sudah diuji di Python 3.12).
+- Python **3.10+** (sudah diuji di Python 3.12 dan 3.14; Termux saat ini memakai 3.14).
 - Token bot dari [@BotFather](https://t.me/BotFather).
 - Telegram ID admin (bisa dilihat dengan command `/id` di bot).
 - API key & URL SMM Panel yang kompatibel dengan API standar SMM.
@@ -638,6 +638,7 @@ Selain itu sudah diverifikasi: seluruh file berhasil dikompilasi, semua modul da
 | Gambar QRIS tidak muncul | `file_id` hanya valid untuk bot yang sama; upload ulang gambar setelah mengganti token. |
 | Bot mati setelah keluar Termux | Gunakan `termux-wake-lock`, tmux, dan nonaktifkan optimasi baterai; lihat bagian 5.6. |
 | Service gagal start | Cek path di unit (`/opt/PENELSSMSTORE`), user `penelssm`, dan permission `logs/`. Lihat `journalctl -u penelssmstore -n 50`. |
+| `RuntimeError: There is no current event loop in thread 'MainThread'` | Terjadi di Python 3.14 karena `asyncio` tidak lagi membuat event loop otomatis. Versi terbaru `main.py` sudah membuat loop sebelum `run_polling()`; pastikan file `main.py` paling baru, lalu jalankan ulang. |
 
 ---
 

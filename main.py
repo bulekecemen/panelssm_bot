@@ -5,6 +5,7 @@ Jalankan:  python main.py
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from telegram import BotCommand, Update
@@ -127,6 +128,20 @@ def build_application() -> Application:
     return application
 
 
+def _prepare_event_loop() -> None:
+    """Siapkan event loop sebelum polling.
+
+    Mulai Python 3.14, ``asyncio.get_event_loop()`` tidak lagi membuat event
+    loop otomatis dan melempar ``RuntimeError: There is no current event loop
+    in thread 'MainThread'``. ``python-telegram-bot`` 21.6 memanggil fungsi
+    tersebut di dalam ``run_polling()``, jadi loop harus dibuat lebih dulu.
+    """
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        asyncio.set_event_loop(asyncio.new_event_loop())
+
+
 def main() -> None:
     ensure_directories()
     setup_logging()
@@ -143,6 +158,7 @@ def main() -> None:
         )
 
     application = build_application()
+    _prepare_event_loop()
     logger.info("Memulai polling Telegram…")
     application.run_polling(
         allowed_updates=Update.ALL_TYPES,
