@@ -28,8 +28,7 @@ Bot Telegram profesional untuk berjualan layanan **SMM Panel** (followers, likes
 18. [Pengujian](#18-pengujian)
 19. [Troubleshooting](#19-troubleshooting)
 20. [Layanan Nokos (Nomor Virtual)](#20-layanan-nokos-nomor-virtual)
-21. [Pembayaran Online DOKU Checkout](#21-pembayaran-online-doku-checkout-opsional)
-22. [Struk Pembelian, Channel Telegram & Kelola Riwayat Chat](#22-struk-pembelian-channel-telegram--kelola-riwayat-chat)
+21. [Struk Pembelian, Channel Telegram & Kelola Riwayat Chat](#21-struk-pembelian-channel-telegram--kelola-riwayat-chat)
 
 ---
 
@@ -51,7 +50,7 @@ Bot Telegram profesional untuk berjualan layanan **SMM Panel** (followers, likes
 | Pembayaran | Manual: transfer bank, QRIS (dengan gambar), e-wallet, lainnya. Tanpa deposit/saldo |
 | Verifikasi | Bukti foto diteruskan ke admin, admin pilih **Verifikasi** / **Tolak**. Foto bukti bisa dibuka lagi dari detail pesanan pelanggan maupun panel admin |
 | Struk | Struk pembelian **PNG** otomatis (desain Canva-inspired, logo & 16 informasi transaksi) setelah pesanan selesai; bisa dibuka lagi dari riwayat |
-| Channel Telegram | Struk & notifikasi toko dikirim otomatis ke channel yang diatur admin dari panel (lihat [bagian 22](#22-struk-pembelian-channel-telegram--kelola-riwayat-chat)) |
+| Channel Telegram | Struk & notifikasi toko dikirim otomatis ke channel yang diatur admin dari panel (lihat [bagian 21](#21-struk-pembelian-channel-telegram--kelola-riwayat-chat)) |
 | Kelola chat | Menu admin untuk menghapus riwayat percakapan tersimpan per pengguna / per rentang waktu / semua, tanpa menyentuh data transaksi |
 | Pengiriman | Otomatis ke API provider **hanya setelah** verifikasi; idempoten (tidak mungkin dobel) |
 | Status | Menunggu Pembayaran, Menunggu Verifikasi, Ditolak, Sedang Diproses, Pending, Processing, Completed, Partial, Canceled, Failed |
@@ -645,9 +644,9 @@ Selalu hentikan bot sebelum menyalin file database secara manual; gunakan tombol
 ### Anti-duplikasi & satu instance
 
 - **Update Telegram**: setiap `update_id` diklaim lebih dulu di tabel `processed_updates` (grup handler `-1`). Update yang dikirim ulang Telegram, atau diterima setelah restart, langsung dihentikan sebelum handler mana pun berjalan.
-- **Pembayaran**: verifikasi memakai `UPDATE ... WHERE payment_status IN (...)` di dalam `BEGIN IMMEDIATE`, jadi satu invoice hanya diproses sekali (manual maupun DOKU).
+- **Pembayaran**: verifikasi memakai `UPDATE ... WHERE payment_status IN (...)` di dalam `BEGIN IMMEDIATE`, jadi satu invoice hanya diproses sekali.
 - **OTP nokos**: kode hanya dinotifikasi bila berbeda dari `sms_code` terakhir yang tersimpan di pesanan.
-- **Kunci idempoten tambahan**: tabel `processed_events` menyediakan `claim_event()` untuk kunci seperti `doku:<invoice>:paid`.
+- **Kunci idempoten tambahan**: tabel `processed_events` menyediakan `claim_event()` untuk kunci seperti `payment:<invoice>:paid`.
 - **Satu instance**: `main.py` mengambil lock `data/bot.lock`; bila masih dipegang proses lain, bot berhenti dengan pesan jelas alih-alih polling ganda.
 - Catatan update lebih tua dari 7 hari dibersihkan otomatis oleh job harian `cleanup_updates`.
 
@@ -694,7 +693,6 @@ Hasil pada build ini: **187 pemeriksaan lulus**, mencakup:
 - struk, cek status, cek SMS, dan tombol Selesai hanya diproses untuk **pemilik pesanan** (callback ID palsu ditolak);
 - klaim notifikasi channel dilepas saat pengiriman gagal sehingga bisa dicoba ulang, dan tidak dikirim ganda saat berhasil;
 - draft pesanan diklaim sebelum invoice dibuat sehingga dua ketukan beruntun tidak membuat dua invoice;
-- notifikasi rekonsiliasi DOKU memakai baris baru asli (bukan `\n` literal);
 - mode polling menghapus webhook lama lebih dulu agar tidak gagal `409 Conflict`;
 - pesanan berbayar yang macet di `submitting` (SMM) atau `buying` (nokos) karena proses berhenti saat memanggil provider ditandai gagal-kirim setelah 15 menit, admin diberi tahu untuk memeriksa panel provider lebih dulu, tidak ada pengiriman/pembelian ulang otomatis, dan hasil provider yang datang terlambat tetap disimpan agar pesanan tidak dikirim/beli dobel (mekanismenya dipusatkan di `services/recovery.py`);
 - pesanan hasil pemulihan yang ternyata **sudah ada** di provider bisa diisi ID pesanan/nomor-nya dari Panel Admin (tombol **Isi ID Provider** di detail pesanan SMM, **Isi ID Provider** di detail nokos); ID yang tersimpan membuat tombol kirim/beli ulang hilang sehingga pesanan tidak dobel, dengan validasi format, audit log, dan notifikasi pelanggan;
@@ -765,194 +763,9 @@ Semua pengaturan di atas dapat diubah dari **Panel Admin → Pengaturan Bot →
 > Pastikan saldo akun provider mencukupi. Jika saldo habis atau nomor sedang kosong,
 > pembelian gagal dan admin dapat mencoba ulang dari detail pesanan nokos.
 
-## 21. Pembayaran Online DOKU Checkout (Opsional)
+## 21. Struk Pembelian, Channel Telegram & Kelola Riwayat Chat
 
-Selain transfer manual, bot bisa menerima pembayaran otomatis lewat
-[DOKU Checkout](https://docs.doku.com/accept-payments/integration-tools/doku-checkout)
-(QRIS, Virtual Account, e-Wallet, dan kanal lain yang aktif di akun merchant).
-Alur manual tetap tersedia sebagai cadangan.
-
-### Cara mengaktifkan
-
-1. Buat akun **DOKU Sandbox** di <https://sandbox.doku.com/bo/sandbox-registration>
-   (instan, tanpa verifikasi bisnis) atau akun produksi di
-   <https://dashboard.doku.com/bo/register>.
-2. Buka **Settings → Account → API Keys**, klik **Reveal Key**, masukkan OTP email,
-   lalu salin **Client ID** dan **Secret Key** (Secret hanya tampil 30 detik).
-3. Di bot: **Panel Admin → ⚙️ Pengaturan Bot**:
-   - **🆔 Client ID DOKU** — tempel Client ID (`BRN-…`).
-   - **🗝️ Secret Key DOKU** — tempel Secret Key (`SK-…`).
-   - **🧪 Mode DOKU** — `0` untuk sandbox, `1` untuk produksi.
-   - **⚡ DOKU Aktif/Nonaktif** — `1` untuk mengaktifkan.
-
-Client ID dan Secret Key punya tombol dan kolom sendiri-sendiri
-(`doku_client_id`, `doku_secret_key`): tekan tombolnya, tempel nilainya, bot
-menyimpan lalu menghapus pesan itu. Tidak perlu mengetik gabungan seperti
-`Client ID|Secret` dalam satu pesan.
-
-Halaman **API Keys** di dashboard DOKU menampilkan lebih dari dua nilai. Hanya
-dua yang dipakai bot:
-
-| Yang tampil di halaman API Keys | Dipakai bot? | Diisi ke |
-| --- | --- | --- |
-| **Client ID** (`BRN-…`) | Ya | 🆔 **Client ID DOKU** |
-| **Secret Key** (`SK-…`) | Ya, untuk membuat signature | 🗝️ **Secret Key DOKU** |
-| **API Key** (`doku_key_…`) | Tidak | — dipakai DOKU untuk Basic Auth di API lain, bukan Checkout |
-| **DOKU Public Key** / **Merchant Public Key** | Tidak | — hanya untuk memverifikasi notifikasi/webhook, sedangkan bot memakai polling |
-
-Karena itu panel bot hanya punya dua kolom kredensial DOKU; nilai API Key dan
-public key tidak perlu disalin ke mana pun.
-
-Panel menolak nilai yang jelas milik kolom lain sebelum disimpan — misalnya
-`SK-…` atau `doku_key_…` di kolom Client ID, `BRN-…` di kolom Secret Key, public
-key, atau Secret Key yang masih tersamarkan. Pesan penolakannya menyebut tombol
-yang benar, dan pesan berisi nilai itu langsung dihapus dari chat.
-
-> Pesan yang berisi **Client ID** atau **Secret Key** langsung dihapus bot dari
-> riwayat chat setelah disimpan, dan nilainya tidak pernah ditampilkan lagi di
-> layar pengaturan — hanya status **Tersimpan ✅**. Kalau perlu mengganti, tekan
-> tombolnya lagi dan tempel nilai baru.
->
-> Tombol **🗑️ Hapus Kredensial DOKU** mengosongkan Client ID dan Secret Key
-> sekaligus setelah konfirmasi, lalu menampilkan tombol untuk mengisi pasangan
-> kredensial baru. Selama salah satu nilai kosong, ⚡ Bayar Online otomatis
-> nonaktif sampai keduanya terisi lagi.
->
-> Aturan yang sama berlaku untuk **API Key/Secret Key provider** (tombol
-> **🔑 Tambah API Key** / **🗝️ Tambah Secret Key**) dan **API Key Provider**:
-> pesan berisi kunci dihapus otomatis setelah disimpan, dan konfirmasinya
-> dikirim sebagai pesan baru tanpa menampilkan nilainya.
-
-4. Buka invoice mana pun; tombol **⚡ Bayar Online (QRIS/VA/E-Wallet)** muncul di
-   halaman pembayaran SMM maupun nokos.
-
-### Kalau muncul `Invalid Client-Id`
-
-Artinya DOKU tidak mengenali nilai Client ID pada mode yang dipakai.
-
-1. **Mode harus cocok dengan asal kunci**: kunci sandbox (`sandbox.doku.com`) →
-   **🧪 Mode DOKU** = `0`; kunci produksi (`dashboard.doku.com`) → `1`.
-   Client ID sandbox berbeda dari Client ID produksi.
-2. **Salin ulang lewat tombol** **🆔 Client ID DOKU** — jangan menempel Client ID
-   dan Secret Key dalam satu pesan, dan jangan menaruh Secret Key di kolom Client ID.
-3. **Tekan ✅ Tes Kredensial DOKU**. Layar hasil menampilkan Client ID tersamarkan
-   dan jumlah karakternya, jadi Anda bisa memastikan nilai yang tersimpan benar
-   (mis. `BRN-0239-1736742088036` = 21 karakter). Client ID tersamarkan juga
-   tampil di layar **⚙️ Pengaturan Bot**.
-4. Jika tes menolak dengan `Invalid Client-Id`, bot otomatis menguji kunci yang
-   sama ke mode sebaliknya (lewat Check Status API, tanpa membuat transaksi).
-   Bila kunci itu diterima di sana, layar tes menyebutkan mode yang benar dan
-   nilai **🧪 Mode DOKU** yang harus dipakai; bila ditolak di kedua mode, kunci
-   memang tidak terdaftar — buat/ambil ulang dari dashboard yang sesuai.
-
-### Kalau tes menampilkan `Request-Timestamp is not in +- 60 second of now`
-
-Ini **bukan** masalah Client ID/Secret Key: jam perangkat/server bot melenceng
-lebih dari 60 detik dari jam DOKU, sehingga DOKU menolak request sebelum
-memeriksa signature. Layar tes sekarang menampilkannya sebagai peringatan jam,
-bukan sebagai “kredensial valid”.
-
-1. Sinkronkan jam: Android → Pengaturan → Tanggal & waktu → **Set time
-automatically**; VPS → `sudo timedatectl set-ntp true`.
-2. Pastikan dengan `date -u` (harus sama dengan jam UTC sekarang).
-3. Tekan **✅ Tes Kredensial DOKU** lagi — baru setelah itu status kredensial
-   bisa dipastikan (dan bila mode salah, akan muncul `Invalid Client-Id`).
-
-### Cara kerja
-
-1. Pelanggan menekan **⚡ Bayar Online** → bot memanggil
-   `POST /checkout/v1/payment` dan menampilkan tombol **🔗 Bayar Sekarang**.
-2. Pelanggan membayar di halaman DOKU, lalu kembali ke bot.
-3. Bot memeriksa status lewat `GET /orders/v1/status/{invoice}`:
-   - otomatis setiap **60 detik** untuk invoice online yang belum lunas, dan
-   - saat pelanggan menekan **🔄 Cek Status**.
-4. Status `SUCCESS` → pembayaran ditandai `paid`, lalu pesanan langsung dikirim ke
-   provider SMM / nomor dibeli dari provider nokos. Nominal transaksi dicocokkan dengan total
-   invoice; jika berbeda, pesanan tidak diproses dan admin diberi catatan audit.
-
-**Tidak perlu webhook, domain publik, atau port terbuka.** Status diambil dengan
-polling, jadi fitur ini tetap jalan di Termux maupun Pterodactyl di balik NAT.
-DOKU menyarankan cek status minimal 60 detik setelah pembayaran; job bot memakai
-interval yang sama. Setiap putaran memeriksa **semua** invoice pending yang punya
-link DOKU, diurutkan dari yang paling lama tidak dicek (`doku_checked_at`), jadi
-invoice baru tidak menunggu giliran di belakang invoice lain.
-
-### Checklist uji sandbox
-
-Jalankan berurutan sebelum memakai uang sungguhan. Mode harus `0` (sandbox) dan
-kredensial harus berasal dari akun sandbox yang sama.
-
-- [ ] **1. Kredensial.** Isi **🆔 Client ID DOKU** dan **🗝️ Secret Key DOKU** dari
-      `sandbox.doku.com` → Settings → API Keys (dua tombol terpisah). Set
-      **🧪 Mode DOKU** = `0`, lalu
-      **⚡ DOKU Aktif/Nonaktif** = `1`. Layar pengaturan harus menampilkan
-      `⚡ DOKU Checkout: Aktif ✅ (Sandbox)`, `🆔 Client ID DOKU: Tersimpan ✅`,
-      dan `🗝️ Secret Key DOKU: Tersimpan ✅`.
-- [ ] **1b. Tes kredensial.** Tekan **✅ Tes Kredensial DOKU**. Bot memanggil
-      Check Status API dengan nomor invoice acak, jadi tidak ada transaksi yang
-      dibuat. Hasil **valid** berarti signature diterima: DOKU boleh membalas
-      404 (invoice uji tidak ada) atau 400 yang tidak menyangkut kredensial.
-      Tes hanya menandai **ditolak** bila HTTP 401/403 atau pesan DOKU menyebut
-      Client ID/signature/API key (mis. `Invalid Client-Id`, `Invalid
-      Signature`), dan pesan aslinya ditampilkan apa adanya.
-      Pastikan **🧪 Mode DOKU** cocok dengan akun asal kunci.
-- [ ] **2. Data layanan.** Pastikan minimal satu layanan aktif punya harga jual
-      dan ID layanan provider. Untuk nokos, cek **🧪 Tes Koneksi Provider** dan saldo
-      akun provider.
-- [ ] **3. Buat invoice.** Dari akun pelanggan: pilih kategori → layanan →
-      target/jumlah → konfirmasi. Invoice baru berstatus belum dibayar dan
-      menampilkan tombol **⚡ Bayar Online (QRIS/VA/E-Wallet)**.
-- [ ] **4. Buat link.** Tekan tombol itu; bot membalas tombol **🔗 Bayar Sekarang**
-      dengan URL `sandbox.doku.com`. Pastikan nominal di halaman DOKU **sama**
-      dengan total invoice.
-- [ ] **5. Bayar di sandbox.** Selesaikan pembayaran memakai simulator DOKU
-      (QRIS/VA/e-wallet sandbox). Jangan menutup bot; kembali ke chat.
-- [ ] **6. Konfirmasi otomatis.** Tunggu ≤ 2 menit: job 60 detik harus mengubah
-      invoice menjadi lunas dan mengirim notifikasi ke pelanggan serta admin.
-- [ ] **7. Konfirmasi manual.** Di invoice lain, tekan **🔄 Cek Status** sebelum
-      60 detik; status harus ikut berubah tanpa membuat pesanan ganda.
-- [ ] **8. Cek database.** `payment_status` = `paid`, `payment_ref` terisi, ada
-      baris baru di tabel `payments`, dan audit `doku_payment_created` tercatat.
-- [ ] **9. Teruskan ke provider.** `provider_order_id` terisi dan status pesanan
-      berpindah ke `pending`/`processing` (nokos: nomor benar-benar dibeli di
-      provider nokos). Kalau langkah ini gagal, cek log `submit_to_provider`/`buy_number`.
-- [ ] **10. Uji negatif.** Nominal DOKU yang berbeda dari total invoice harus
-      ditolak dan tercatat sebagai `doku_amount_mismatch`; invoice yang
-      kedaluwarsa tidak boleh dikirim ke provider; menekan **⚡ Bayar Online**
-      dua kali harus memakai link yang sama selama belum kedaluwarsa; Secret
-      yang salah harus menghasilkan pesan error dan tidak mengubah pesanan.
-- [ ] **11. Fallback manual.** Set **⚡ DOKU Aktif/Nonaktif** = `0`; tombol bayar
-      online hilang dan alur bukti transfer + verifikasi admin tetap berjalan.
-- [ ] **12. Sebelum produksi.** Ganti dengan Client ID/Secret produksi, set mode
-      `1`, lalu ulangi langkah 3–9 dengan nominal terkecil yang diizinkan.
-
-### Pengaturan
-
-| Pengaturan | Default | Keterangan |
-|---|---|---|
-| `doku_enabled` | `0` | Aktif/nonaktif pembayaran online |
-| `doku_production` | `0` | `0` = sandbox (`api-sandbox.doku.com`), `1` = produksi (`api.doku.com`) |
-| `doku_client_id` | kosong | Client ID dari Dashboard DOKU |
-| `doku_secret_key` | kosong | Secret Key dari Dashboard DOKU |
-
-Invoice yang dikirim ke DOKU adalah nomor invoice tanpa tanda hubung (mis.
-`INV-20261207-0001` → `INV202612070001`), karena DOKU membatasi 64 karakter dan
-melarang simbol untuk kanal Kartu Kredit Indonesia.
-
-### Catatan biaya
-
-Biaya DOKU (MDR/biaya per kanal) ditanggung merchant dan **tidak boleh** dibebankan
-ke pelanggan sebagai surcharge, khususnya QRIS. Per Desember 2026: QRIS 0,7% untuk
-transaksi di atas Rp100.000 (0% + biaya proses Rp1.000 + PPN untuk transaksi
-≤ Rp100.000 pada merchant baru), Virtual Account Rp4.000 (BCA Rp4.500), e-wallet
-1,5%–4%, semuanya belum termasuk PPN. Pastikan markup layanan menutup biaya ini.
-
-> Uji dulu di sandbox dengan kredensial sandbox. Jangan mencampur Client ID/Secret
-> sandbox dengan mode produksi (atau sebaliknya) karena DOKU akan menolak permintaan.
-
-## 22. Struk Pembelian, Channel Telegram & Kelola Riwayat Chat
-
-### 22.1 Bukti pembayaran berupa foto
+### 21.1 Bukti pembayaran berupa foto
 
 1. Pelanggan membuat pesanan → bot menampilkan instruksi pembayaran.
 2. Pelanggan transfer, lalu mengirim **foto** bukti ke chat bot.
@@ -960,11 +773,11 @@ transaksi di atas Rp100.000 (0% + biaya proses Rp1.000 + PPN untuk transaksi
 4. Bot menampilkan kembali foto itu di chat dengan status “Menunggu Verifikasi Admin”, lalu meneruskan foto + ringkasan ke semua admin.
 5. Admin membuka **Daftar Pesanan → detail → 🖼️ Lihat Bukti Pembayaran** untuk melihat ukuran penuh, lalu memilih **Verifikasi** atau **Tolak**.
 
-Mengirim foto **tidak** otomatis melunasi invoice. Status baru berubah setelah admin menekan Verifikasi. Untuk pembayaran DOKU, status tetap diverifikasi lewat Check Status API resmi DOKU (server-to-server), bukan dari foto.
+Mengirim foto **tidak** otomatis melunasi invoice. Status baru berubah setelah admin menekan Verifikasi.
 
 Pelanggan dapat membuka lagi bukti yang pernah dikirim lewat **detail pesanan → 🖼️ Lihat Bukti Transfer**.
 
-### 22.2 Struk pembelian PNG
+### 21.2 Struk pembelian PNG
 
 Struk dibuat otomatis **hanya** ketika `payment_status = paid` dan `order_status = completed`:
 
@@ -987,7 +800,7 @@ Mekanisme ini aman dijalankan berulang:
 - struk lama **tidak dikirim otomatis** ke pembeli/channel (status pengiriman `skipped`) agar tidak menjadi spam; pembeli bisa membukanya sendiri dari menu riwayat;
 - setiap proses menulis audit `receipt_backfill` berisi jumlah dibuat/dilewati/gagal/sisa.
 
-### 22.3 Mengatur channel Telegram
+### 21.3 Mengatur channel Telegram
 
 Panel Admin → **📢 Pengaturan Channel Telegram**:
 
@@ -1024,13 +837,13 @@ Status: ✅ Selesai
 Tanggal: {date}
 ```
 
-### 22.4 Notifikasi channel
+### 21.4 Notifikasi channel
 
 Pesanan baru, bukti pembayaran masuk, pembayaran berhasil/gagal, pesanan diproses, selesai, gagal/dibatalkan, pembelian nomor virtual, dan OTP diterima. Foto bukti dan kode OTP tidak dipublikasikan ke channel — channel hanya menerima ringkasan yang aman dibagikan.
 
 Notifikasi pembayaran memakai kunci idempoten (`processed_events`) sehingga tidak terkirim dua kali meski fungsi verifikasi dipanggil ulang.
 
-### 22.5 Kelola riwayat chat
+### 21.5 Kelola riwayat chat
 
 Panel Admin → **🧹 Kelola Chat Bot** menampilkan jumlah pesan tersimpan, jumlah pengguna, dan rentang waktunya. Tersedia:
 
@@ -1047,7 +860,7 @@ Yang dicatat adalah pesan masuk pengguna, layar/menu bot (dengan `message_id` bi
 
 **Batasan Telegram (penting):** Bot API tidak mengizinkan bot menghapus seluruh riwayat chat pribadi pengguna. Untuk pesan bot yang tercatat (`chat_logs.message_id`), bot memakai `delete_messages` (massal, per pengguna, 100 pesan per panggilan) pada **Hapus Chat Pengguna**, **Bersihkan Riwayat Chat**, **Hapus Semua Riwayat Chat**, dan **🧹 Hapus Riwayat Chat Saya** milik pengguna; pesan yang lebih dari 48 jam, chat yang sudah tidak bisa diakses, atau bot yang diblokir akan gagal dan dihitung sebagai “tidak bisa dihapus” beserta alasannya di laporan. Paling banyak 3.000 pesan dicoba per proses; sisanya dilaporkan sebagai tidak dicoba. Bot tidak mengklaim riwayat Telegram pengguna sudah bersih total.
 
-### 22.6 Anti-duplikasi fitur baru
+### 21.6 Anti-duplikasi fitur baru
 
 | Risiko | Penjaga |
 |---|---|
@@ -1059,7 +872,7 @@ Yang dicatat adalah pesan masuk pengguna, layar/menu bot (dengan `message_id` bi
 | Bot restart saat mengirim | job `receipt_retry` mengulang baris `pending/failed`; status `sending` yang macet > 15 menit direset |
 | Pesan ganda dari Telegram | `processed_updates` (sudah ada) |
 
-### 22.7 Uji manual yang disarankan
+### 21.7 Uji manual yang disarankan
 
 1. Buat pesanan, kirim foto bukti → foto tampil lagi di chat, admin menerima foto + ringkasan.
 2. Buka detail pesanan sebagai admin → 🖼️ Lihat Bukti Pembayaran tampil ukuran penuh.
@@ -1075,9 +888,9 @@ Yang dicatat adalah pesan masuk pengguna, layar/menu bot (dengan `message_id` bi
 12. Panggil ulang verifikasi/struk → tidak ada pesan atau struk kedua.
 13. Panel Admin → 🧾 Buat Struk Transaksi Lama → struk transaksi lama dibuat, tombol yang sama ditekan dua kali tidak menambah struk.
 
-### 22.8 Batasan yang jujur
+### 21.8 Batasan yang jujur
 
-- Uji langsung ke Telegram/DOKU/provider nokos membutuhkan token bot, kredensial DOKU, API key provider nokos, dan channel sungguhan; lingkungan pengembangan ini hanya memverifikasi lewat `python tools/selfcheck.py` (187 pemeriksaan) dan objek keyboard/DB, bukan aplikasi Telegram asli.
-- Pembayaran DOKU diverifikasi lewat **Check Status API** resmi (polling tiap 60 detik + tombol Cek Status). Bot ini tidak menjalankan server HTTP webhook karena dijalankan dengan polling di Termux/VPS tanpa domain publik; jangan menganggap foto bukti sebagai pengganti verifikasi DOKU.
+- Uji langsung ke Telegram/provider nokos membutuhkan token bot, API key provider nokos, dan channel sungguhan; lingkungan pengembangan ini hanya memverifikasi lewat `python tools/selfcheck.py` (183 pemeriksaan) dan objek keyboard/DB, bukan aplikasi Telegram asli.
+- Pembayaran diverifikasi manual oleh admin dari foto bukti transfer. Bot ini tidak menjalankan payment gateway maupun server HTTP webhook karena dijalankan dengan polling di Termux/VPS tanpa domain publik.
 - Telegram membatasi penghapusan pesan bot (48 jam). Pesan yang lebih lama tetap ada di chat pengguna meski baris database-nya sudah dihapus.
 - Perubahan channel hanya berlaku untuk transaksi **berikutnya**; struk lama yang sudah ditandai `skipped` tidak dikirim ulang ke channel baru.

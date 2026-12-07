@@ -76,19 +76,9 @@ def summary() -> InlineKeyboardMarkup:
 
 
 def payment_methods(
-    order_id: int, methods: Sequence[Mapping[str, Any]], online: bool = False
+    order_id: int, methods: Sequence[Mapping[str, Any]]
 ) -> InlineKeyboardMarkup:
     rows: "list[list[InlineKeyboardButton]]" = []
-    if online:
-        rows.append(
-            [
-                btn(
-                    "⚡ Bayar Online (QRIS/VA/E-Wallet)",
-                    f"nks:dpay:{order_id}",
-                    style="success",
-                )
-            ]
-        )
     rows.extend(
         [
             [

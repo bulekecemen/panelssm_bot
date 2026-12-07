@@ -528,18 +528,6 @@ def settings_menu() -> InlineKeyboardMarkup:
             [btn("🔵 Kontak Admin", "adm:set:k:contact_admin", style="primary")],
             [btn("🔵 Panduan Pembelian", "adm:set:k:guide_text", style="primary")],
             [btn("⚙️ Nokos", "adm:nks:set", style="primary")],
-            [btn("⚙️ DOKU Aktif/Nonaktif", "adm:set:k:doku_enabled", style="primary")],
-            [btn("⚙️ Client ID DOKU", "adm:set:k:doku_client_id", style="primary")],
-            [btn("⚙️ Secret Key DOKU", "adm:set:k:doku_secret_key", style="primary")],
-            [
-                btn(
-                    "⚙️ Mode DOKU (Sandbox/Produksi)",
-                    "adm:set:k:doku_production",
-                    style="primary",
-                )
-            ],
-            [btn("🟢 Tes Kredensial DOKU", "adm:set:dokutest", style="success")],
-            [btn("🔴 Hapus Kredensial DOKU", "adm:set:dokureset", style="danger")],
             [
                 btn(
                     "🔵 Batas Bayar",
@@ -553,31 +541,6 @@ def settings_menu() -> InlineKeyboardMarkup:
                 ),
             ],
             [btn("⬅️ Panel Admin", "adm:home", style="primary")],
-        ]
-    )
-
-
-def doku_reset_confirm() -> InlineKeyboardMarkup:
-    return kb(
-        [
-            [
-                btn(
-                    "🔴 Ya, hapus Client ID & Secret Key",
-                    "adm:set:dokureset_yes",
-                    style="danger",
-                )
-            ],
-            [btn("⬅️ Batal", "adm:set", style="primary")],
-        ]
-    )
-
-
-def doku_credentials_empty() -> InlineKeyboardMarkup:
-    return kb(
-        [
-            [btn("🔵 Isi Client ID DOKU", "adm:set:k:doku_client_id", style="primary")],
-            [btn("🔵 Isi Secret Key DOKU", "adm:set:k:doku_secret_key", style="primary")],
-            [btn("⬅️ Pengaturan", "adm:set", style="primary")],
         ]
     )
 
