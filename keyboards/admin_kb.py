@@ -384,7 +384,7 @@ def settings_menu() -> InlineKeyboardMarkup:
             [btn("📖 Panduan Pembelian", "adm:set:k:guide_text")],
             [btn("📱 Nokos (5SIM)", "adm:nks:set")],
             [btn("⚡ DOKU Aktif/Nonaktif", "adm:set:k:doku_enabled")],
-            [btn("🔑 API Key DOKU (Client ID)", "adm:set:k:doku_client_id")],
+            [btn("🆔 Client ID DOKU", "adm:set:k:doku_client_id")],
             [btn("🗝️ Secret Key DOKU", "adm:set:k:doku_secret_key")],
             [btn("🧪 Mode DOKU (Sandbox/Produksi)", "adm:set:k:doku_production")],
             [
