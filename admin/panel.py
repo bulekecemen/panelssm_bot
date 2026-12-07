@@ -70,8 +70,9 @@ SETTING_HINTS = {
         "terpisah dari Client ID dan API Key, pesannya dihapus otomatis."
     ),
     "doku_api_key": (
-        "Kirim API Key DOKU bila akunmu memberikannya terpisah. Opsional: DOKU "
-        "Checkout hanya memakai Client ID + Secret Key. Pesannya dihapus otomatis."
+        "Kirim API Key DOKU untuk diarsipkan. Nilainya TIDAK dikirim ke DOKU dan "
+        "tidak dipakai pembayaran; Checkout hanya memakai Client ID + Secret Key. "
+        "Pesannya dihapus otomatis setelah disimpan."
     ),
 }
 
@@ -1089,7 +1090,7 @@ async def _show_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         f"⚡ DOKU Checkout: <b>{doku_status}</b> ({doku_mode})\n"
         f"🆔 Client ID DOKU: <b>{'Tersimpan ✅' if str(settings.get('doku_client_id') or '').strip() else 'Belum diisi'}</b>\n"
         f"🗝️ Secret Key DOKU: <b>{'Tersimpan ✅' if str(settings.get('doku_secret_key') or '').strip() else 'Belum diisi'}</b>\n"
-        f"🔐 API Key DOKU: <b>{'Tersimpan ✅' if str(settings.get('doku_api_key') or '').strip() else 'Belum diisi (opsional)'}</b>\n\n"
+        f"🔐 API Key DOKU: <b>{'Tersimpan ✅' if str(settings.get('doku_api_key') or '').strip() else 'Belum diisi'}</b> (tidak dipakai)\n\n"
         f"📝 Info Toko:\n<pre>{esc(helpers.clip(settings.get('store_info'), 400))}</pre>\n\n"
         f"📖 Panduan:\n<pre>{esc(helpers.clip(settings.get('guide_text'), 500))}</pre>"
     )
@@ -1109,18 +1110,22 @@ async def _show_doku_api_key(
         lines.append(note + "\n")
     lines.extend(
         [
-            "🔐 <b>API Key DOKU</b>",
+            "🔐 <b>API Key DOKU — arsip, tidak dipakai</b>",
             "",
-            f"Status: <b>{'Tersimpan ✅' if stored else 'Belum diisi'}</b>",
-            "Penyimpanan: kolom <code>doku_api_key</code>, terpisah dari "
-            "<code>doku_secret_key</code>.",
+            "⚠️ Nilai di sini <b>tidak dikirim ke DOKU</b> dan <b>tidak dipakai</b> "
+            "untuk membuat pembayaran, cek status, maupun tes kredensial.",
+            "DOKU Checkout hanya mengautentikasi dengan 🆔 <b>Client ID</b> + "
+            "🗝️ <b>Secret Key</b>.",
             "",
-            "DOKU Checkout mengautentikasi dengan <b>Client ID + Secret Key</b>. "
-            "API Key hanya disimpan bila akun DOKU-mu memang menerbitkannya "
-            "sebagai kunci terpisah — nilainya tidak ditampilkan lagi di layar ini.",
+            f"Status arsip: <b>{'Tersimpan ✅' if stored else 'Belum diisi'}</b>"
+            " • kolom <code>doku_api_key</code>",
             "",
-            "Tekan tombol di bawah lalu tempel nilainya. Pesan berisi kunci "
-            "akan dihapus otomatis setelah disimpan.",
+            "Kalau akun DOKU-mu tidak menerbitkan API Key terpisah, biarkan layar "
+            "ini kosong — tidak ada fitur yang terpengaruh. Nilai yang tersimpan "
+            "tidak pernah ditampilkan lagi.",
+            "",
+            "Tekan <b>📝 Isi API Key (hanya disimpan)</b> bila tetap ingin "
+            "menyimpannya; pesan berisi kunci dihapus otomatis.",
         ]
     )
     await helpers.render(
