@@ -1,8 +1,11 @@
-"""Klien DOKU Checkout (Jokul, non-SNAP).
+"""Klien DOKU Direct API (Jokul, non-SNAP).
 
 Alur yang dipakai bot:
-1. ``create_payment_for()`` membuat sesi pembayaran dan menyimpan ``payment.url``.
-2. Pelanggan membayar di halaman DOKU.
+1. ``create_online_payment()`` membuat nomor Virtual Account BRI langsung
+   (BRIVA Direct API) sehingga nomor VA bisa dikirim di chat tanpa link. Bila
+   layanan itu belum aktif di akun merchant, bot otomatis membuat link DOKU
+   Checkout sebagai cadangan.
+2. Pelanggan membayar lewat VA BRI atau halaman DOKU.
 3. ``check_payment()`` menanyakan status transaksi ke Check Status API.
 
 Karena status diambil dengan polling, bot tidak membutuhkan domain publik,
@@ -33,6 +36,9 @@ logger = logging.getLogger(__name__)
 BASE_URL = "https://api.doku.com"
 CHECKOUT_PATH = "/checkout/v1/payment"
 STATUS_PATH = "/orders/v1/status/{reference}"
+# BRIVA Direct API: membuat nomor Virtual Account BRI tanpa halaman Checkout.
+BRI_VA_PATH = "/bri-virtual-account/v2/payment-code"
+BRI_VA_CHANNEL = "BRI VA"
 # Kanal yang ditawarkan di halaman Checkout DOKU. Nilai ini dikirim di
 # ``payment.payment_method_types`` agar kanal lain yang aktif di akun tidak
 # ikut ditampilkan. QRIS jadi pilihan utama, ditambah Virtual Account BRI.
@@ -174,6 +180,21 @@ def _parse_expired(value: Any) -> "str | None":
     except ValueError:
         return None
     return utc_iso(wib.astimezone(timezone.utc))
+
+
+def _parse_iso(value: Any) -> "str | None":
+    """Ubah tanggal ISO (mis. ``expired_date_utc``) menjadi ISO UTC."""
+
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return utc_iso(parsed.astimezone(timezone.utc))
 
 
 CREDENTIAL_ERROR_WORDS = (
@@ -552,6 +573,70 @@ class DokuClient:
             "expires_at": _parse_expired(payment.get("expired_date")),
         }
 
+    async def create_bri_va(
+        self,
+        reference: str,
+        amount: int,
+        minutes: int = 60,
+        customer_name: str = "",
+    ) -> "dict[str, Any]":
+        """Buat nomor Virtual Account BRI lewat BRIVA Direct API.
+
+        Berbeda dari Checkout, respons endpoint ini berisi
+        ``virtual_account_info.virtual_account_number`` sehingga nomornya bisa
+        ditampilkan langsung di chat tanpa link.
+        """
+
+        network_error = (
+            "Tidak dapat menghubungi DOKU. Periksa koneksi server lalu coba lagi."
+        )
+        body: "dict[str, Any]" = {
+            "order": {
+                "invoice_number": reference,
+                "amount": int(amount),
+            },
+            "virtual_account_info": {
+                "billing_type": "FIX_BILL",
+                "expired_time": max(1, min(int(minutes), 10080)),
+                "reusable_status": False,
+                "info1": "PENELSSMSTORE",
+                # info1/info2 dibatasi DOKU 20 karakter.
+                "info2": reference[:20],
+            },
+        }
+        name = " ".join(str(customer_name or "").split())[:20]
+        if name:
+            body["customer"] = {"name": name}
+        raw_body = json.dumps(body, separators=(",", ":"))
+        response = await self._request("POST", BRI_VA_PATH, raw_body, network_error)
+        payload = _read_payload(response)
+        if response.status_code >= 400:
+            raise DokuError(
+                _error_message(
+                    payload,
+                    "DOKU menolak pembuatan Virtual Account BRI "
+                    f"(HTTP {response.status_code}).",
+                )
+            )
+        info = payload.get("virtual_account_info") or (
+            (payload.get("response") or {}).get("virtual_account_info") or {}
+        )
+        number = str(info.get("virtual_account_number") or "").strip()
+        if not number:
+            raise DokuError(
+                _error_message(
+                    payload, "DOKU tidak mengembalikan nomor Virtual Account BRI."
+                )
+            )
+        return {
+            "va_number": number,
+            "channel": BRI_VA_CHANNEL,
+            "url": str(info.get("how_to_pay_page") or "").strip(),
+            "reference": reference,
+            "expires_at": _parse_iso(info.get("expired_date_utc"))
+            or _parse_expired(info.get("expired_date")),
+        }
+
     async def check_credentials(self) -> "dict[str, Any]":
         """Uji Client ID + Secret Key tanpa membuat transaksi.
 
@@ -689,6 +774,117 @@ async def create_payment_for(
     )
     result["reference"] = reference
     result["reused"] = False
+    return result
+
+
+async def create_online_payment(
+    db, table: str, order: Mapping[str, Any]
+) -> "dict[str, Any]":
+    """Buat pembayaran online: nomor VA BRI langsung, atau link Checkout.
+
+    Nomor Virtual Account BRI dikirim langsung di chat supaya pelanggan tidak
+    perlu membuka link DOKU. Bila layanan BRIVA Direct API belum aktif di akun
+    merchant (atau DOKU menolaknya karena alasan lain), bot otomatis membuat
+    link DOKU Checkout supaya pembayaran tetap bisa diselesaikan.
+
+    ``table`` hanya boleh ``orders`` atau ``nokos_orders`` (konstanta internal,
+    bukan input pengguna).
+    """
+
+    if table not in ("orders", "nokos_orders"):
+        raise DokuError("Tabel pesanan tidak dikenal.")
+
+    existing_expiry = parse_dt(order.get("payment_expires_at"))
+    if existing_expiry is None or existing_expiry > now_utc():
+        existing_va = str(order.get("payment_va") or "").strip()
+        if existing_va:
+            return {
+                "va_number": existing_va,
+                "channel": str(order.get("payment_channel") or BRI_VA_CHANNEL),
+                "url": str(order.get("payment_url") or ""),
+                "expires_at": existing_expiry,
+                "reference": str(order.get("payment_ref") or ""),
+                "reused": True,
+            }
+        existing_url = str(order.get("payment_url") or "").strip()
+        if existing_url:
+            return {
+                "va_number": "",
+                "channel": str(order.get("payment_channel") or "DOKU Checkout"),
+                "url": existing_url,
+                "expires_at": existing_expiry,
+                "reference": str(order.get("payment_ref") or ""),
+                "reused": True,
+            }
+
+    settings = await db.get_settings()
+    client = client_from_settings(settings)
+    reference = payment_reference(str(order["invoice"]))
+    minutes = _remaining_minutes(order)
+    amount = int(order["total_price"])
+
+    va_error = ""
+    try:
+        result = await client.create_bri_va(
+            reference, amount, minutes, str(order.get("customer_name") or "")
+        )
+    except DokuError as exc:
+        # Layanan BRIVA Direct API belum aktif/ditolak: pakai link Checkout.
+        va_error = str(exc)
+        logger.warning(
+            "Virtual Account BRI langsung gagal untuk %s: %s", reference, va_error
+        )
+        result = await client.create_payment(reference, amount, minutes)
+        result["va_number"] = ""
+        result["channel"] = "DOKU Checkout"
+
+    idempotency_key = str(uuid.uuid4())
+    if result.get("va_number"):
+        await db.execute(
+            f"UPDATE {table} SET payment_va = ?, payment_channel = ?, "
+            "payment_ref = ?, payment_expires_at = ?, idempotency_key = ?, "
+            "updated_at = ? WHERE id = ? AND payment_status = 'pending_payment'",
+            (
+                result["va_number"],
+                result.get("channel") or BRI_VA_CHANNEL,
+                reference,
+                result.get("expires_at"),
+                idempotency_key,
+                utc_iso(),
+                int(order["id"]),
+            ),
+        )
+        await db.audit(
+            None,
+            "doku_va_created",
+            f"{order['invoice']} ref={reference} va={result['va_number']} "
+            f"total={amount}",
+        )
+    else:
+        await db.execute(
+            f"UPDATE {table} SET payment_url = ?, payment_channel = ?, "
+            "payment_ref = ?, payment_expires_at = ?, idempotency_key = ?, "
+            "updated_at = ? WHERE id = ? AND payment_status = 'pending_payment'",
+            (
+                result["url"],
+                "DOKU Checkout",
+                reference,
+                result.get("expires_at"),
+                idempotency_key,
+                utc_iso(),
+                int(order["id"]),
+            ),
+        )
+        await db.audit(
+            None,
+            "doku_payment_created",
+            f"{order['invoice']} ref={reference} total={amount}",
+        )
+
+    result["reference"] = reference
+    result["reused"] = False
+    if va_error:
+        result["va_error"] = va_error
     return result
 
 

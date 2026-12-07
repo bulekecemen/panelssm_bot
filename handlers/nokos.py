@@ -547,7 +547,8 @@ async def _show_payment_methods(
     ]
     if online:
         lines.append(
-            "⚡ <b>Bayar Online</b> tersedia (QRIS / Virtual Account BRI). "
+            "⚡ <b>Bayar Online</b> tersedia — nomor Virtual Account BRI "
+            "dikirim langsung di chat (tanpa link), QRIS lewat halaman DOKU. "
             "Nomor dibeli otomatis setelah pembayaran terverifikasi."
         )
         lines.append("")
@@ -643,7 +644,7 @@ async def _start_doku_payment(
         return
 
     try:
-        result = await doku.create_payment_for(db, "nokos_orders", order)
+        result = await doku.create_online_payment(db, "nokos_orders", order)
     except doku.DokuError as exc:
         hint = doku.credential_hint(str(exc))
         note = (
@@ -661,6 +662,29 @@ async def _start_doku_payment(
         return
 
     expires_at = result.get("expires_at") or order.get("payment_deadline")
+    va_number = str(result.get("va_number") or "").strip()
+    if va_number:
+        text = (
+            "⚡ <b>Pembayaran Online — Virtual Account BRI</b>\n\n"
+            f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+            f"Total: <b>{format_rupiah(order['total_price'])}</b>\n"
+            f"Berlaku Sampai: {fmt_dt(expires_at)}\n\n"
+            "Nomor Virtual Account BRI:\n"
+            f"<code>{esc(va_number)}</code>\n\n"
+            "Bayar lewat ATM, Internet/Mobile Banking BRI, atau aplikasi lain "
+            "yang mendukung VA BRI dengan memasukkan nomor di atas dan nominal "
+            "<b>tepat</b> sebesar Total. Tidak perlu membuka link.\n\n"
+            "Setelah membayar, tekan <b>Cek Status</b>. Bot juga memeriksa "
+            "status otomatis setiap menit."
+        )
+        rows = []
+        if result.get("url"):
+            rows.append([InlineKeyboardButton("📄 Cara Bayar", url=result["url"])])
+        rows.append([nokos_kb.btn("🔄 Cek Status", f"nks:dpayck:{order_id}")])
+        rows.append([nokos_kb.btn("⬅️ Metode Lain", f"nks:pay:{order_id}")])
+        await _render(update, text, InlineKeyboardMarkup(rows))
+        return
+
     text = (
         "⚡ <b>Pembayaran Online — DOKU</b>\n\n"
         f"Invoice: <code>{esc(order['invoice'])}</code>\n"
@@ -712,7 +736,7 @@ async def _check_doku_payment(
             )
             return
         ok, message = await nokos_service.confirm_online_payment(
-            context.bot, db, order_id, "DOKU Checkout"
+            context.bot, db, order_id, str(order.get("payment_channel") or "DOKU")
         )
         await helpers.safe_answer(update.callback_query, message, True)
     else:

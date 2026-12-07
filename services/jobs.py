@@ -107,7 +107,8 @@ async def doku_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         ):
             rows = await db.fetchall(
                 f"SELECT * FROM {table} WHERE payment_status = 'pending_payment' "
-                "AND payment_url IS NOT NULL AND payment_url <> '' "
+                "AND ((payment_url IS NOT NULL AND payment_url <> '') "
+                "OR (payment_va IS NOT NULL AND payment_va <> '')) "
                 "ORDER BY COALESCE(doku_checked_at, '') ASC, id ASC"
             )
             for row in rows:

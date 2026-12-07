@@ -28,7 +28,7 @@ Bot Telegram profesional untuk berjualan layanan **SMM Panel** (followers, likes
 18. [Pengujian](#18-pengujian)
 19. [Troubleshooting](#19-troubleshooting)
 20. [Layanan Nokos (Nomor Virtual)](#20-layanan-nokos-nomor-virtual)
-21. [Pembayaran Online DOKU Checkout](#21-pembayaran-online-doku-checkout-opsional)
+21. [Pembayaran Online DOKU (VA BRI & QRIS)](#21-pembayaran-online-doku-va-bri--qris-opsional)
 22. [Struk Pembelian, Channel Telegram & Kelola Riwayat Chat](#22-struk-pembelian-channel-telegram--kelola-riwayat-chat)
 
 ---
@@ -767,15 +767,19 @@ Semua pengaturan di atas dapat diubah dari **Panel Admin → Pengaturan Bot →
 > Pastikan saldo akun provider mencukupi. Jika saldo habis atau nomor sedang kosong,
 > pembelian gagal dan admin dapat mencoba ulang dari detail pesanan nokos.
 
-## 21. Pembayaran Online DOKU Checkout (Opsional)
+## 21. Pembayaran Online DOKU (VA BRI & QRIS) (Opsional)
 
-Selain transfer manual, bot bisa menerima pembayaran otomatis lewat
+Selain transfer manual, bot bisa menerima pembayaran otomatis lewat DOKU.
+Secara default bot membuat **nomor Virtual Account BRI langsung** melalui
+[DOKU Direct BRIVA](https://jokul.doku.com/docs/docs/jokul-direct/virtual-account/bri-va-guide)
+(`POST /bri-virtual-account/v2/payment-code`) dan mengirim nomornya di chat,
+jadi pelanggan **tidak perlu membuka link**. Bila layanan BRIVA Direct API belum
+aktif/ditolak DOKU, bot otomatis membuat
 [DOKU Checkout](https://docs.doku.com/accept-payments/integration-tools/doku-checkout)
-(**QRIS** dan **Virtual Account BRI**; kanal lain yang aktif di akun tidak
-ditampilkan). Bot **hanya
-memanggil endpoint produksi** `https://api.doku.com/checkout/v1/payment` — tidak
-ada mode sandbox dan tidak ada pilihan environment. Alur manual tetap tersedia
-sebagai cadangan.
+(`POST /checkout/v1/payment`, kanal **QRIS** dan **Virtual Account BRI**) dan
+menampilkan tombol **🔗 Bayar Sekarang** sebagai cadangan. Bot **hanya
+memanggil endpoint produksi** `https://api.doku.com` — tidak ada mode sandbox dan
+tidak ada pilihan environment. Alur manual tetap tersedia sebagai cadangan.
 
 ### Cara mengaktifkan
 
@@ -869,13 +873,15 @@ automatically**; VPS → `sudo timedatectl set-ntp true`.
 
 ### Kalau muncul `PAYMENT CHANNEL IS INACTIVE`
 
-Artinya kanal yang diminta belum aktif di akun DOKU merchant. Bot mengirim
-`payment_method_types = ["QRIS", "VIRTUAL_ACCOUNT_BRI"]`, dan bila DOKU menolak
-karena salah satu kanal belum aktif, bot otomatis mengulang sekali dengan
-`["VIRTUAL_ACCOUNT_BRI"]` saja. Jadi selama **Virtual Account BRI** aktif,
-pembayaran online tetap bisa dibuat walau QRIS masih `UPDATING`. Pesan error ini
-baru muncul bila **kedua** kanal belum aktif. Ini masalah aktivasi layanan di
-sisi DOKU, bukan Client ID/Secret Key, dan tidak bisa diperbaiki dari kode bot.
+Artinya kanal yang diminta belum aktif di akun DOKU merchant. Sebelum pesan ini
+tampil, bot sudah mencoba dua jalur: **BRIVA Direct API** lebih dulu (nomor VA
+dikirim di chat) lalu **DOKU Checkout** dengan
+`payment_method_types = ["QRIS", "VIRTUAL_ACCOUNT_BRI"]`; bila DOKU menolak
+karena salah satu kanal Checkout belum aktif, request Checkout diulang sekali
+dengan `["VIRTUAL_ACCOUNT_BRI"]` saja. Pesan error ini baru muncul bila
+**Virtual Account BRI dan QRIS** sama-sama belum aktif. Ini masalah aktivasi
+layanan di sisi DOKU, bukan Client ID/Secret Key, dan tidak bisa diperbaiki dari
+kode bot.
 
 1. Buka [DOKU Dashboard](https://dashboard.doku.com) → **Settings → Service**,
    aktifkan layanan QRIS dan/atau Virtual Account BRI
@@ -893,26 +899,36 @@ sisi DOKU, bukan Client ID/Secret Key, dan tidak bisa diperbaiki dari kode bot.
 ### Cara kerja
 
 1. Pelanggan menekan **⚡ Bayar Online** → bot memanggil
+   `POST https://api.doku.com/bri-virtual-account/v2/payment-code`
+   (`billing_type = FIX_BILL`, nominal tepat sebesar total invoice) dan
+   menampilkan **nomor Virtual Account BRI** di chat beserta tombol
+   **📄 Cara Bayar** (halaman petunjuk DOKU, opsional) dan **🔄 Cek Status**.
+2. Bila BRIVA Direct API belum aktif atau ditolak DOKU, bot otomatis memanggil
    `POST https://api.doku.com/checkout/v1/payment` dengan
-   `payment.payment_method_types = ["QRIS", "VIRTUAL_ACCOUNT_BRI"]`, sehingga
-   halaman Checkout hanya menampilkan QRIS dan Virtual Account BRI, lalu bot
+   `payment.payment_method_types = ["QRIS", "VIRTUAL_ACCOUNT_BRI"]` dan
    menampilkan tombol **🔗 Bayar Sekarang**. Bila DOKU menjawab
-   `PAYMENT CHANNEL IS INACTIVE` (mis. QRIS masih `UPDATING`), request diulang
-   sekali dengan `["VIRTUAL_ACCOUNT_BRI"]` saja.
-2. Pelanggan membayar di halaman DOKU, lalu kembali ke bot.
-3. Bot memeriksa status lewat `GET /orders/v1/status/{invoice}`:
+   `PAYMENT CHANNEL IS INACTIVE` (mis. QRIS masih `UPDATING`), request Checkout
+   diulang sekali dengan `["VIRTUAL_ACCOUNT_BRI"]` saja.
+3. Pelanggan membayar lewat VA BRI atau halaman DOKU, lalu kembali ke bot.
+4. Bot memeriksa status lewat `GET /orders/v1/status/{invoice}`:
    - otomatis setiap **60 detik** untuk invoice online yang belum lunas, dan
    - saat pelanggan menekan **🔄 Cek Status**.
-4. Status `SUCCESS` → pembayaran ditandai `paid`, lalu pesanan langsung dikirim ke
+5. Status `SUCCESS` → pembayaran ditandai `paid`, lalu pesanan langsung dikirim ke
    provider SMM / nomor dibeli dari provider nokos. Nominal transaksi dicocokkan dengan total
    invoice; jika berbeda, pesanan tidak diproses dan admin diberi catatan audit.
+
+Nomor VA disimpan di kolom `orders.payment_va` / `nokos_orders.payment_va` bersama
+`payment_channel`, sehingga menekan **⚡ Bayar Online** lagi memakai nomor VA yang
+sama selama belum kedaluwarsa. Invoice yang hanya punya nomor VA tetap dipantau
+job 60 detik dan rekonsiliasi, bukan hanya invoice yang punya link Checkout.
 
 **Tidak perlu webhook, domain publik, atau port terbuka.** Status diambil dengan
 polling, jadi fitur ini tetap jalan di Termux maupun Pterodactyl di balik NAT.
 DOKU menyarankan cek status minimal 60 detik setelah pembayaran; job bot memakai
 interval yang sama. Setiap putaran memeriksa **semua** invoice pending yang punya
 link DOKU, diurutkan dari yang paling lama tidak dicek (`doku_checked_at`), jadi
-invoice baru tidak menunggu giliran di belakang invoice lain.
+invoice baru tidak menunggu giliran di belakang invoice lain, baik yang dibayar
+lewat link Checkout maupun nomor Virtual Account BRI.
 
 ### Checklist uji produksi
 
@@ -937,17 +953,20 @@ yang diizinkan sebelum memakai nominal besar.
 - [ ] **3. Buat invoice.** Dari akun pelanggan: pilih kategori → layanan →
       target/jumlah → konfirmasi. Invoice baru berstatus belum dibayar dan
       menampilkan tombol **⚡ Bayar Online (QRIS/VA BRI)**.
-- [ ] **4. Buat link.** Tekan tombol itu; bot membalas tombol **🔗 Bayar Sekarang**
-      dengan URL `doku.com`. Pastikan nominal di halaman DOKU **sama** dengan
-      total invoice.
+- [ ] **4. Buat pembayaran.** Tekan tombol itu; bot membalas **nomor Virtual
+      Account BRI** (bayar dengan nominal **tepat** sebesar total invoice) atau,
+      bila layanan BRIVA Direct API belum aktif, tombol **🔗 Bayar Sekarang**
+      dengan URL `doku.com`.
 - [ ] **5. Bayar.** Selesaikan pembayaran dengan nominal terkecil. Jangan
       menutup bot; kembali ke chat.
 - [ ] **6. Konfirmasi otomatis.** Tunggu ≤ 2 menit: job 60 detik harus mengubah
       invoice menjadi lunas dan mengirim notifikasi ke pelanggan serta admin.
 - [ ] **7. Konfirmasi manual.** Di invoice lain, tekan **🔄 Cek Status** sebelum
       60 detik; status harus ikut berubah tanpa membuat pesanan ganda.
-- [ ] **8. Cek database.** `payment_status` = `paid`, `payment_ref` terisi, ada
-      baris baru di tabel `payments`, dan audit `doku_payment_created` tercatat.
+- [ ] **8. Cek database.** `payment_status` = `paid`, `payment_ref` terisi,
+      `payment_va`/`payment_url` terisi sesuai jalur yang dipakai, ada baris baru
+      di tabel `payments`, dan audit `doku_va_created` atau
+      `doku_payment_created` tercatat.
 - [ ] **9. Teruskan ke provider.** `provider_order_id` terisi dan status pesanan
       berpindah ke `pending`/`processing` (nokos: nomor benar-benar dibeli di
       provider nokos). Kalau langkah ini gagal, cek log `submit_to_provider`/`buy_number`.

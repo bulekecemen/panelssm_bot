@@ -648,7 +648,8 @@ async def _show_payment_methods(
     ]
     if online:
         lines.append(
-            "⚡ <b>Bayar Online</b> tersedia (QRIS / Virtual Account BRI). "
+            "⚡ <b>Bayar Online</b> tersedia — nomor Virtual Account BRI "
+            "dikirim langsung di chat (tanpa link), QRIS lewat halaman DOKU. "
             "Pembayaran diverifikasi otomatis."
         )
         lines.append("")
@@ -802,7 +803,7 @@ async def _payment_method_detail(
 async def _start_doku_payment(
     update: Update, context: ContextTypes.DEFAULT_TYPE, order_id: int
 ) -> None:
-    """Buat sesi DOKU Checkout dan tampilkan tombol bayar."""
+    """Buat nomor Virtual Account BRI (atau link Checkout) dan tampilkan."""
 
     query = update.callback_query
     db = get_db(context)
@@ -822,7 +823,7 @@ async def _start_doku_payment(
         return
 
     try:
-        result = await doku.create_payment_for(db, "orders", order)
+        result = await doku.create_online_payment(db, "orders", order)
     except doku.DokuError as exc:
         hint = doku.credential_hint(str(exc))
         # Petunjuk perbaikan hanya untuk admin; pelanggan cukup melihat singkat.
@@ -841,6 +842,29 @@ async def _start_doku_payment(
         return
 
     expires_at = result.get("expires_at") or order.get("payment_deadline")
+    va_number = str(result.get("va_number") or "").strip()
+    if va_number:
+        text = (
+            "⚡ <b>Pembayaran Online — Virtual Account BRI</b>\n\n"
+            f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+            f"Total: <b>{format_rupiah(order['total_price'])}</b>\n"
+            f"Berlaku Sampai: {fmt_dt(expires_at)}\n\n"
+            "Nomor Virtual Account BRI:\n"
+            f"<code>{esc(va_number)}</code>\n\n"
+            "Bayar lewat ATM, Internet/Mobile Banking BRI, atau aplikasi lain "
+            "yang mendukung VA BRI dengan memasukkan nomor di atas dan nominal "
+            "<b>tepat</b> sebesar Total. Tidak perlu membuka link.\n\n"
+            "Setelah membayar, tekan <b>Cek Status</b>. Bot juga memeriksa "
+            "status otomatis setiap menit."
+        )
+        rows: "list[list[InlineKeyboardButton]]" = []
+        if result.get("url"):
+            rows.append([InlineKeyboardButton("📄 Cara Bayar", url=result["url"])])
+        rows.append([menus.btn("🔄 Cek Status", f"dpayck:{order_id}")])
+        rows.append([menus.btn("⬅️ Metode Lain", f"pay:{order_id}")])
+        await helpers.render(query, text, menus.kb(rows))
+        return
+
     text = (
         "⚡ <b>Pembayaran Online — DOKU</b>\n\n"
         f"Invoice: <code>{esc(order['invoice'])}</code>\n"
@@ -893,7 +917,7 @@ async def _check_doku_payment(
             )
             return
         ok, message = await order_service.confirm_online_payment(
-            context.bot, db, order_id, "DOKU Checkout"
+            context.bot, db, order_id, str(order.get("payment_channel") or "DOKU")
         )
         await helpers.safe_answer(query, message, True)
         await _show_order_detail(update, context, order_id)

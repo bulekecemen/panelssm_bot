@@ -133,6 +133,8 @@ CREATE TABLE IF NOT EXISTS orders (
     paid_at              TEXT,
     submitted_at         TEXT,
     payment_url          TEXT,
+    payment_va           TEXT,
+    payment_channel      TEXT,
     payment_ref          TEXT,
     payment_expires_at   TEXT,
     doku_checked_at      TEXT,
@@ -192,6 +194,8 @@ CREATE TABLE IF NOT EXISTS nokos_orders (
     paid_at            TEXT,
     submitted_at       TEXT,
     payment_url        TEXT,
+    payment_va         TEXT,
+    payment_channel    TEXT,
     payment_ref        TEXT,
     payment_expires_at TEXT,
     doku_checked_at    TEXT,
@@ -421,6 +425,8 @@ class Database:
             await cursor.close()
             for column in (
                 "payment_url",
+                "payment_va",
+                "payment_channel",
                 "payment_ref",
                 "payment_expires_at",
                 "doku_checked_at",

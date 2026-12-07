@@ -37,10 +37,11 @@ async def reconcile_doku(db, bot) -> dict[str, int]:
         ("orders", order_service),
         ("nokos_orders", nokos_service),
     ):
-        # 1) pending_payment yang punya link DOKU -> cek & konfirmasi bila lunas.
+        # 1) pending_payment yang punya link/VA DOKU -> cek & konfirmasi bila lunas.
         rows = await db.fetchall(
             f"SELECT * FROM {table} WHERE payment_status = 'pending_payment' "
-            "AND payment_url IS NOT NULL AND payment_url <> ''"
+            "AND ((payment_url IS NOT NULL AND payment_url <> '') "
+            "OR (payment_va IS NOT NULL AND payment_va <> ''))"
         )
         for row in rows:
             summary["checked"] += 1
@@ -83,7 +84,8 @@ async def reconcile_doku(db, bot) -> dict[str, int]:
         # 2) awaiting_verification -> jika DOKU sudah lunas, auto-konfirmasi.
         rows = await db.fetchall(
             f"SELECT * FROM {table} WHERE payment_status = 'awaiting_verification' "
-            "AND payment_url IS NOT NULL AND payment_url <> ''"
+            "AND ((payment_url IS NOT NULL AND payment_url <> '') "
+            "OR (payment_va IS NOT NULL AND payment_va <> ''))"
         )
         for row in rows:
             summary["checked"] += 1

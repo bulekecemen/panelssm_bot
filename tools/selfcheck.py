@@ -986,6 +986,167 @@ async def run() -> None:
             "koneksi DOKU terputus saat baca balasan jadi pesan ramah",
         )
 
+        # --- DOKU Direct VA BRI: nomor VA dikirim di chat tanpa link --------
+        _DokuHttpStub.calls = []
+        _DokuHttpStub.bodies = []
+        _DokuHttpStub.responses = [
+            _DokuResponse(
+                payload={
+                    "order": {"invoice_number": "INV6"},
+                    "virtual_account_info": {
+                        "virtual_account_number": "1236160000000311",
+                        "how_to_pay_page": "https://doku.test/va",
+                        "expired_date": "20991231235959",
+                        "expired_date_utc": "2099-12-31T16:59:59Z",
+                    },
+                }
+            )
+        ]
+        doku.httpx.AsyncClient = _DokuHttpStub
+        try:
+            va_result = await doku.DokuClient("BRN-1", "SK-1").create_bri_va(
+                "INV6", 5000, 60, "Budi"
+            )
+        finally:
+            doku.httpx.AsyncClient = original_doku_http
+        va_body = _DokuHttpStub.bodies[-1]
+        va_info = va_body.get("virtual_account_info") or {}
+        check(
+            _DokuHttpStub.url.endswith("/bri-virtual-account/v2/payment-code"),
+            "Virtual Account BRI dibuat lewat endpoint Direct BRIVA",
+        )
+        check(
+            va_info.get("billing_type") == "FIX_BILL"
+            and va_info.get("expired_time") == 60
+            and (va_body.get("order") or {}).get("amount") == 5000,
+            "body Virtual Account BRI memakai nominal tetap dan masa berlaku",
+        )
+        check(
+            va_result["va_number"] == "1236160000000311"
+            and va_result["url"] == "https://doku.test/va",
+            "nomor Virtual Account BRI dibaca dari respons DOKU",
+        )
+        check(
+            str(va_result.get("expires_at") or "").startswith("2099-12-31"),
+            "masa berlaku Virtual Account BRI dibaca dari expired_date_utc",
+        )
+
+        class _DokuDbStub:
+            def __init__(self, settings: "dict") -> None:
+                self.settings = settings
+                self.updates: "list[tuple]" = []
+                self.audits: "list[str]" = []
+
+            async def get_settings(self) -> "dict":
+                return self.settings
+
+            async def execute(self, sql, params=()) -> None:
+                self.updates.append((sql, params))
+
+            async def audit(self, *args) -> None:
+                self.audits.append(str(args[-1]))
+
+        doku_settings = {
+            "doku_enabled": "1",
+            "doku_client_id": "BRN-1",
+            "doku_secret_key": "SK-1",
+        }
+
+        # VA langsung berhasil: nomor VA disimpan, tidak ada link Checkout.
+        va_db = _DokuDbStub(dict(doku_settings))
+        _DokuHttpStub.bodies = []
+        _DokuHttpStub.responses = [
+            _DokuResponse(
+                payload={
+                    "virtual_account_info": {
+                        "virtual_account_number": "1900600000000046",
+                        "expired_date": "20991231235959",
+                    }
+                }
+            )
+        ]
+        doku.httpx.AsyncClient = _DokuHttpStub
+        try:
+            online_result = await doku.create_online_payment(
+                va_db, "orders", {"id": 7, "invoice": "INV-7", "total_price": 5000}
+            )
+        finally:
+            doku.httpx.AsyncClient = original_doku_http
+        saved_sql = va_db.updates[-1][0] if va_db.updates else ""
+        check(
+            online_result["va_number"] == "1900600000000046"
+            and "payment_va" in saved_sql
+            and "payment_url" not in saved_sql,
+            "nomor VA BRI disimpan ke pesanan tanpa membuat link",
+        )
+
+        # Layanan BRIVA Direct API belum aktif: otomatis pindah ke link Checkout.
+        fallback_db = _DokuDbStub(dict(doku_settings))
+        _DokuHttpStub.calls = []
+        _DokuHttpStub.responses = [
+            _DokuResponse(
+                400, {"error_messages": ["VIRTUAL ACCOUNT SERVICE IS INACTIVE"]}
+            ),
+            _DokuResponse(
+                payload={
+                    "response": {
+                        "payment": {
+                            "url": "https://doku.test/checkout",
+                            "expired_date": "20991231235959",
+                        }
+                    }
+                }
+            ),
+        ]
+        doku.httpx.AsyncClient = _DokuHttpStub
+        try:
+            fallback_online = await doku.create_online_payment(
+                fallback_db,
+                "orders",
+                {"id": 8, "invoice": "INV-8", "total_price": 7000},
+            )
+        finally:
+            doku.httpx.AsyncClient = original_doku_http
+        urls = [call["url"] for call in _DokuHttpStub.calls]
+        fallback_sql = fallback_db.updates[-1][0] if fallback_db.updates else ""
+        check(
+            len(urls) == 2
+            and urls[0].endswith("/bri-virtual-account/v2/payment-code")
+            and urls[1].endswith("/checkout/v1/payment"),
+            "layanan BRIVA belum aktif otomatis dialihkan ke Checkout",
+        )
+        check(
+            fallback_online["url"] == "https://doku.test/checkout"
+            and not fallback_online.get("va_number")
+            and "payment_url" in fallback_sql,
+            "link Checkout dipakai saat nomor VA BRI tidak bisa dibuat",
+        )
+
+        # Nomor VA yang masih berlaku dipakai ulang tanpa request baru.
+        reuse_db = _DokuDbStub({})
+        _DokuHttpStub.calls = []
+        reused = await doku.create_online_payment(
+            reuse_db,
+            "orders",
+            {
+                "id": 9,
+                "invoice": "INV-9",
+                "total_price": 5000,
+                "payment_va": "1900600000000099",
+                "payment_channel": "BRI VA",
+                "payment_expires_at": utc_iso(
+                    datetime.now(timezone.utc) + timedelta(minutes=30)
+                ),
+            },
+        )
+        check(
+            reused["reused"] is True
+            and reused["va_number"] == "1900600000000099"
+            and not _DokuHttpStub.calls
+            and not reuse_db.updates,
+            "nomor VA BRI yang masih berlaku dipakai ulang tanpa request baru",
+        )
+
         from handlers import common as common_handlers
         from telegram.error import NetworkError as _TgNetworkError
 
