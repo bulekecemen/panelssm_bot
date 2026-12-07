@@ -40,6 +40,7 @@ from services import (  # noqa: E402
     receipts,
     smm_api,
 )
+from keyboards import admin_kb  # noqa: E402
 from telegram.error import TelegramError  # noqa: E402
 from utils import flags, helpers, throttle, validators  # noqa: E402
 from utils.helpers import utc_iso  # noqa: E402
@@ -1595,6 +1596,166 @@ async def run() -> None:
         finally:
             nokos_service.get_client = original_get_client
             await db.set_setting("nokos_api_key", "")
+
+        # -------------------------- isi ID provider untuk pesanan hasil pulih
+        print("\n[18] Isi ID provider pada pesanan hasil pemulihan")
+        manual = await order_service.create_order(
+            db, user, service, 1000, "https://x.com/manual", settings
+        )
+        manual_id = int(manual["id"])
+        await db.execute(
+            "UPDATE orders SET payment_status = 'paid', "
+            "order_status = 'submission_failed', provider_message = 'macet' "
+            "WHERE id = ?",
+            (manual_id,),
+        )
+        smm_calls_before = len(FakeLateProviderAdapter.calls)
+        ok, _ = await order_service.attach_provider_order(
+            bot, db, manual_id, "PRV-MANUAL", 999
+        )
+        manual_row = await db.fetchone(
+            "SELECT * FROM orders WHERE id = ?", (manual_id,)
+        )
+        check(
+            ok and manual_row["provider_order_id"] == "PRV-MANUAL",
+            "admin bisa mengisi ID provider pesanan hasil pemulihan",
+        )
+        check(
+            manual_row["order_status"] == "pending",
+            "pesanan ber-ID provider tidak lagi berstatus gagal-kirim",
+        )
+        ok, _ = await order_service.submit_to_provider(bot, db, manual_id)
+        check(
+            not ok and len(FakeLateProviderAdapter.calls) == smm_calls_before,
+            "pesanan yang ID provider-nya diisi tidak bisa dikirim ulang",
+        )
+        ok, _ = await order_service.attach_provider_order(
+            bot, db, manual_id, "PRV-LAIN", 999
+        )
+        manual_row = await db.fetchone(
+            "SELECT * FROM orders WHERE id = ?", (manual_id,)
+        )
+        check(
+            not ok and manual_row["provider_order_id"] == "PRV-MANUAL",
+            "ID provider yang sudah tersimpan tidak bisa ditimpa",
+        )
+        ok, _ = await order_service.attach_provider_order(
+            bot, db, manual_id, "ID DENGAN SPASI", 999
+        )
+        check(not ok, "ID provider tidak valid ditolak")
+        check(
+            int(
+                await db.scalar(
+                    "SELECT COUNT(*) FROM audit_log "
+                    "WHERE action = 'provider_id_manual'",
+                    default=0,
+                )
+            )
+            == 1,
+            "isi ID provider dicatat di audit log",
+        )
+        manual_callbacks = {
+            button.callback_data
+            for row in admin_kb.order_actions(
+                {
+                    "id": manual_id,
+                    "payment_status": "paid",
+                    "order_status": "submission_failed",
+                }
+            ).inline_keyboard
+            for button in row
+        }
+        check(
+            f"adm:fillid:{manual_id}" in manual_callbacks,
+            "detail pesanan gagal-kirim menampilkan tombol isi ID provider",
+        )
+
+        await _insert_nokos("NKS-MANUAL-1", "submission_failed", utc_iso())
+        nokos_manual_id = int(
+            await db.scalar(
+                "SELECT id FROM nokos_orders WHERE invoice = 'NKS-MANUAL-1'", default=0
+            )
+        )
+        ok, _ = await nokos_service.attach_provider_number(
+            bot, db, nokos_manual_id, "88002|+628111222333", 999
+        )
+        nokos_manual = await db.fetchone(
+            "SELECT * FROM nokos_orders WHERE id = ?", (nokos_manual_id,)
+        )
+        check(
+            ok
+            and nokos_manual["provider_order_id"] == "88002"
+            and nokos_manual["phone"] == "+628111222333",
+            "admin bisa mengisi ID 5SIM & nomor pesanan hasil pemulihan",
+        )
+        check(
+            nokos_manual["order_status"] == "pending",
+            "pesanan nokos ber-ID 5SIM tidak lagi berstatus gagal-beli",
+        )
+        ok, _ = await nokos_service.buy_number(bot, db, nokos_manual_id)
+        check(
+            not ok and FakeFiveSimClient.calls == 1,
+            "nomor yang ID-nya diisi tidak bisa dibeli ulang",
+        )
+        ok, _ = await nokos_service.attach_provider_number(
+            bot, db, nokos_manual_id, "99003", 999
+        )
+        nokos_manual = await db.fetchone(
+            "SELECT * FROM nokos_orders WHERE id = ?", (nokos_manual_id,)
+        )
+        check(
+            not ok and nokos_manual["provider_order_id"] == "88002",
+            "format isi ID 5SIM salah ditolak tanpa mengubah data",
+        )
+        check(
+            int(
+                await db.scalar(
+                    "SELECT COUNT(*) FROM audit_log "
+                    "WHERE action = 'nokos_provider_manual'",
+                    default=0,
+                )
+            )
+            == 1,
+            "isi ID 5SIM dicatat di audit log",
+        )
+        nokos_callbacks = {
+            button.callback_data
+            for row in admin_kb.nokos_actions(
+                {
+                    "id": nokos_manual_id,
+                    "payment_status": "paid",
+                    "order_status": "submission_failed",
+                }
+            ).inline_keyboard
+            for button in row
+        }
+        check(
+            f"adm:nks:fillid:{nokos_manual_id}" in nokos_callbacks,
+            "detail nokos gagal-beli menampilkan tombol isi ID 5SIM",
+        )
+
+        # -------------------------------- logika pemulihan tidak lagi duplikat
+        recovery_source = (ROOT / "services/recovery.py").read_text(encoding="utf-8")
+        check(
+            "async def recover_stuck(" in recovery_source
+            and "recovery.recover_stuck"
+            in (ROOT / "services/orders.py").read_text(encoding="utf-8")
+            and "recovery.recover_stuck"
+            in (ROOT / "services/nokos.py").read_text(encoding="utf-8"),
+            "SMM & nokos memakai satu mekanisme pemulihan bersama",
+        )
+        check(
+            "fillid" in _handler_source(ROOT / "admin/panel.py", "_route")
+            and "provider_id"
+            in _handler_source(ROOT / "admin/panel.py", "handle_admin_text"),
+            "panel admin menyediakan aksi isi ID provider",
+        )
+        check(
+            "fillid" in _handler_source(ROOT / "admin/nokos_panel.py", "route")
+            and "nks_provider_fill"
+            in _handler_source(ROOT / "admin/nokos_panel.py", "handle_text"),
+            "panel nokos menyediakan aksi isi ID 5SIM",
+        )
 
         jobs_source = (ROOT / "services/jobs.py").read_text(encoding="utf-8")
         check(

@@ -1471,6 +1471,25 @@ async def _route(
         await _pending_payments(update, context)
         return
 
+    if section == "fillid" and args and args[0].isdigit():
+        order_id = int(args[0])
+        context.user_data["admin_input"] = {
+            "kind": "provider_id",
+            "order_id": order_id,
+        }
+        context.user_data["state"] = "admin_input"
+        await helpers.render(
+            update.callback_query,
+            "🔵 <b>Isi ID Pesanan Provider</b>\n\n"
+            "Pakai aksi ini bila pesanan ternyata SUDAH ada di panel provider "
+            "(hasil pemulihan pesanan macet). ID yang disimpan membuat pesanan "
+            "tidak bisa dikirim ulang, jadi tidak terjadi pesanan dobel.\n\n"
+            "Kirim ID pesanan provider, contoh: <code>12345678</code>.\n"
+            "Ketik <b>batal</b> untuk membatalkan.",
+            admin_kb.back_admin(f"adm:order:{order_id}", "⬅️ Detail Pesanan"),
+        )
+        return
+
     if section == "retry" and args and args[0].isdigit():
         order_id = int(args[0])
         ok, message = await order_service.submit_to_provider(context.bot, db, order_id)
@@ -2339,6 +2358,22 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             update,
             ("✅ " if ok else "⚠️ ") + message,
             admin_kb.back_admin(f"adm:order:{order_id}", "⬅️ Detail Pesanan"),
+        )
+        return True
+
+    if kind == "provider_id":
+        order_id = int(pending.get("order_id") or 0)
+        ok, message = await order_service.attach_provider_order(
+            context.bot, db, order_id, text, uid
+        )
+        context.user_data.pop("admin_input", None)
+        context.user_data.pop("state", None)
+        await _show_order(
+            update,
+            context,
+            order_id,
+            note=("✅ " if ok else "❌ ") + message,
+            query=False,
         )
         return True
 

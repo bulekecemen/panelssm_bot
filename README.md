@@ -678,7 +678,7 @@ Tersedia pemeriksaan mandiri tanpa Telegram/internet:
 python tools/selfcheck.py
 ```
 
-Hasil pada build ini: **171 pemeriksaan lulus**, mencakup:
+Hasil pada build ini: **187 pemeriksaan lulus**, mencakup:
 
 - perhitungan markup, prioritas markup, harga manual, pembulatan ke atas;
 - validasi link & jumlah;
@@ -696,7 +696,8 @@ Hasil pada build ini: **171 pemeriksaan lulus**, mencakup:
 - draft pesanan diklaim sebelum invoice dibuat sehingga dua ketukan beruntun tidak membuat dua invoice;
 - notifikasi rekonsiliasi DOKU memakai baris baru asli (bukan `\n` literal);
 - mode polling menghapus webhook lama lebih dulu agar tidak gagal `409 Conflict`;
-- pesanan berbayar yang macet di `submitting` (SMM) atau `buying` (nokos) karena proses berhenti saat memanggil provider ditandai gagal-kirim setelah 15 menit, admin diberi tahu untuk memeriksa panel provider lebih dulu, tidak ada pengiriman/pembelian ulang otomatis, dan hasil provider yang datang terlambat tetap disimpan agar pesanan tidak dikirim/beli dobel;
+- pesanan berbayar yang macet di `submitting` (SMM) atau `buying` (nokos) karena proses berhenti saat memanggil provider ditandai gagal-kirim setelah 15 menit, admin diberi tahu untuk memeriksa panel provider lebih dulu, tidak ada pengiriman/pembelian ulang otomatis, dan hasil provider yang datang terlambat tetap disimpan agar pesanan tidak dikirim/beli dobel (mekanismenya dipusatkan di `services/recovery.py`);
+- pesanan hasil pemulihan yang ternyata **sudah ada** di provider bisa diisi ID pesanan/nomor-nya dari Panel Admin (tombol **Isi ID Provider** di detail pesanan SMM, **Isi ID 5SIM** di detail nokos); ID yang tersimpan membuat tombol kirim/beli ulang hilang sehingga pesanan tidak dobel, dengan validasi format, audit log, dan notifikasi pelanggan;
 - penghapusan riwayat chat per pengguna/semua **tidak** menghapus pesanan, pembayaran, bukti, atau struk.
 
 Selain itu sudah diverifikasi: seluruh file berhasil dikompilasi, semua modul dapat di-import, `build_application()` berhasil mendaftarkan seluruh handler, dan setiap keyboard dapat dirender.
@@ -1076,7 +1077,7 @@ Yang dicatat adalah pesan masuk pengguna, layar/menu bot (dengan `message_id` bi
 
 ### 22.8 Batasan yang jujur
 
-- Uji langsung ke Telegram/DOKU/5SIM membutuhkan token bot, kredensial DOKU, API key 5SIM, dan channel sungguhan; lingkungan pengembangan ini hanya memverifikasi lewat `python tools/selfcheck.py` (171 pemeriksaan) dan objek keyboard/DB, bukan aplikasi Telegram asli.
+- Uji langsung ke Telegram/DOKU/5SIM membutuhkan token bot, kredensial DOKU, API key 5SIM, dan channel sungguhan; lingkungan pengembangan ini hanya memverifikasi lewat `python tools/selfcheck.py` (187 pemeriksaan) dan objek keyboard/DB, bukan aplikasi Telegram asli.
 - Pembayaran DOKU diverifikasi lewat **Check Status API** resmi (polling tiap 60 detik + tombol Cek Status). Bot ini tidak menjalankan server HTTP webhook karena dijalankan dengan polling di Termux/VPS tanpa domain publik; jangan menganggap foto bukti sebagai pengganti verifikasi DOKU.
 - Telegram membatasi penghapusan pesan bot (48 jam). Pesan yang lebih lama tetap ada di chat pengguna meski baris database-nya sudah dihapus.
 - Perubahan channel hanya berlaku untuk transaksi **berikutnya**; struk lama yang sudah ditandai `skipped` tidak dikirim ulang ke channel baru.

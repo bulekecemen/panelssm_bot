@@ -26,6 +26,7 @@ NOKOS_KINDS = {
     "nokos_markup",
     "nks_reject_reason",
     "nks_cancel_reason",
+    "nks_provider_fill",
 }
 
 
@@ -287,6 +288,26 @@ async def route(
         )
         return
 
+    if head == "fillid" and len(args) > 1 and args[1].isdigit():
+        order_id = int(args[1])
+        context.user_data["admin_input"] = {
+            "kind": "nks_provider_fill",
+            "order_id": order_id,
+        }
+        context.user_data["state"] = "admin_input"
+        await helpers.render(
+            update.callback_query,
+            "🔵 <b>Isi ID 5SIM & Nomor</b>\n\n"
+            "Pakai aksi ini bila nomor ternyata SUDAH terbeli di 5SIM (hasil "
+            "pemulihan pembelian macet). Data yang disimpan membuat nomor tidak "
+            "bisa dibeli ulang, jadi tidak ada pembelian dobel.\n\n"
+            "Kirim dengan format <code>ID_5SIM|NOMOR</code>, contoh: "
+            "<code>12345|+628123456789</code>.\n"
+            "Ketik <b>batal</b> untuk membatalkan.",
+            admin_kb.back_admin(f"adm:nks:d:{order_id}", "⬅️ Detail Pesanan"),
+        )
+        return
+
     if head == "retry" and len(args) > 1 and args[1].isdigit():
         order_id = int(args[1])
         ok, message = await nokos_service.buy_number(context.bot, db, order_id)
@@ -438,6 +459,22 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> boo
             return True
         await db.set_setting("nokos_markup_percent", format(value, "f"))
         await done("Markup nokos disimpan.")
+        return True
+
+    if kind == "nks_provider_fill":
+        order_id = int(pending.get("order_id") or 0)
+        ok, message = await nokos_service.attach_provider_number(
+            context.bot, db, order_id, text, uid
+        )
+        context.user_data.pop("admin_input", None)
+        context.user_data.pop("state", None)
+        await _show_order(
+            update,
+            context,
+            order_id,
+            note=("✅ " if ok else "❌ ") + message,
+            query=False,
+        )
         return True
 
     if kind in ("nks_reject_reason", "nks_cancel_reason"):

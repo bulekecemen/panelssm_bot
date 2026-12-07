@@ -18,7 +18,7 @@ import aiosqlite
 from telegram import Bot
 
 from database import Database
-from services import channel, notify, pricing, receipts
+from services import channel, notify, pricing, receipts, recovery
 from services.smm_api import ProviderError, get_adapter
 from utils.helpers import (
     LOCAL_TZ,
@@ -770,6 +770,33 @@ async def submit_to_provider(bot: Bot, db: Database, order_id: int) -> "tuple[bo
 
 
 # ------------------------------------------------- pemulihan pesanan macet
+SMM_STUCK = recovery.StuckOrder(
+    table="orders",
+    stuck_status="submitting",
+    failed_status="submission_failed",
+    audit_action="submission_recovered",
+    admin_title="Pesanan Macet Dipulihkan",
+    channel_title="Pesanan Macet Dipulihkan",
+    event_key_prefix="chan:stuck:",
+    failed_message=(
+        "Proses berhenti saat mengirim ke provider sehingga status tidak pasti. "
+        "Periksa panel provider sebelum kirim ulang."
+    ),
+    status_label="Gagal Dikirim ke Provider",
+    details=lambda order: [
+        f"Layanan: {esc(order['service_name'])}",
+        f"Target: {esc(order['target'])}",
+    ],
+    instructions=(
+        "Proses bot berhenti saat mengirim pesanan ini, jadi statusnya tidak "
+        "pasti. Periksa panel provider dulu: bila pesanan SUDAH ada di sana, "
+        "buka Panel Admin → Daftar Pesanan lalu tekan Isi ID Provider supaya "
+        "pesanan tidak terkirim dobel. Bila belum ada, tekan Kirim Ulang."
+    ),
+    log_label="pesanan",
+)
+
+
 async def recover_stuck_submissions(
     bot: Bot, db: Database, grace_minutes: int = STUCK_SUBMISSION_GRACE_MINUTES
 ) -> int:
@@ -778,72 +805,94 @@ async def recover_stuck_submissions(
     Status ``submitting`` diklaim tepat sebelum API provider dipanggil. Bila
     proses bot berhenti di antara klaim dan penyimpanan hasil, pesanan tertahan
     di status itu selamanya. Fungsi ini menandainya ``submission_failed`` supaya
-    admin bisa mengirim ulang dari Panel Admin.
+    admin bisa memeriksa provider lalu mengirim ulang atau mengisi ID yang
+    ternyata sudah ada.
 
-    TIDAK ada pengiriman ulang otomatis: provider mungkin sudah menerima
-    pesanan pertama, dan mengirim ulang tanpa dicek bisa membuat pesanan dobel.
-    Karena itu admin diberi tahu untuk memeriksa panel provider lebih dulu.
-
-    ``grace_minutes`` menjaga pesanan yang masih dikirim proses lain tetap
-    utuh, dan klaim memakai UPDATE bersyarat sehingga hanya satu proses yang
-    berhasil memulihkan satu pesanan.
+    Mekanisme klaim, audit, dan notifikasi ada di ``services/recovery.py``.
     """
 
-    cutoff = utc_iso(now_utc() - timedelta(minutes=max(1, int(grace_minutes))))
-    rows = await db.fetchall(
-        "SELECT * FROM orders WHERE order_status = 'submitting' "
-        "AND provider_order_id IS NULL AND submitted_at IS NULL "
-        "AND updated_at <= ? ORDER BY id ASC",
-        (cutoff,),
+    return await recovery.recover_stuck(bot, db, SMM_STUCK, grace_minutes)
+
+
+async def attach_provider_order(
+    bot: Bot,
+    db: Database,
+    order_id: int,
+    provider_order_id: str,
+    admin_id: "int | None" = None,
+) -> "tuple[bool, str]":
+    """Catat ID provider untuk pesanan gagal-kirim yang ternyata sudah ada.
+
+    Dipakai admin setelah memeriksa panel provider pada pesanan hasil
+    pemulihan. Status dipindah ke ``pending`` supaya tombol Kirim Ulang hilang,
+    sehingga pesanan yang sudah diterima provider tidak terkirim dua kali.
+    Status sebenarnya diambil berikutnya lewat Sinkron Status.
+    """
+
+    value = str(provider_order_id or "").strip()
+    if not value or len(value) > 64 or any(ch.isspace() for ch in value):
+        return (
+            False,
+            "ID pesanan provider tidak valid. Kirim satu ID tanpa spasi, "
+            "contoh: 12345678",
+        )
+
+    order = await db.fetchone("SELECT * FROM orders WHERE id = ?", (order_id,))
+    if order is None:
+        return False, "Pesanan tidak ditemukan."
+
+    claimed = await db.execute(
+        "UPDATE orders SET provider_order_id = ?, order_status = 'pending', "
+        "provider_message = ?, submitted_at = ?, updated_at = ? "
+        "WHERE id = ? AND payment_status = 'paid' "
+        "AND order_status = 'submission_failed' AND provider_order_id IS NULL",
+        (
+            value,
+            "ID provider diisi admin setelah pemeriksaan manual.",
+            utc_iso(),
+            utc_iso(),
+            order_id,
+        ),
     )
-    recovered = 0
-    for order in rows:
-        changed = await db.execute(
-            "UPDATE orders SET order_status = 'submission_failed', "
-            "provider_message = ?, updated_at = ? WHERE id = ? "
-            "AND order_status = 'submitting' AND provider_order_id IS NULL "
-            "AND submitted_at IS NULL AND updated_at <= ?",
-            (
-                "Proses berhenti saat mengirim ke provider sehingga status tidak "
-                "pasti. Periksa panel provider sebelum kirim ulang.",
-                utc_iso(),
-                order["id"],
-                cutoff,
-            ),
+    if claimed != 1:
+        return False, (
+            "Pesanan ini sudah punya ID provider atau statusnya bukan "
+            "gagal-kirim, jadi tidak ada yang diubah."
         )
-        if changed != 1:
-            # Proses lain sudah menyelesaikan pesanan ini; jangan sentuh.
-            continue
-        recovered += 1
-        await db.audit(
-            None,
-            "submission_recovered",
-            f"{order['invoice']}: macet di status submitting",
-        )
-        await notify.notify_admins(
-            bot,
-            "♻️ <b>Pesanan Macet Dipulihkan</b>\n\n"
+
+    await db.audit(
+        admin_id,
+        "provider_id_manual",
+        f"{order['invoice']} -> provider order {value}",
+    )
+    await notify.notify_user(
+        bot,
+        order["user_telegram_id"],
+        (
+            "🚀 <b>Pesanan Sedang Diproses</b>\n\n"
             f"Invoice: <code>{esc(order['invoice'])}</code>\n"
             f"Layanan: {esc(order['service_name'])}\n"
-            f"Target: {esc(order['target'])}\n"
-            "Status: <b>Gagal Dikirim ke Provider</b>\n\n"
-            "Proses bot berhenti saat mengirim pesanan ini, jadi statusnya tidak "
-            "pasti. Periksa panel provider dulu: bila pesanan SUDAH ada di sana, "
-            "jangan kirim ulang. Bila belum ada, buka Panel Admin → Daftar "
-            "Pesanan lalu tekan Kirim Ulang.",
-        )
-        await channel.notify(
-            bot,
-            db,
-            "orders",
-            "♻️ <b>Pesanan Macet Dipulihkan</b>\n\n"
-            f"Invoice: <code>{esc(order['invoice'])}</code>\n"
-            "Status: Gagal Dikirim ke Provider (perlu dicek admin)",
-            event_key=f"chan:stuck:{order['invoice']}",
-        )
-    if recovered:
-        logger.info("%s pesanan macet di submitting dipulihkan.", recovered)
-    return recovered
+            f"ID Pesanan Provider: <code>{esc(value)}</code>\n"
+            f"Progress: {order_progress('paid', 'pending')}\n\n"
+            "Pesananmu ternyata sudah tercatat di provider. Pantau progres "
+            "melalui menu Cek Pesanan."
+        ),
+    )
+    await channel.notify(
+        bot,
+        db,
+        "orders",
+        "🚀 <b>Pesanan Sedang Diproses</b>\n\n"
+        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+        f"Layanan: {esc(order['service_name'])}\n"
+        "Status: ID provider diisi admin",
+        event_key=f"chan:manualid:{order['invoice']}",
+    )
+    return True, (
+        f"ID provider <code>{esc(value)}</code> disimpan sehingga pesanan tidak "
+        "bisa dikirim ulang. Tekan Sinkron Status untuk mengambil status "
+        "terbarunya."
+    )
 
 
 # -------------------------------------------------------------- cek status

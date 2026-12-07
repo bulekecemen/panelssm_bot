@@ -161,6 +161,16 @@ def order_actions(
         "queued",
         "submission_failed",
     ):
+        if order["order_status"] == "submission_failed":
+            rows.append(
+                [
+                    btn(
+                        "🔵 Isi ID Provider",
+                        f"adm:fillid:{order_id}",
+                        style="primary",
+                    )
+                ]
+            )
         rows.append(
             [btn("🟢 Kirim ke Provider", f"adm:retry:{order_id}", style="success")]
         )
@@ -625,6 +635,10 @@ def nokos_actions(order: Mapping[str, Any]) -> InlineKeyboardMarkup:
         "queued",
         "submission_failed",
     ):
+        if order["order_status"] == "submission_failed":
+            rows.append(
+                [btn("🔵 Isi ID 5SIM", f"adm:nks:fillid:{order_id}", style="primary")]
+            )
         rows.append(
             [btn("🟢 Beli Nomor", f"adm:nks:retry:{order_id}", style="success")]
         )
