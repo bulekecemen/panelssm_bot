@@ -54,8 +54,14 @@ SETTING_HINTS = {
     "status_sync_interval": "Kirim interval sinkronisasi status dalam detik (60 - 86400).",
     "doku_enabled": "Kirim 1 untuk mengaktifkan pembayaran online DOKU, 0 untuk menonaktifkan.",
     "doku_production": "Kirim 1 untuk mode produksi (api.doku.com), 0 untuk sandbox.",
-    "doku_client_id": "Kirim Client ID DOKU (contoh: BRN-0239-1736742088036).",
-    "doku_secret_key": "Kirim Secret Key DOKU dari Dashboard → Settings → API Keys.",
+    "doku_client_id": (
+        "Kirim API Key / Client ID DOKU (contoh: BRN-0239-1736742088036). "
+        "Pesan berisi kunci akan dihapus otomatis setelah disimpan."
+    ),
+    "doku_secret_key": (
+        "Kirim Secret Key DOKU dari Dashboard → Settings → API Keys. "
+        "Pesan berisi secret akan dihapus otomatis setelah disimpan."
+    ),
 }
 
 KIND_LABELS = {
@@ -1070,7 +1076,8 @@ async def _show_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         f"⏰ Batas Bayar: <b>{esc(settings.get('payment_timeout_minutes'))} menit</b>\n"
         f"🔄 Interval Sinkron Status: <b>{esc(settings.get('status_sync_interval'))} detik</b>\n"
         f"⚡ DOKU Checkout: <b>{doku_status}</b> ({doku_mode})\n"
-        f"🔑 Secret DOKU: <b>{'Tersimpan ✅' if str(settings.get('doku_secret_key') or '').strip() else 'Belum diisi'}</b>\n\n"
+        f"🔑 API Key DOKU: <b>{'Tersimpan ✅' if str(settings.get('doku_client_id') or '').strip() else 'Belum diisi'}</b>\n"
+        f"🗝️ Secret Key DOKU: <b>{'Tersimpan ✅' if str(settings.get('doku_secret_key') or '').strip() else 'Belum diisi'}</b>\n\n"
         f"📝 Info Toko:\n<pre>{esc(helpers.clip(settings.get('store_info'), 400))}</pre>\n\n"
         f"📖 Panduan:\n<pre>{esc(helpers.clip(settings.get('guide_text'), 500))}</pre>"
     )
@@ -2056,21 +2063,33 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         if key not in SETTING_HINTS:
             await fail("Pengaturan tidak dikenal.")
             return True
-        if key == "doku_secret_key":
-            # Secret Key tidak pernah ditampilkan atau disimpan sebagai pesan
-            # chat: begitu diterima, pesannya dihapus dari riwayat.
-            if len(text) < 8 or len(text) > 200 or any(ch.isspace() for ch in text):
-                await fail(
-                    "Secret Key tidak valid. Tempel dari Dashboard DOKU tanpa spasi."
-                )
+        if key in ("doku_client_id", "doku_secret_key"):
+            # API Key (Client ID) dan Secret Key DOKU diisi terpisah dan tidak
+            # pernah ditampilkan sebagai pesan chat: begitu diterima, pesannya
+            # dihapus dari riwayat.
+            label = (
+                "API Key (Client ID) DOKU"
+                if key == "doku_client_id"
+                else "Secret Key DOKU"
+            )
+            if len(text) < 4 or len(text) > 200 or any(ch.isspace() for ch in text):
                 await _delete_secret_input(update)
+                context.user_data.pop("admin_input", None)
+                context.user_data.pop("state", None)
+                await context.bot.send_message(
+                    update.effective_message.chat_id,
+                    f"❌ {label} tidak valid. Tempel nilainya dari Dashboard DOKU "
+                    "tanpa spasi, lalu tekan tombolnya lagi.",
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=admin_kb.back_admin("adm:set", "⬅️ Pengaturan"),
+                )
                 return True
             await db.set_setting(key, text)
-            await db.audit(uid, "setting_doku_secret_key", "diperbarui")
+            await db.audit(uid, f"setting_{key}", "diperbarui")
             await _finish_secret_input(
                 update,
                 context,
-                "Secret Key DOKU",
+                label,
                 admin_kb.back_admin("adm:set", "⬅️ Pengaturan"),
             )
             return True

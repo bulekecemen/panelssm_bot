@@ -722,15 +722,20 @@ Alur manual tetap tersedia sebagai cadangan.
 2. Buka **Settings → Account → API Keys**, klik **Reveal Key**, masukkan OTP email,
    lalu salin **Client ID** dan **Secret Key** (Secret hanya tampil 30 detik).
 3. Di bot: **Panel Admin → ⚙️ Pengaturan Bot**:
-   - **🆔 Client ID DOKU** — tempel Client ID (`BRN-…`).
-   - **🔑 Secret DOKU** — tempel Secret Key.
+   - **🔑 API Key DOKU (Client ID)** — tempel Client ID (`BRN-…`).
+   - **🗝️ Secret Key DOKU** — tempel Secret Key.
    - **🧪 Mode DOKU** — `0` untuk sandbox, `1` untuk produksi.
    - **⚡ DOKU Aktif/Nonaktif** — `1` untuk mengaktifkan.
 
-> Pesan yang berisi **Secret Key** langsung dihapus bot dari riwayat chat setelah
-> disimpan, dan nilainya tidak pernah ditampilkan lagi di layar pengaturan —
-> hanya status **Tersimpan ✅**. Kalau perlu mengganti secret, tekan tombol
-> **🔑 Secret DOKU** lagi dan tempel nilai baru.
+Kedua kunci punya tombol sendiri dan diisi terpisah: tekan tombolnya, tempel
+nilainya, bot menyimpan lalu menghapus pesan itu. Tidak perlu mengetik
+`Client ID|Secret` dalam satu pesan.
+
+> Pesan yang berisi **API Key (Client ID)** maupun **Secret Key** langsung dihapus
+> bot dari riwayat chat setelah disimpan, dan nilainya tidak pernah ditampilkan
+> lagi di layar pengaturan — hanya status **Tersimpan ✅**. Kalau perlu mengganti,
+> tekan tombol **🔑 API Key DOKU** atau **🗝️ Secret Key DOKU** lagi dan tempel
+> nilai baru.
 >
 > Aturan yang sama berlaku untuk **API Key/Secret Key provider** (tombol
 > **🔑 Tambah API Key** / **🗝️ Tambah Secret Key**) dan **API Key 5SIM**:
@@ -762,10 +767,11 @@ interval yang sama.
 Jalankan berurutan sebelum memakai uang sungguhan. Mode harus `0` (sandbox) dan
 kredensial harus berasal dari akun sandbox yang sama.
 
-- [ ] **1. Kredensial.** Isi **🆔 Client ID DOKU** dan **🔑 Secret DOKU** dari
-      `sandbox.doku.com` → Settings → API Keys. Set **🧪 Mode DOKU** = `0`, lalu
-      **⚡ DOKU Aktif/Nonaktif** = `1`. Layar pengaturan harus menampilkan
-      `⚡ DOKU Checkout: Aktif ✅ (Sandbox)` dan `🔑 Secret DOKU: Tersimpan ✅`.
+- [ ] **1. Kredensial.** Isi **🔑 API Key DOKU (Client ID)** dan **🗝️ Secret Key
+      DOKU** dari `sandbox.doku.com` → Settings → API Keys (dua tombol terpisah).
+      Set **🧪 Mode DOKU** = `0`, lalu **⚡ DOKU Aktif/Nonaktif** = `1`. Layar
+      pengaturan harus menampilkan `⚡ DOKU Checkout: Aktif ✅ (Sandbox)`,
+      `🔑 API Key DOKU: Tersimpan ✅`, dan `🗝️ Secret Key DOKU: Tersimpan ✅`.
 - [ ] **2. Data layanan.** Pastikan minimal satu layanan aktif punya harga jual
       dan ID layanan provider. Untuk nokos, cek **🧪 Tes Koneksi 5SIM** dan saldo
       akun 5SIM.
@@ -793,7 +799,7 @@ kredensial harus berasal dari akun sandbox yang sama.
       yang salah harus menghasilkan pesan error dan tidak mengubah pesanan.
 - [ ] **11. Fallback manual.** Set **⚡ DOKU Aktif/Nonaktif** = `0`; tombol bayar
       online hilang dan alur bukti transfer + verifikasi admin tetap berjalan.
-- [ ] **12. Sebelum produksi.** Ganti dengan Client ID/Secret produksi, set mode
+- [ ] **12. Sebelum produksi.** Ganti dengan API Key (Client ID)/Secret produksi, set mode
       `1`, lalu ulangi langkah 3–9 dengan nominal terkecil yang diizinkan.
 
 ### Pengaturan
