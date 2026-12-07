@@ -724,27 +724,20 @@ Alur manual tetap tersedia sebagai cadangan.
 3. Di bot: **Panel Admin → ⚙️ Pengaturan Bot**:
    - **🆔 Client ID DOKU** — tempel Client ID (`BRN-…`).
    - **🗝️ Secret Key DOKU** — tempel Secret Key.
-   - **🔐 API Key DOKU (tidak dipakai)** — layar arsip: status, simpan, hapus.
-     Nilainya tidak pernah dikirim ke DOKU; boleh dibiarkan kosong.
    - **🧪 Mode DOKU** — `0` untuk sandbox, `1` untuk produksi.
    - **⚡ DOKU Aktif/Nonaktif** — `1` untuk mengaktifkan.
 
-Tiga kredensial itu punya tombol dan kolom sendiri-sendiri (`doku_client_id`,
-`doku_secret_key`, `doku_api_key`): tekan tombolnya, tempel nilainya, bot
-menyimpan lalu menghapus pesan itu. **🔐 API Key DOKU** punya layar terpisah
-yang menunjukkan status arsip dan tombol **📝 Isi API Key (hanya disimpan)**
-serta **🗑️ Hapus API Key**, jadi tidak tercampur dengan Secret Key. Tidak perlu
-mengetik gabungan seperti `Client ID|Secret` dalam satu pesan.
+Client ID dan Secret Key punya tombol dan kolom sendiri-sendiri
+(`doku_client_id`, `doku_secret_key`): tekan tombolnya, tempel nilainya, bot
+menyimpan lalu menghapus pesan itu. Tidak perlu mengetik gabungan seperti
+`Client ID|Secret` dalam satu pesan. Menurut dokumentasi DOKU, halaman *API
+Keys* memang hanya berisi **Client ID** dan **Secret Key**, dan Checkout
+memakai keduanya — tidak ada field API Key ketiga di panel.
 
-Menurut dokumentasi DOKU, halaman *API Keys* berisi **Client ID** dan **Secret
-Key**, dan Checkout hanya memakai keduanya. Karena itu field **API Key DOKU**
-sengaja ditandai **tidak dipakai**: nilainya disimpan sebagai arsip, tidak
-dikirim ke DOKU, tidak dipakai tes kredensial, dan boleh dibiarkan kosong.
-
-> Pesan yang berisi **Client ID**, **Secret Key**, atau **API Key** langsung
-> dihapus bot dari riwayat chat setelah disimpan, dan nilainya tidak pernah
-> ditampilkan lagi di layar pengaturan — hanya status **Tersimpan ✅**. Kalau
-> perlu mengganti, tekan tombolnya lagi dan tempel nilai baru.
+> Pesan yang berisi **Client ID** atau **Secret Key** langsung dihapus bot dari
+> riwayat chat setelah disimpan, dan nilainya tidak pernah ditampilkan lagi di
+> layar pengaturan — hanya status **Tersimpan ✅**. Kalau perlu mengganti, tekan
+> tombolnya lagi dan tempel nilai baru.
 >
 > Aturan yang sama berlaku untuk **API Key/Secret Key provider** (tombol
 > **🔑 Tambah API Key** / **🗝️ Tambah Secret Key**) dan **API Key 5SIM**:
@@ -792,8 +785,8 @@ Jalankan berurutan sebelum memakai uang sungguhan. Mode harus `0` (sandbox) dan
 kredensial harus berasal dari akun sandbox yang sama.
 
 - [ ] **1. Kredensial.** Isi **🆔 Client ID DOKU** dan **🗝️ Secret Key DOKU** dari
-      `sandbox.doku.com` → Settings → API Keys (dua tombol terpisah; tombol
-      **🔐 API Key DOKU** tidak dipakai dan boleh dilewati). Set **🧪 Mode DOKU** = `0`, lalu
+      `sandbox.doku.com` → Settings → API Keys (dua tombol terpisah). Set
+      **🧪 Mode DOKU** = `0`, lalu
       **⚡ DOKU Aktif/Nonaktif** = `1`. Layar pengaturan harus menampilkan
       `⚡ DOKU Checkout: Aktif ✅ (Sandbox)`, `🆔 Client ID DOKU: Tersimpan ✅`,
       dan `🗝️ Secret Key DOKU: Tersimpan ✅`.
@@ -843,7 +836,6 @@ kredensial harus berasal dari akun sandbox yang sama.
 | `doku_production` | `0` | `0` = sandbox (`api-sandbox.doku.com`), `1` = produksi (`api.doku.com`) |
 | `doku_client_id` | kosong | Client ID dari Dashboard DOKU |
 | `doku_secret_key` | kosong | Secret Key dari Dashboard DOKU |
-| `doku_api_key` | kosong | Arsip API Key DOKU; tidak dikirim ke DOKU dan tidak dipakai |
 
 Invoice yang dikirim ke DOKU adalah nomor invoice tanpa tanda hubung (mis.
 `INV-20261207-0001` → `INV202612070001`), karena DOKU membatasi 64 karakter dan

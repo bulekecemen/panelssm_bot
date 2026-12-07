@@ -374,18 +374,6 @@ def user_actions(user: Mapping[str, Any]) -> InlineKeyboardMarkup:
     )
 
 
-def doku_api_key_menu(stored: bool) -> InlineKeyboardMarkup:
-    """Layar khusus API Key DOKU, terpisah dari Secret Key."""
-
-    rows: list[list[InlineKeyboardButton]] = [
-        [btn("📝 Isi API Key (hanya disimpan)", "adm:set:k:doku_api_key")]
-    ]
-    if stored:
-        rows.append([btn("🗑️ Hapus API Key", "adm:set:dokuapikey_clear")])
-    rows.append([btn("⬅️ Pengaturan", "adm:set")])
-    return kb(rows)
-
-
 def settings_menu() -> InlineKeyboardMarkup:
     return kb(
         [
@@ -398,7 +386,6 @@ def settings_menu() -> InlineKeyboardMarkup:
             [btn("⚡ DOKU Aktif/Nonaktif", "adm:set:k:doku_enabled")],
             [btn("🆔 Client ID DOKU", "adm:set:k:doku_client_id")],
             [btn("🗝️ Secret Key DOKU", "adm:set:k:doku_secret_key")],
-            [btn("🔐 API Key DOKU (tidak dipakai)", "adm:set:dokuapikey")],
             [btn("🧪 Mode DOKU (Sandbox/Produksi)", "adm:set:k:doku_production")],
             [btn("✅ Tes Kredensial DOKU", "adm:set:dokutest")],
             [

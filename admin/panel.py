@@ -69,11 +69,6 @@ SETTING_HINTS = {
         "Kirim Secret Key DOKU dari Dashboard → Settings → API Keys. Disimpan "
         "terpisah dari Client ID dan API Key, pesannya dihapus otomatis."
     ),
-    "doku_api_key": (
-        "Kirim API Key DOKU untuk diarsipkan. Nilainya TIDAK dikirim ke DOKU dan "
-        "tidak dipakai pembayaran; Checkout hanya memakai Client ID + Secret Key. "
-        "Pesannya dihapus otomatis setelah disimpan."
-    ),
 }
 
 KIND_LABELS = {
@@ -1090,47 +1085,11 @@ async def _show_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         f"⚡ DOKU Checkout: <b>{doku_status}</b> ({doku_mode})\n"
         f"🆔 Client ID DOKU: <b>{'Tersimpan ✅' if str(settings.get('doku_client_id') or '').strip() else 'Belum diisi'}</b>\n"
         f"🗝️ Secret Key DOKU: <b>{'Tersimpan ✅' if str(settings.get('doku_secret_key') or '').strip() else 'Belum diisi'}</b>\n"
-        f"🔐 API Key DOKU: <b>{'Tersimpan ✅' if str(settings.get('doku_api_key') or '').strip() else 'Belum diisi'}</b> (tidak dipakai)\n\n"
+
         f"📝 Info Toko:\n<pre>{esc(helpers.clip(settings.get('store_info'), 400))}</pre>\n\n"
         f"📖 Panduan:\n<pre>{esc(helpers.clip(settings.get('guide_text'), 500))}</pre>"
     )
     await helpers.render(update.callback_query, text, admin_kb.settings_menu())
-
-
-async def _show_doku_api_key(
-    update: Update, context: ContextTypes.DEFAULT_TYPE, note: str = ""
-) -> None:
-    """Layar khusus API Key DOKU, terpisah dari Client ID dan Secret Key."""
-
-    db = get_db(context)
-    settings = await db.get_settings()
-    stored = bool(str(settings.get("doku_api_key") or "").strip())
-    lines = []
-    if note:
-        lines.append(note + "\n")
-    lines.extend(
-        [
-            "🔐 <b>API Key DOKU — arsip, tidak dipakai</b>",
-            "",
-            "⚠️ Nilai di sini <b>tidak dikirim ke DOKU</b> dan <b>tidak dipakai</b> "
-            "untuk membuat pembayaran, cek status, maupun tes kredensial.",
-            "DOKU Checkout hanya mengautentikasi dengan 🆔 <b>Client ID</b> + "
-            "🗝️ <b>Secret Key</b>.",
-            "",
-            f"Status arsip: <b>{'Tersimpan ✅' if stored else 'Belum diisi'}</b>"
-            " • kolom <code>doku_api_key</code>",
-            "",
-            "Kalau akun DOKU-mu tidak menerbitkan API Key terpisah, biarkan layar "
-            "ini kosong — tidak ada fitur yang terpengaruh. Nilai yang tersimpan "
-            "tidak pernah ditampilkan lagi.",
-            "",
-            "Tekan <b>📝 Isi API Key (hanya disimpan)</b> bila tetap ingin "
-            "menyimpannya; pesan berisi kunci dihapus otomatis.",
-        ]
-    )
-    await helpers.render(
-        update.callback_query, "\n".join(lines), admin_kb.doku_api_key_menu(stored)
-    )
 
 
 async def _test_doku_credentials(
@@ -1455,14 +1414,6 @@ async def _route(
             return
         if args and args[0] == "dokutest":
             await _test_doku_credentials(update, context)
-            return
-        if args and args[0] == "dokuapikey":
-            await _show_doku_api_key(update, context)
-            return
-        if args and args[0] == "dokuapikey_clear":
-            await db.set_setting("doku_api_key", "")
-            await db.audit(uid, "setting_doku_api_key", "dikosongkan")
-            await _show_doku_api_key(update, context, "✅ API Key DOKU dihapus.")
             return
         if args and args[0] == "k" and len(args) >= 2:
             key = args[1]
@@ -2203,14 +2154,13 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         if key not in SETTING_HINTS:
             await fail("Pengaturan tidak dikenal.")
             return True
-        if key in ("doku_client_id", "doku_secret_key", "doku_api_key"):
-            # Tiga kredensial DOKU (Client ID, Secret Key, API Key) diisi dan
-            # disimpan terpisah, dan tidak pernah ditampilkan sebagai pesan
-            # chat: begitu diterima, pesannya dihapus dari riwayat.
+        if key in ("doku_client_id", "doku_secret_key"):
+            # Client ID dan Secret Key DOKU diisi terpisah dan tidak pernah
+            # ditampilkan sebagai pesan chat: begitu diterima, pesannya dihapus
+            # dari riwayat.
             label = {
                 "doku_client_id": "Client ID DOKU",
                 "doku_secret_key": "Secret Key DOKU",
-                "doku_api_key": "API Key DOKU",
             }[key]
             if len(text) < 4 or len(text) > 200 or any(ch.isspace() for ch in text):
                 await _delete_secret_input(update)
@@ -2226,15 +2176,11 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                 return True
             await db.set_setting(key, text)
             await db.audit(uid, f"setting_{key}", "diperbarui")
-            back_data = "adm:set:dokuapikey" if key == "doku_api_key" else "adm:set"
-            back_label = (
-                "⬅️ API Key DOKU" if key == "doku_api_key" else "⬅️ Pengaturan"
-            )
             await _finish_secret_input(
                 update,
                 context,
                 label,
-                admin_kb.back_admin(back_data, back_label),
+                admin_kb.back_admin("adm:set", "⬅️ Pengaturan"),
             )
             return True
         if key in ("doku_enabled", "doku_production"):

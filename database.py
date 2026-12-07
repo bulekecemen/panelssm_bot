@@ -257,7 +257,6 @@ DEFAULT_SETTINGS = {
     "doku_production": "0",
     "doku_client_id": "",
     "doku_secret_key": "",
-    "doku_api_key": "",
 }
 
 
@@ -322,6 +321,16 @@ class Database:
                 logger.info(
                     "Migrasi database: kolom %s.%s ditambahkan.", table, column
                 )
+
+        # Field API Key DOKU tidak dipakai: hapus sisa nilainya bila pernah ada.
+        cursor = await self.conn.execute(
+            "DELETE FROM settings WHERE key = 'doku_api_key'"
+        )
+        deleted = cursor.rowcount
+        await cursor.close()
+        await self.conn.commit()
+        if deleted:
+            logger.info("Migrasi database: baris setting doku_api_key dihapus.")
 
     async def _seed_settings(self) -> None:
         now = utc_iso()
