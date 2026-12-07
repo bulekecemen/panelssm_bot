@@ -356,7 +356,7 @@ async def route(
             await helpers.render(
                 update.callback_query,
                 prompt,
-                admin_kb.back_admin("adm:nks:set", "⬅️ Pengaturan"),
+                admin_kb.back_admin("adm:nks:set", "⚙️ Pengaturan"),
             )
             return
         if len(args) > 1 and args[1] == "toggle":
@@ -394,10 +394,10 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> boo
     async def done(message: str, kb=None) -> None:
         context.user_data.pop("admin_input", None)
         context.user_data.pop("state", None)
-        await _reply(update, f"✅ {message}", kb or admin_kb.back_admin("adm:nks:set", "⬅️ Pengaturan"))
+        await _reply(update, f"✅ {message}", kb or admin_kb.back_admin("adm:nks:set", "⚙️ Pengaturan"))
 
     async def fail(message: str, kb=None) -> None:
-        await _reply(update, f"❌ {message}", kb or admin_kb.back_admin("adm:nks:set", "⬅️ Pengaturan"))
+        await _reply(update, f"❌ {message}", kb or admin_kb.back_admin("adm:nks:set", "⚙️ Pengaturan"))
 
     if kind == "nokos_api_key":
         if text == "-":
@@ -418,7 +418,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> boo
             update,
             context,
             "API key 5SIM",
-            admin_kb.back_admin("adm:nks:set", "⬅️ Pengaturan"),
+            admin_kb.back_admin("adm:nks:set", "⚙️ Pengaturan"),
         )
         return True
 

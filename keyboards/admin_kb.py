@@ -1,18 +1,18 @@
-"""Inline keyboard untuk panel admin."""
+"""Inline keyboard untuk panel admin.
+
+Tombol memakai `btn`/`kb` dari `keyboards.menus` supaya batas panjang teks
+(64 unit UTF-16) dan callback_data (64 byte) sama dengan keyboard pengguna.
+Indikator warna: 🟢 sukses, 🔴 hapus/tolak, 🟡 menunggu, 🔵 navigasi,
+⚙️ pengaturan. `callback_data` tidak berubah dari versi sebelumnya.
+"""
 
 from __future__ import annotations
 
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Mapping, Sequence
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
-
-def btn(text: str, data: str) -> InlineKeyboardButton:
-    return InlineKeyboardButton(text[:60], callback_data=data[:64])
-
-
-def kb(rows: Iterable[Sequence[InlineKeyboardButton]]) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([list(row) for row in rows if row])
+from keyboards.menus import btn, kb
 
 
 def _grid(buttons: Sequence[InlineKeyboardButton], per_row: int = 2) -> list[list[InlineKeyboardButton]]:
@@ -22,29 +22,47 @@ def _grid(buttons: Sequence[InlineKeyboardButton], per_row: int = 2) -> list[lis
 def admin_home() -> InlineKeyboardMarkup:
     return kb(
         [
-            [btn("📊 Dashboard", "adm:home"), btn("📈 Statistik", "adm:stats")],
-            [btn("🧾 Daftar Pesanan", "adm:orders:all:0")],
-            [btn("📱 Pesanan Nokos", "adm:nks:0")],
-            [btn("💳 Verifikasi Pembayaran", "adm:pay")],
-            [btn("🛍️ Kelola Layanan", "adm:svc:0:all"), btn("📂 Kelola Kategori", "adm:cats:0")],
-            [btn("🏷️ Harga & Markup", "adm:price"), btn("🔌 API Provider", "adm:prov")],
-            [btn("💳 Metode Pembayaran", "adm:pm"), btn("👥 Kelola Pengguna", "adm:users:0")],
-            [btn("📢 Broadcast Pesan", "adm:bcast"), btn("⚙️ Pengaturan Bot", "adm:set")],
-            [btn("📑 Laporan Transaksi", "adm:report:30"), btn("💾 Backup Database", "adm:backup")],
-            [btn("🏠 Menu Utama", "m:home")],
+            [
+                btn("🔵 Dashboard", "adm:home", style="primary"),
+                btn("🔵 Statistik", "adm:stats", style="primary"),
+            ],
+            [btn("🔵 Daftar Pesanan", "adm:orders:all:0", style="primary")],
+            [btn("🔵 Pesanan Nokos", "adm:nks:0", style="primary")],
+            [btn("🟡 Verifikasi Pembayaran", "adm:pay", style="primary")],
+            [
+                btn("🔵 Kelola Layanan", "adm:svc:0:all", style="primary"),
+                btn("🔵 Kelola Kategori", "adm:cats:0", style="primary"),
+            ],
+            [
+                btn("🔵 Harga & Markup", "adm:price", style="primary"),
+                btn("🔵 API Provider", "adm:prov", style="primary"),
+            ],
+            [
+                btn("🔵 Metode Pembayaran", "adm:pm", style="primary"),
+                btn("🔵 Kelola Pengguna", "adm:users:0", style="primary"),
+            ],
+            [
+                btn("🔵 Broadcast Pesan", "adm:bcast", style="primary"),
+                btn("⚙️ Pengaturan Bot", "adm:set", style="primary"),
+            ],
+            [
+                btn("🔵 Laporan Transaksi", "adm:report:30", style="primary"),
+                btn("🔵 Backup Database", "adm:backup", style="primary"),
+            ],
+            [btn("🏠 Menu Utama", "m:home", style="primary")],
         ]
     )
 
 
 def back_admin(data: str = "adm:home", label: str = "⬅️ Panel Admin") -> InlineKeyboardMarkup:
-    return kb([[btn(label, data)]])
+    return kb([[btn(label, data, style="primary")]])
 
 
 def confirm_delete(back: str, confirm: str) -> InlineKeyboardMarkup:
     return kb(
         [
-            [btn("🗑️ Ya, Hapus", confirm)],
-            [btn("⬅️ Batal", back)],
+            [btn("🔴 Ya, Hapus", confirm, style="danger")],
+            [btn("⬅️ Batal", back, style="primary")],
         ]
     )
 
@@ -52,9 +70,15 @@ def confirm_delete(back: str, confirm: str) -> InlineKeyboardMarkup:
 def stats_menu() -> InlineKeyboardMarkup:
     return kb(
         [
-            [btn("📅 Hari Ini", "adm:report:1"), btn("🗓️ 7 Hari", "adm:report:7")],
-            [btn("📆 30 Hari", "adm:report:30"), btn("📊 Semua", "adm:report:0")],
-            [btn("⬅️ Panel Admin", "adm:home")],
+            [
+                btn("🔵 Hari Ini", "adm:report:1", style="primary"),
+                btn("🔵 7 Hari", "adm:report:7", style="primary"),
+            ],
+            [
+                btn("🔵 30 Hari", "adm:report:30", style="primary"),
+                btn("🔵 Semua", "adm:report:0", style="primary"),
+            ],
+            [btn("⬅️ Panel Admin", "adm:home", style="primary")],
         ]
     )
 
@@ -62,9 +86,15 @@ def stats_menu() -> InlineKeyboardMarkup:
 def orders_filter() -> InlineKeyboardMarkup:
     return kb(
         [
-            [btn("Semua", "adm:orders:all:0"), btn("Verifikasi", "adm:orders:verify:0")],
-            [btn("Diproses", "adm:orders:active:0"), btn("Selesai", "adm:orders:done:0")],
-            [btn("⬅️ Panel Admin", "adm:home")],
+            [
+                btn("🟡 Semua", "adm:orders:all:0", style="primary"),
+                btn("🟡 Perlu Verifikasi", "adm:orders:verify:0", style="primary"),
+            ],
+            [
+                btn("🟡 Diproses", "adm:orders:active:0", style="primary"),
+                btn("🟢 Selesai", "adm:orders:done:0", style="primary"),
+            ],
+            [btn("⬅️ Panel Admin", "adm:home", style="primary")],
         ]
     )
 
@@ -73,17 +103,28 @@ def admin_orders_list(
     rows_data: Sequence[Mapping[str, Any]], filter_key: str, page: int, pages: int
 ) -> InlineKeyboardMarkup:
     rows = [
-        [btn(f"{row['invoice']} • {row['headline']}", f"adm:order:{row['id']}")]
+        [
+            btn(
+                f"{row['invoice']} • {row['headline']}",
+                f"adm:order:{row['id']}",
+                style="primary",
+            )
+        ]
         for row in rows_data
     ]
     nav: list[InlineKeyboardButton] = []
     if page > 0:
-        nav.append(btn("⬅️", f"adm:orders:{filter_key}:{page - 1}"))
+        nav.append(btn("⬅️", f"adm:orders:{filter_key}:{page - 1}", style="primary"))
     if page < pages - 1:
-        nav.append(btn("➡️", f"adm:orders:{filter_key}:{page + 1}"))
+        nav.append(btn("➡️", f"adm:orders:{filter_key}:{page + 1}", style="primary"))
     if nav:
         rows.append(nav)
-    rows.append([btn("🔎 Filter", "adm:orders"), btn("⬅️ Panel", "adm:home")])
+    rows.append(
+        [
+            btn("🔵 Filter", "adm:orders", style="primary"),
+            btn("⬅️ Panel", "adm:home", style="primary"),
+        ]
+    )
     return kb(rows)
 
 
@@ -93,49 +134,60 @@ def order_actions(order: Mapping[str, Any]) -> InlineKeyboardMarkup:
     if order["payment_status"] == "awaiting_verification":
         rows.append(
             [
-                btn("✅ Verifikasi", f"adm:pay:ok:{order_id}"),
-                btn("❌ Tolak", f"adm:pay:no:{order_id}"),
+                btn("🟢 Verifikasi", f"adm:pay:ok:{order_id}", style="success"),
+                btn("🔴 Tolak", f"adm:pay:no:{order_id}", style="danger"),
             ]
         )
     if order["payment_status"] == "paid" and order["order_status"] in (
         "queued",
         "submission_failed",
     ):
-        rows.append([btn("🚀 Kirim ke Provider", f"adm:retry:{order_id}")])
+        rows.append(
+            [btn("🟢 Kirim ke Provider", f"adm:retry:{order_id}", style="success")]
+        )
     if order.get("provider_order_id"):
-        rows.append([btn("🔄 Sinkron Status", f"adm:sync:{order_id}")])
+        rows.append([btn("🔵 Sinkron Status", f"adm:sync:{order_id}", style="primary")])
 
     status_buttons = [
-        btn("Pending", f"adm:os:{order_id}:pending"),
-        btn("Processing", f"adm:os:{order_id}:processing"),
-        btn("Completed", f"adm:os:{order_id}:completed"),
-        btn("Partial", f"adm:os:{order_id}:partial"),
-        btn("Canceled", f"adm:os:{order_id}:canceled"),
-        btn("Failed", f"adm:os:{order_id}:failed"),
+        btn("🟡 Pending", f"adm:os:{order_id}:pending", style="primary"),
+        btn("🟡 Processing", f"adm:os:{order_id}:processing", style="primary"),
+        btn("🟢 Completed", f"adm:os:{order_id}:completed", style="primary"),
+        btn("🟡 Partial", f"adm:os:{order_id}:partial", style="primary"),
+        btn("🔴 Canceled", f"adm:os:{order_id}:canceled", style="primary"),
+        btn("🔴 Failed", f"adm:os:{order_id}:failed", style="primary"),
     ]
     rows.extend(_grid(status_buttons, 3))
-    rows.append([btn("⛔ Batalkan Pesanan", f"adm:cancel:{order_id}")])
-    rows.append([btn("⬅️ Daftar Pesanan", "adm:orders:all:0")])
+    rows.append([btn("🔴 Batalkan Pesanan", f"adm:cancel:{order_id}", style="danger")])
+    rows.append([btn("⬅️ Daftar Pesanan", "adm:orders:all:0", style="primary")])
     return kb(rows)
 
 
 def payment_review(order_id: int) -> InlineKeyboardMarkup:
     return kb(
         [
-            [btn("✅ Verifikasi", f"adm:pay:ok:{order_id}"), btn("❌ Tolak", f"adm:pay:no:{order_id}")],
-            [btn("🔍 Detail Pesanan", f"adm:order:{order_id}")],
+            [
+                btn("🟢 Verifikasi", f"adm:pay:ok:{order_id}", style="success"),
+                btn("🔴 Tolak", f"adm:pay:no:{order_id}", style="danger"),
+            ],
+            [btn("🔵 Detail Pesanan", f"adm:order:{order_id}", style="primary")],
         ]
     )
 
 
 def pending_payments_list(rows_data: Sequence[Mapping[str, Any]]) -> InlineKeyboardMarkup:
     rows = [
-        [btn(f"{row['invoice']} • {row['total_text']}", f"adm:order:{row['id']}")]
+        [
+            btn(
+                f"🟡 {row['invoice']} • {row['total_text']}",
+                f"adm:order:{row['id']}",
+                style="primary",
+            )
+        ]
         for row in rows_data
     ]
     if not rows:
-        rows.append([btn("✅ Tidak ada antrean", "adm:home")])
-    rows.append([btn("⬅️ Panel Admin", "adm:home")])
+        rows.append([btn("🟢 Tidak ada antrean", "adm:home", style="success")])
+    rows.append([btn("⬅️ Panel Admin", "adm:home", style="primary")])
     return kb(rows)
 
 
@@ -147,22 +199,23 @@ def services_list(
             btn(
                 f"{'🟢' if row['is_active'] else '🔴'} {row['name'][:32]}",
                 f"adm:svc:d:{row['id']}",
+                style="primary",
             )
         ]
         for row in rows_data
     ]
     nav: list[InlineKeyboardButton] = []
     if page > 0:
-        nav.append(btn("⬅️", f"adm:svc:{page - 1}:{mode}"))
+        nav.append(btn("⬅️", f"adm:svc:{page - 1}:{mode}", style="primary"))
     if page < pages - 1:
-        nav.append(btn("➡️", f"adm:svc:{page + 1}:{mode}"))
+        nav.append(btn("➡️", f"adm:svc:{page + 1}:{mode}", style="primary"))
     if nav:
         rows.append(nav)
     rows.append(
         [
-            btn("🔍 Cari", "adm:svc:search"),
-            btn("🔄 Sinkron API", "adm:prov"),
-            btn("⬅️ Panel", "adm:home"),
+            btn("🔵 Cari", "adm:svc:search", style="primary"),
+            btn("🔵 Sinkron API", "adm:prov", style="primary"),
+            btn("⬅️ Panel", "adm:home", style="primary"),
         ]
     )
     return kb(rows)
@@ -170,17 +223,20 @@ def services_list(
 
 def service_actions(service: Mapping[str, Any]) -> InlineKeyboardMarkup:
     service_id = service["id"]
-    toggle = "🔴 Nonaktifkan" if service["is_active"] else "🟢 Aktifkan"
+    if service["is_active"]:
+        toggle = btn("🔴 Nonaktifkan", f"adm:svc:t:{service_id}", style="danger")
+    else:
+        toggle = btn("🟢 Aktifkan", f"adm:svc:t:{service_id}", style="success")
     return kb(
         [
-            [btn(toggle, f"adm:svc:t:{service_id}")],
+            [toggle],
             [
-                btn("％ Markup Persen", f"adm:svc:mp:{service_id}"),
-                btn("＋ Markup Nominal", f"adm:svc:mf:{service_id}"),
+                btn("🔵 Markup Persen", f"adm:svc:mp:{service_id}", style="primary"),
+                btn("🔵 Markup Nominal", f"adm:svc:mf:{service_id}", style="primary"),
             ],
-            [btn("✏️ Harga Manual", f"adm:svc:man:{service_id}")],
-            [btn("♻️ Reset Markup", f"adm:svc:reset:{service_id}")],
-            [btn("⬅️ Daftar Layanan", "adm:svc:0:all")],
+            [btn("🔵 Harga Manual", f"adm:svc:man:{service_id}", style="primary")],
+            [btn("🔴 Reset Markup", f"adm:svc:reset:{service_id}", style="danger")],
+            [btn("⬅️ Daftar Layanan", "adm:svc:0:all", style="primary")],
         ]
     )
 
@@ -193,33 +249,37 @@ def categories_list(
             btn(
                 f"{'🟢' if row['is_active'] else '🔴'} {row['name'][:40]}",
                 f"adm:cats:d:{row['id']}",
+                style="primary",
             )
         ]
         for row in rows_data
     ]
     nav: list[InlineKeyboardButton] = []
     if page > 0:
-        nav.append(btn("⬅️", f"adm:cats:{page - 1}"))
+        nav.append(btn("⬅️", f"adm:cats:{page - 1}", style="primary"))
     if page < pages - 1:
-        nav.append(btn("➡️", f"adm:cats:{page + 1}"))
+        nav.append(btn("➡️", f"adm:cats:{page + 1}", style="primary"))
     if nav:
         rows.append(nav)
-    rows.append([btn("⬅️ Panel Admin", "adm:home")])
+    rows.append([btn("⬅️ Panel Admin", "adm:home", style="primary")])
     return kb(rows)
 
 
 def category_actions(category: Mapping[str, Any]) -> InlineKeyboardMarkup:
     category_id = category["id"]
-    toggle = "🔴 Nonaktifkan" if category["is_active"] else "🟢 Aktifkan"
+    if category["is_active"]:
+        toggle = btn("🔴 Nonaktifkan", f"adm:cats:t:{category_id}", style="danger")
+    else:
+        toggle = btn("🟢 Aktifkan", f"adm:cats:t:{category_id}", style="success")
     return kb(
         [
-            [btn(toggle, f"adm:cats:t:{category_id}")],
+            [toggle],
             [
-                btn("％ Markup Persen", f"adm:cats:mp:{category_id}"),
-                btn("＋ Markup Nominal", f"adm:cats:mf:{category_id}"),
+                btn("🔵 Markup Persen", f"adm:cats:mp:{category_id}", style="primary"),
+                btn("🔵 Markup Nominal", f"adm:cats:mf:{category_id}", style="primary"),
             ],
-            [btn("♻️ Reset Markup", f"adm:cats:reset:{category_id}")],
-            [btn("⬅️ Daftar Kategori", "adm:cats:0")],
+            [btn("🔴 Reset Markup", f"adm:cats:reset:{category_id}", style="danger")],
+            [btn("⬅️ Daftar Kategori", "adm:cats:0", style="primary")],
         ]
     )
 
@@ -227,9 +287,15 @@ def category_actions(category: Mapping[str, Any]) -> InlineKeyboardMarkup:
 def pricing_menu() -> InlineKeyboardMarkup:
     return kb(
         [
-            [btn("％ Markup Global (%)", "adm:price:percent"), btn("＋ Markup Global (Rp)", "adm:price:fixed")],
-            [btn("📂 Markup per Kategori", "adm:cats:0"), btn("🛍️ Markup per Layanan", "adm:svc:0:all")],
-            [btn("⬅️ Panel Admin", "adm:home")],
+            [
+                btn("🔵 Markup Global (%)", "adm:price:percent", style="primary"),
+                btn("🔵 Markup Global (Rp)", "adm:price:fixed", style="primary"),
+            ],
+            [
+                btn("🔵 Markup per Kategori", "adm:cats:0", style="primary"),
+                btn("🔵 Markup per Layanan", "adm:svc:0:all", style="primary"),
+            ],
+            [btn("⬅️ Panel Admin", "adm:home", style="primary")],
         ]
     )
 
@@ -242,24 +308,30 @@ def providers_list(
             btn(
                 f"{'🟢' if row['is_active'] else '🔴'} {row['name'][:38]}",
                 f"adm:prov:d:{row['id']}",
+                style="primary",
             )
         ]
         for row in rows_data
     ]
     nav: list[InlineKeyboardButton] = []
     if page > 0:
-        nav.append(btn("⬅️", f"adm:prov:{page - 1}"))
+        nav.append(btn("⬅️", f"adm:prov:{page - 1}", style="primary"))
     if page < pages - 1:
-        nav.append(btn("➡️", f"adm:prov:{page + 1}"))
+        nav.append(btn("➡️", f"adm:prov:{page + 1}", style="primary"))
     if nav:
         rows.append(nav)
     rows.append(
         [
-            btn("🔑 Tambah API Key", "adm:prov:pick:key"),
-            btn("🗝️ Tambah Secret Key", "adm:prov:pick:secret"),
+            btn("🔵 Tambah API Key", "adm:prov:pick:key", style="primary"),
+            btn("🔵 Tambah Secret Key", "adm:prov:pick:secret", style="primary"),
         ]
     )
-    rows.append([btn("➕ Tambah Provider", "adm:prov:add"), btn("⬅️ Panel", "adm:home")])
+    rows.append(
+        [
+            btn("🟢 Tambah Provider", "adm:prov:add", style="success"),
+            btn("⬅️ Panel", "adm:home", style="primary"),
+        ]
+    )
     return kb(rows)
 
 
@@ -273,32 +345,51 @@ def provider_key_picker(
             btn(
                 f"{'🟢' if row['is_active'] else '🔴'} {row['name'][:36]}",
                 f"adm:prov:{kind}:{row['id']}",
+                style="primary",
             )
         ]
         for row in rows_data
     ]
     if not rows:
-        rows.append([btn("➕ Tambah Provider", "adm:prov:add")])
-    rows.append([btn("⬅️ Daftar Provider", "adm:prov")])
+        rows.append([btn("🟢 Tambah Provider", "adm:prov:add", style="success")])
+    rows.append([btn("⬅️ Daftar Provider", "adm:prov", style="primary")])
     return kb(rows)
 
 
 def provider_actions(provider: Mapping[str, Any]) -> InlineKeyboardMarkup:
     provider_id = provider["id"]
-    toggle = "🔴 Nonaktifkan" if provider["is_active"] else "🟢 Aktifkan"
+    if provider["is_active"]:
+        toggle = btn("🔴 Nonaktifkan", f"adm:prov:t:{provider_id}", style="danger")
+    else:
+        toggle = btn("🟢 Aktifkan", f"adm:prov:t:{provider_id}", style="success")
     return kb(
         [
             [
-                btn("🧪 Tes Koneksi", f"adm:prov:test:{provider_id}"),
-                btn("🔄 Sinkron Layanan", f"adm:prov:sync:{provider_id}"),
+                btn("🔵 Tes Koneksi", f"adm:prov:test:{provider_id}", style="primary"),
+                btn("🟢 Sinkron Layanan", f"adm:prov:sync:{provider_id}", style="success"),
             ],
-            [btn("💰 Cek Saldo", f"adm:prov:bal:{provider_id}")],
-            [btn("✏️ Ubah URL", f"adm:prov:url:{provider_id}")],
-            [btn("🔑 Tambah/Perbarui API Key", f"adm:prov:key:{provider_id}")],
-            [btn("🗝️ Tambah/Perbarui Secret Key", f"adm:prov:secret:{provider_id}")],
-            [btn("🧩 Ubah Adapter/Config", f"adm:prov:cfg:{provider_id}")],
-            [btn("⭐ Jadikan Default", f"adm:prov:def:{provider_id}"), btn(toggle, f"adm:prov:t:{provider_id}")],
-            [btn("⬅️ Daftar Provider", "adm:prov")],
+            [btn("🔵 Cek Saldo", f"adm:prov:bal:{provider_id}", style="primary")],
+            [btn("🔵 Ubah URL", f"adm:prov:url:{provider_id}", style="primary")],
+            [
+                btn(
+                    "🔵 Tambah/Perbarui API Key",
+                    f"adm:prov:key:{provider_id}",
+                    style="primary",
+                )
+            ],
+            [
+                btn(
+                    "🔵 Tambah/Perbarui Secret Key",
+                    f"adm:prov:secret:{provider_id}",
+                    style="primary",
+                )
+            ],
+            [btn("⚙️ Ubah Adapter/Config", f"adm:prov:cfg:{provider_id}", style="primary")],
+            [
+                btn("🟢 Jadikan Default", f"adm:prov:def:{provider_id}", style="success"),
+                toggle,
+            ],
+            [btn("⬅️ Daftar Provider", "adm:prov", style="primary")],
         ]
     )
 
@@ -311,31 +402,46 @@ def payment_methods_list(
             btn(
                 f"{'🟢' if row['is_active'] else '🔴'} {row['label'][:38]}",
                 f"adm:pm:d:{row['id']}",
+                style="primary",
             )
         ]
         for row in rows_data
     ]
     nav: list[InlineKeyboardButton] = []
     if page > 0:
-        nav.append(btn("⬅️", f"adm:pm:{page - 1}"))
+        nav.append(btn("⬅️", f"adm:pm:{page - 1}", style="primary"))
     if page < pages - 1:
-        nav.append(btn("➡️", f"adm:pm:{page + 1}"))
+        nav.append(btn("➡️", f"adm:pm:{page + 1}", style="primary"))
     if nav:
         rows.append(nav)
-    rows.append([btn("➕ Tambah Metode", "adm:pm:add"), btn("⬅️ Panel", "adm:home")])
+    rows.append(
+        [
+            btn("🟢 Tambah Metode", "adm:pm:add", style="success"),
+            btn("⬅️ Panel", "adm:home", style="primary"),
+        ]
+    )
     return kb(rows)
 
 
 def payment_method_actions(method: Mapping[str, Any]) -> InlineKeyboardMarkup:
     method_id = method["id"]
-    toggle = "🔴 Nonaktifkan" if method["is_active"] else "🟢 Aktifkan"
+    if method["is_active"]:
+        toggle = btn("🔴 Nonaktifkan", f"adm:pm:t:{method_id}", style="danger")
+    else:
+        toggle = btn("🟢 Aktifkan", f"adm:pm:t:{method_id}", style="success")
     return kb(
         [
-            [btn(toggle, f"adm:pm:t:{method_id}")],
-            [btn("✏️ Ubah Label & Detail", f"adm:pm:e:{method_id}")],
-            [btn("🖼️ Ganti Gambar QRIS", f"adm:pm:img:{method_id}")],
-            [btn("🗑️ Hapus Metode", f"adm:pm:del:{method_id}")],
-            [btn("⬅️ Daftar Metode", "adm:pm:0")],
+            [toggle],
+            [
+                btn(
+                    "🔵 Ubah Label & Detail",
+                    f"adm:pm:e:{method_id}",
+                    style="primary",
+                )
+            ],
+            [btn("🔵 Ganti Gambar QRIS", f"adm:pm:img:{method_id}", style="primary")],
+            [btn("🔴 Hapus Metode", f"adm:pm:del:{method_id}", style="danger")],
+            [btn("⬅️ Daftar Metode", "adm:pm:0", style="primary")],
         ]
     )
 
@@ -348,28 +454,32 @@ def users_list(
             btn(
                 f"{'🚫' if row['is_blocked'] else '👤'} {row['name'][:34]}",
                 f"adm:user:{row['id']}",
+                style="primary",
             )
         ]
         for row in rows_data
     ]
     nav: list[InlineKeyboardButton] = []
     if page > 0:
-        nav.append(btn("⬅️", f"adm:users:{page - 1}"))
+        nav.append(btn("⬅️", f"adm:users:{page - 1}", style="primary"))
     if page < pages - 1:
-        nav.append(btn("➡️", f"adm:users:{page + 1}"))
+        nav.append(btn("➡️", f"adm:users:{page + 1}", style="primary"))
     if nav:
         rows.append(nav)
-    rows.append([btn("⬅️ Panel Admin", "adm:home")])
+    rows.append([btn("⬅️ Panel Admin", "adm:home", style="primary")])
     return kb(rows)
 
 
 def user_actions(user: Mapping[str, Any]) -> InlineKeyboardMarkup:
     user_id = user["id"]
-    toggle = "✅ Buka Blokir" if user["is_blocked"] else "🚫 Blokir Pengguna"
+    if user["is_blocked"]:
+        toggle = btn("🟢 Buka Blokir", f"adm:user:b:{user_id}", style="success")
+    else:
+        toggle = btn("🔴 Blokir Pengguna", f"adm:user:b:{user_id}", style="danger")
     return kb(
         [
-            [btn(toggle, f"adm:user:b:{user_id}")],
-            [btn("⬅️ Daftar Pengguna", "adm:users:0")],
+            [toggle],
+            [btn("⬅️ Daftar Pengguna", "adm:users:0", style="primary")],
         ]
     )
 
@@ -377,23 +487,43 @@ def user_actions(user: Mapping[str, Any]) -> InlineKeyboardMarkup:
 def settings_menu() -> InlineKeyboardMarkup:
     return kb(
         [
-            [btn("🏷️ Nama Toko", "adm:set:k:bot_name"), btn("⭐ Tagline Menu", "adm:set:k:menu_tagline")],
-            [btn("📝 Info Toko", "adm:set:k:store_info")],
-            [btn("🖼️ Banner Menu", "adm:set:banner"), btn("♻️ Reset Banner", "adm:set:banner_reset")],
-            [btn("📞 Kontak Admin", "adm:set:k:contact_admin")],
-            [btn("📖 Panduan Pembelian", "adm:set:k:guide_text")],
-            [btn("📱 Nokos (5SIM)", "adm:nks:set")],
-            [btn("⚡ DOKU Aktif/Nonaktif", "adm:set:k:doku_enabled")],
-            [btn("🆔 Client ID DOKU", "adm:set:k:doku_client_id")],
-            [btn("🗝️ Secret Key DOKU", "adm:set:k:doku_secret_key")],
-            [btn("🧪 Mode DOKU (Sandbox/Produksi)", "adm:set:k:doku_production")],
-            [btn("✅ Tes Kredensial DOKU", "adm:set:dokutest")],
-            [btn("🗑️ Hapus Kredensial DOKU", "adm:set:dokureset")],
             [
-                btn("⏰ Batas Bayar", "adm:set:k:payment_timeout_minutes"),
-                btn("🔄 Interval Status", "adm:set:k:status_sync_interval"),
+                btn("🔵 Nama Toko", "adm:set:k:bot_name", style="primary"),
+                btn("🔵 Tagline Menu", "adm:set:k:menu_tagline", style="primary"),
             ],
-            [btn("⬅️ Panel Admin", "adm:home")],
+            [btn("🔵 Info Toko", "adm:set:k:store_info", style="primary")],
+            [
+                btn("🔵 Banner Menu", "adm:set:banner", style="primary"),
+                btn("🔴 Reset Banner", "adm:set:banner_reset", style="danger"),
+            ],
+            [btn("🔵 Kontak Admin", "adm:set:k:contact_admin", style="primary")],
+            [btn("🔵 Panduan Pembelian", "adm:set:k:guide_text", style="primary")],
+            [btn("⚙️ Nokos (5SIM)", "adm:nks:set", style="primary")],
+            [btn("⚙️ DOKU Aktif/Nonaktif", "adm:set:k:doku_enabled", style="primary")],
+            [btn("⚙️ Client ID DOKU", "adm:set:k:doku_client_id", style="primary")],
+            [btn("⚙️ Secret Key DOKU", "adm:set:k:doku_secret_key", style="primary")],
+            [
+                btn(
+                    "⚙️ Mode DOKU (Sandbox/Produksi)",
+                    "adm:set:k:doku_production",
+                    style="primary",
+                )
+            ],
+            [btn("🟢 Tes Kredensial DOKU", "adm:set:dokutest", style="success")],
+            [btn("🔴 Hapus Kredensial DOKU", "adm:set:dokureset", style="danger")],
+            [
+                btn(
+                    "🔵 Batas Bayar",
+                    "adm:set:k:payment_timeout_minutes",
+                    style="primary",
+                ),
+                btn(
+                    "🔵 Interval Status",
+                    "adm:set:k:status_sync_interval",
+                    style="primary",
+                ),
+            ],
+            [btn("⬅️ Panel Admin", "adm:home", style="primary")],
         ]
     )
 
@@ -401,8 +531,14 @@ def settings_menu() -> InlineKeyboardMarkup:
 def doku_reset_confirm() -> InlineKeyboardMarkup:
     return kb(
         [
-            [btn("🗑️ Ya, hapus Client ID & Secret Key", "adm:set:dokureset_yes")],
-            [btn("⬅️ Batal", "adm:set")],
+            [
+                btn(
+                    "🔴 Ya, hapus Client ID & Secret Key",
+                    "adm:set:dokureset_yes",
+                    style="danger",
+                )
+            ],
+            [btn("⬅️ Batal", "adm:set", style="primary")],
         ]
     )
 
@@ -410,9 +546,9 @@ def doku_reset_confirm() -> InlineKeyboardMarkup:
 def doku_credentials_empty() -> InlineKeyboardMarkup:
     return kb(
         [
-            [btn("🆔 Isi Client ID DOKU", "adm:set:k:doku_client_id")],
-            [btn("🗝️ Isi Secret Key DOKU", "adm:set:k:doku_secret_key")],
-            [btn("⬅️ Pengaturan", "adm:set")],
+            [btn("🔵 Isi Client ID DOKU", "adm:set:k:doku_client_id", style="primary")],
+            [btn("🔵 Isi Secret Key DOKU", "adm:set:k:doku_secret_key", style="primary")],
+            [btn("⬅️ Pengaturan", "adm:set", style="primary")],
         ]
     )
 
@@ -431,20 +567,26 @@ def nokos_menu(
     rows_data: Sequence[Mapping[str, Any]], page: int, pages: int
 ) -> InlineKeyboardMarkup:
     rows = [
-        [btn(f"{row['invoice']} • {row['headline']}", f"adm:nks:d:{row['id']}")]
+        [
+            btn(
+                f"{row['invoice']} • {row['headline']}",
+                f"adm:nks:d:{row['id']}",
+                style="primary",
+            )
+        ]
         for row in rows_data
     ]
     nav: list[InlineKeyboardButton] = []
     if page > 0:
-        nav.append(btn("⬅️", f"adm:nks:{page - 1}"))
+        nav.append(btn("⬅️", f"adm:nks:{page - 1}", style="primary"))
     if page < pages - 1:
-        nav.append(btn("➡️", f"adm:nks:{page + 1}"))
+        nav.append(btn("➡️", f"adm:nks:{page + 1}", style="primary"))
     if nav:
         rows.append(nav)
     rows.append(
         [
-            btn("⚙️ Pengaturan 5SIM", "adm:nks:set"),
-            btn("⬅️ Panel Admin", "adm:home"),
+            btn("⚙️ Pengaturan 5SIM", "adm:nks:set", style="primary"),
+            btn("⬅️ Panel Admin", "adm:home", style="primary"),
         ]
     )
     return kb(rows)
@@ -456,22 +598,28 @@ def nokos_actions(order: Mapping[str, Any]) -> InlineKeyboardMarkup:
     if order["payment_status"] == "awaiting_verification":
         rows.append(
             [
-                btn("✅ Verifikasi", f"adm:nks:ok:{order_id}"),
-                btn("❌ Tolak", f"adm:nks:no:{order_id}"),
+                btn("🟢 Verifikasi", f"adm:nks:ok:{order_id}", style="success"),
+                btn("🔴 Tolak", f"adm:nks:no:{order_id}", style="danger"),
             ]
         )
     if order["payment_status"] == "paid" and order["order_status"] in (
         "queued",
         "submission_failed",
     ):
-        rows.append([btn("🚀 Beli Nomor", f"adm:nks:retry:{order_id}")])
+        rows.append(
+            [btn("🟢 Beli Nomor", f"adm:nks:retry:{order_id}", style="success")]
+        )
     if order.get("provider_order_id"):
-        rows.append([btn("🔄 Cek SMS", f"adm:nks:sync:{order_id}")])
+        rows.append([btn("🔵 Cek SMS", f"adm:nks:sync:{order_id}", style="primary")])
         if order["order_status"] not in NOKOS_FINAL_STATUSES:
-            rows.append([btn("✅ Selesaikan", f"adm:nks:fin:{order_id}")])
+            rows.append(
+                [btn("🟢 Selesaikan", f"adm:nks:fin:{order_id}", style="success")]
+            )
     if order["order_status"] not in NOKOS_FINAL_STATUSES:
-        rows.append([btn("⛔ Batalkan Pesanan", f"adm:nks:cnl:{order_id}")])
-    rows.append([btn("⬅️ Daftar Nokos", "adm:nks:0")])
+        rows.append(
+            [btn("🔴 Batalkan Pesanan", f"adm:nks:cnl:{order_id}", style="danger")]
+        )
+    rows.append([btn("⬅️ Daftar Nokos", "adm:nks:0", style="primary")])
     return kb(rows)
 
 
@@ -479,28 +627,37 @@ def nokos_payment_review(order_id: int) -> InlineKeyboardMarkup:
     return kb(
         [
             [
-                btn("✅ Verifikasi", f"adm:nks:ok:{order_id}"),
-                btn("❌ Tolak", f"adm:nks:no:{order_id}"),
+                btn("🟢 Verifikasi", f"adm:nks:ok:{order_id}", style="success"),
+                btn("🔴 Tolak", f"adm:nks:no:{order_id}", style="danger"),
             ],
-            [btn("🔍 Detail Pesanan", f"adm:nks:d:{order_id}")],
+            [btn("🔵 Detail Pesanan", f"adm:nks:d:{order_id}", style="primary")],
         ]
     )
 
 
 def nokos_settings(enabled: bool) -> InlineKeyboardMarkup:
-    toggle = "⏻ Nonaktifkan Layanan" if enabled else "⏻ Aktifkan Layanan"
+    if enabled:
+        toggle = btn("🔴 Nonaktifkan Layanan", "adm:nks:set:toggle", style="danger")
+    else:
+        toggle = btn("🟢 Aktifkan Layanan", "adm:nks:set:toggle", style="success")
     return kb(
         [
-            [btn("🔑 Tambah/Perbarui API Key 5SIM", "adm:nks:set:k:nokos_api_key")],
             [
-                btn("💱 Ubah Kurs", "adm:nks:set:k:nokos_kurs"),
-                btn("％ Ubah Markup", "adm:nks:set:k:nokos_markup"),
+                btn(
+                    "🔵 Tambah/Perbarui API Key 5SIM",
+                    "adm:nks:set:k:nokos_api_key",
+                    style="primary",
+                )
             ],
-            [btn(toggle, "adm:nks:set:toggle")],
-            [btn("🧪 Tes Koneksi 5SIM", "adm:nks:set:test")],
             [
-                btn("⬅️ Pesanan Nokos", "adm:nks:0"),
-                btn("⬅️ Panel Admin", "adm:home"),
+                btn("🔵 Ubah Kurs", "adm:nks:set:k:nokos_kurs", style="primary"),
+                btn("🔵 Ubah Markup", "adm:nks:set:k:nokos_markup", style="primary"),
+            ],
+            [toggle],
+            [btn("🟢 Tes Koneksi 5SIM", "adm:nks:set:test", style="success")],
+            [
+                btn("⬅️ Pesanan Nokos", "adm:nks:0", style="primary"),
+                btn("⬅️ Panel Admin", "adm:home", style="primary"),
             ],
         ]
     )
