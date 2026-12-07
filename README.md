@@ -730,9 +730,20 @@ Alur manual tetap tersedia sebagai cadangan.
 Client ID dan Secret Key punya tombol dan kolom sendiri-sendiri
 (`doku_client_id`, `doku_secret_key`): tekan tombolnya, tempel nilainya, bot
 menyimpan lalu menghapus pesan itu. Tidak perlu mengetik gabungan seperti
-`Client ID|Secret` dalam satu pesan. Menurut dokumentasi DOKU, halaman *API
-Keys* memang hanya berisi **Client ID** dan **Secret Key**, dan Checkout
-memakai keduanya — tidak ada field API Key ketiga di panel.
+`Client ID|Secret` dalam satu pesan.
+
+Halaman **API Keys** di dashboard DOKU menampilkan lebih dari dua nilai. Hanya
+dua yang dipakai bot:
+
+| Yang tampil di halaman API Keys | Dipakai bot? | Diisi ke |
+| --- | --- | --- |
+| **Client ID** (`BRN-…`) | Ya | 🆔 **Client ID DOKU** |
+| **Secret Key** (`SK-…`) | Ya, untuk membuat signature | 🗝️ **Secret Key DOKU** |
+| **API Key** (`doku_key_…`) | Tidak | — dipakai DOKU untuk Basic Auth di API lain, bukan Checkout |
+| **DOKU Public Key** / **Merchant Public Key** | Tidak | — hanya untuk memverifikasi notifikasi/webhook, sedangkan bot memakai polling |
+
+Karena itu panel bot hanya punya dua kolom kredensial DOKU; nilai API Key dan
+public key tidak perlu disalin ke mana pun.
 
 > Pesan yang berisi **Client ID** atau **Secret Key** langsung dihapus bot dari
 > riwayat chat setelah disimpan, dan nilainya tidak pernah ditampilkan lagi di

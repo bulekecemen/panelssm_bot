@@ -63,11 +63,11 @@ SETTING_HINTS = {
     "doku_production": "Kirim 1 untuk mode produksi (api.doku.com), 0 untuk sandbox.",
     "doku_client_id": (
         "Kirim Client ID DOKU (contoh: BRN-0239-1736742088036). Disimpan terpisah "
-        "dari Secret Key dan API Key, dan pesannya dihapus otomatis setelah disimpan."
+        "dari Secret Key, dan pesannya dihapus otomatis setelah disimpan."
     ),
     "doku_secret_key": (
         "Kirim Secret Key DOKU dari Dashboard → Settings → API Keys. Disimpan "
-        "terpisah dari Client ID dan API Key, pesannya dihapus otomatis."
+        "terpisah dari Client ID, pesannya dihapus otomatis."
     ),
 }
 
