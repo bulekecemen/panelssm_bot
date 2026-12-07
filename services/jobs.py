@@ -87,7 +87,7 @@ def setup_jobs(application, sync_interval: int = 300) -> None:
     )
     job_queue.run_repeating(
         backup_job,
-        interval=max(1, BACKUP_INTERVAL_HOURS) * 3600,
+        interval=max(1, int(BACKUP_INTERVAL_HOURS)) * 3600,
         first=600,
         name="auto_backup",
     )

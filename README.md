@@ -639,6 +639,7 @@ Selain itu sudah diverifikasi: seluruh file berhasil dikompilasi, semua modul da
 | Bot mati setelah keluar Termux | Gunakan `termux-wake-lock`, tmux, dan nonaktifkan optimasi baterai; lihat bagian 5.6. |
 | Service gagal start | Cek path di unit (`/opt/PENELSSMSTORE`), user `penelssm`, dan permission `logs/`. Lihat `journalctl -u penelssmstore -n 50`. |
 | `RuntimeError: There is no current event loop in thread 'MainThread'` | Terjadi di Python 3.14 karena `asyncio` tidak lagi membuat event loop otomatis. Versi terbaru `main.py` sudah membuat loop sebelum `run_polling()`; pastikan file `main.py` paling baru, lalu jalankan ulang. |
+| `TypeError: '>' not supported between instances of 'str' and 'int'` saat start | Nilai angka di `.env` (`BACKUP_INTERVAL_HOURS`, `STATUS_SYNC_INTERVAL`, `PAYMENT_TIMEOUT_MINUTES`, `HTTP_TIMEOUT`, `BACKUP_KEEP`) dulu dibaca sebagai teks. Versi terbaru `config.py` membacanya sebagai angka dan memakai nilai default bila isian tidak valid; `git pull` lalu jalankan ulang. |
 
 ---
 

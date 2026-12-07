@@ -48,19 +48,43 @@ def _resolve_path(raw: "str | None", default: str) -> Path:
     return path
 
 
+def _env_int(name: str, default: int) -> int:
+    """Baca nilai bulat dari environment; kosong/tidak valid memakai default."""
+
+    raw = _clean(os.getenv(name))
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+def _env_float(name: str, default: float) -> float:
+    """Baca nilai desimal dari environment; kosong/tidak valid memakai default."""
+
+    raw = _clean(os.getenv(name))
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
 DB_PATH: str = str(_resolve_path(os.getenv("DB_PATH"), "data/penelssmstore.db"))
 LOG_DIR: Path = _resolve_path(os.getenv("LOG_DIR"), "logs")
 BACKUP_DIR: Path = _resolve_path(os.getenv("BACKUP_DIR"), "backups")
 
-HTTP_TIMEOUT: float = float(_clean(os.getenv("HTTP_TIMEOUT"), "30"))
+HTTP_TIMEOUT: float = _env_float("HTTP_TIMEOUT", 30.0)
 DEFAULT_MARKUP_PERCENT: str = _clean(os.getenv("DEFAULT_MARKUP_PERCENT"), "20")
 DEFAULT_MARKUP_FIXED: str = _clean(os.getenv("DEFAULT_MARKUP_FIXED"), "0")
-PAYMENT_TIMEOUT_MINUTES: str = _clean(os.getenv("PAYMENT_TIMEOUT_MINUTES"), "120")
-STATUS_SYNC_INTERVAL: str = _clean(os.getenv("STATUS_SYNC_INTERVAL"), "300")
-BACKUP_INTERVAL_HOURS: str = _clean(os.getenv("BACKUP_INTERVAL_HOURS"), "24")
+PAYMENT_TIMEOUT_MINUTES: int = _env_int("PAYMENT_TIMEOUT_MINUTES", 120)
+STATUS_SYNC_INTERVAL: int = _env_int("STATUS_SYNC_INTERVAL", 300)
+BACKUP_INTERVAL_HOURS: int = _env_int("BACKUP_INTERVAL_HOURS", 24)
 
 # Batas jumlah backup yang disimpan agar disk tidak penuh.
-BACKUP_KEEP: int = int(_clean(os.getenv("BACKUP_KEEP"), "14"))
+BACKUP_KEEP: int = _env_int("BACKUP_KEEP", 14)
 
 
 def is_admin(telegram_id: "int | None") -> bool:
