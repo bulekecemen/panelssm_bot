@@ -241,10 +241,23 @@ def credential_mismatch(kind: str, value: str) -> "str | None":
 
 
 def _error_message(payload: Any, fallback: str) -> str:
+    """Ambil alasan penolakan dari bentuk respons DOKU yang didokumentasikan.
+
+    Respons sukses memakai ``message`` (daftar), sedangkan respons gagal
+    (HTTP 400) memakai ``error_messages``. Keduanya dibaca supaya pesan asli
+    DOKU seperti ``Invalid Client-Id`` tetap tampil di panel dan petunjuk
+    perbaikannya bisa dipilih.
+    """
+
     if isinstance(payload, Mapping):
         message = payload.get("message")
         if isinstance(message, list):
             text = "; ".join(str(item) for item in message if str(item).strip())
+            if text:
+                return text
+        errors = payload.get("error_messages")
+        if isinstance(errors, list):
+            text = "; ".join(str(item) for item in errors if str(item).strip())
             if text:
                 return text
         error = payload.get("error")
