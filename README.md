@@ -724,13 +724,16 @@ Alur manual tetap tersedia sebagai cadangan.
 3. Di bot: **Panel Admin → ⚙️ Pengaturan Bot**:
    - **🆔 Client ID DOKU** — tempel Client ID (`BRN-…`).
    - **🗝️ Secret Key DOKU** — tempel Secret Key.
-   - **🔑 API Key DOKU** — opsional, hanya bila akunmu memberi API Key terpisah.
+   - **🔐 API Key DOKU** — membuka layar sendiri (status, isi/ganti, hapus).
+     Opsional, hanya bila akunmu memberi API Key terpisah.
    - **🧪 Mode DOKU** — `0` untuk sandbox, `1` untuk produksi.
    - **⚡ DOKU Aktif/Nonaktif** — `1` untuk mengaktifkan.
 
 Tiga kredensial itu punya tombol dan kolom sendiri-sendiri (`doku_client_id`,
 `doku_secret_key`, `doku_api_key`): tekan tombolnya, tempel nilainya, bot
-menyimpan lalu menghapus pesan itu. Tidak perlu mengetik gabungan seperti
+menyimpan lalu menghapus pesan itu. **🔐 API Key DOKU** punya layar terpisah
+yang menunjukkan status dan menyediakan tombol **🔑 Isi/Ganti API Key** serta
+**🗑️ Hapus API Key**, jadi tidak tercampur dengan Secret Key. Tidak perlu mengetik gabungan seperti
 `Client ID|Secret` dalam satu pesan. Sesuai dokumentasi DOKU, halaman *API Keys*
 berisi **Client ID** dan **Secret Key**; Checkout memakai keduanya, sedangkan
 **API Key** hanya disimpan sebagai kredensial tambahan bila kamu punya.
