@@ -291,6 +291,7 @@ Service memakai `Restart=always`, sehingga bot otomatis hidup lagi setelah crash
 | `HTTP_TIMEOUT` | — | `30` | Timeout request API provider |
 | `BACKUP_INTERVAL_HOURS` | — | `24` | Interval backup otomatis |
 | `BACKUP_KEEP` | — | `14` | Jumlah file backup yang disimpan |
+| `MENU_BANNER` | — | `assets/banner.jpg` | Banner menu utama: URL `https://`, `file_id` Telegram, atau path file lokal. Bisa juga diganti dari **Panel Admin → ⚙️ Pengaturan Bot → 🖼️ Banner Menu** (kirim foto) |
 
 **Penting:** nilai `DEFAULT_MARKUP_*`, `PAYMENT_TIMEOUT_MINUTES`, dan `STATUS_SYNC_INTERVAL` hanya dipakai saat database **pertama kali** dibuat. Setelah itu ubah melalui panel admin.
 
@@ -563,7 +564,7 @@ Buka dengan `/admin`. Menu:
 - **💳 Metode Pembayaran** — tambah/ubah/hapus, gambar QRIS, aktif/nonaktif.
 - **👥 Kelola Pengguna** — daftar, jumlah pesanan, total pembayaran, blokir/buka blokir.
 - **📢 Broadcast** — kirim pesan ke semua pengguna aktif dengan jeda anti flood.
-- **⚙️ Pengaturan Bot** — nama toko, info toko, kontak admin, panduan, batas bayar, interval sinkron status (langsung diterapkan).
+- **⚙️ Pengaturan Bot** — nama toko, tagline menu, info toko, banner menu (kirim foto atau URL), kontak admin, panduan, batas bayar, interval sinkron status (langsung diterapkan).
 - **💾 Backup** — backup manual database.
 - Pada detail pesanan: verifikasi/tolak, kirim ulang ke provider, sinkron status, ubah status manual (pending/processing/completed/partial/canceled/failed), dan batalkan pesanan dengan alasan.
 

@@ -529,16 +529,19 @@ async def refresh_status(bot: Bot, db: Database, order_id: int) -> "tuple[bool, 
             "canceled": "⛔",
             "failed": "❌",
         }.get(new_status, "🔄")
+        detail_lines = [
+            f"Invoice: <code>{esc(order['invoice'])}</code>",
+            f"Layanan: {esc(order['service_name'])}",
+            f"Status: <b>{order_label(new_status)}</b>",
+        ]
+        if note:
+            detail_lines.append(f"Info: {esc(note)}")
         await notify.notify_user(
             bot,
             order["user_telegram_id"],
-            (
-                f"{icon} <b>Update Status Pesanan</b>\n\n"
-                f"Invoice: <code>{esc(order['invoice'])}</code>\n"
-                f"Layanan: {esc(order['service_name'])}\n"
-                f"Status: <b>{order_label(new_status)}</b>\n"
-                + (f"Info: {esc(note)}\n" if note else "")
-            ),
+            f"{icon} <b>Update Status Pesanan</b>\n\n<blockquote>"
+            + "\n".join(detail_lines)
+            + "</blockquote>",
         )
         if new_status in {"completed", "partial", "canceled", "failed"}:
             await notify.notify_admins(
@@ -598,11 +601,12 @@ async def set_order_status(
     await notify.notify_user(
         bot,
         order["user_telegram_id"],
-        (
-            "🔄 <b>Status Pesanan Diperbarui Admin</b>\n\n"
-            f"Invoice: <code>{esc(order['invoice'])}</code>\n"
-            f"Status baru: <b>{order_label(status)}</b>"
-        ),
+        "🔄 <b>Update Status Pesanan</b>\n\n<blockquote>"
+        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+        f"Layanan: {esc(order['service_name'])}\n"
+        f"Status: <b>{order_label(status)}</b>\n"
+        "Info: Diperbarui oleh admin"
+        "</blockquote>",
     )
     return True, f"Status diubah menjadi {order_label(status)}."
 

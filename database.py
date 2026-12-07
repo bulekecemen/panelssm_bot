@@ -197,6 +197,8 @@ DEFAULT_SETTINGS = {
         "8. Pantau status melalui menu Cek Pesanan / Riwayat Transaksi.\n\n"
         "Catatan: pesanan tidak akan diproses sebelum pembayaran diverifikasi admin."
     ),
+    "menu_tagline": "⭐ Trusted & High Quality Product",
+    "menu_banner": "",
     "markup_percent": DEFAULT_MARKUP_PERCENT,
     "markup_fixed": DEFAULT_MARKUP_FIXED,
     "payment_timeout_minutes": PAYMENT_TIMEOUT_MINUTES,

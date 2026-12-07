@@ -46,6 +46,7 @@ ORDER_FILTERS = {
 
 SETTING_HINTS = {
     "bot_name": "Kirim nama toko (contoh: PENELSSMSTORE).",
+    "menu_tagline": "Kirim tagline di bawah nama toko (contoh: ⭐ Trusted & High Quality Product).",
     "store_info": "Kirim deskripsi singkat toko untuk tampilan menu utama.",
     "contact_admin": "Kirim username admin (contoh: @adminkamu) atau ID Telegram.",
     "guide_text": "Kirim teks panduan pembelian (boleh beberapa baris).",
@@ -996,9 +997,13 @@ async def _show_user(
 async def _show_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     db = get_db(context)
     settings = await db.get_settings()
+    banner = str(settings.get("menu_banner") or "").strip()
+    banner_status = "Tersimpan ✅" if banner else "Bawaan proyek (assets/banner.jpg)"
     text = (
         "⚙️ <b>Pengaturan Bot</b>\n\n"
         f"🏷️ Nama Toko: <b>{esc(settings.get('bot_name'))}</b>\n"
+        f"⭐ Tagline Menu: <b>{esc(settings.get('menu_tagline'))}</b>\n"
+        f"🖼️ Banner Menu: <b>{banner_status}</b>\n"
         f"📞 Kontak Admin: <b>{esc(settings.get('contact_admin'))}</b>\n"
         f"⏰ Batas Bayar: <b>{esc(settings.get('payment_timeout_minutes'))} menit</b>\n"
         f"🔄 Interval Sinkron Status: <b>{esc(settings.get('status_sync_interval'))} detik</b>\n\n"
@@ -1225,6 +1230,23 @@ async def _route(
         return
 
     if section == "set":
+        if args and args[0] == "banner":
+            context.user_data["admin_input"] = {"kind": "menu_banner"}
+            context.user_data["state"] = "admin_input"
+            await helpers.render(
+                update.callback_query,
+                "🖼️ <b>Banner Menu Utama</b>\n\n"
+                "Kirim <b>FOTO</b> (atau file gambar) yang mau dipakai sebagai banner "
+                "menu utama. Boleh juga kirim URL <code>https://…</code>.\n\n"
+                "Ketik <code>-</code> untuk kembali memakai banner bawaan proyek.",
+                admin_kb.back_admin("adm:set", "⬅️ Pengaturan"),
+            )
+            return
+        if args and args[0] == "banner_reset":
+            await db.set_setting("menu_banner", "")
+            await db.audit(uid, "menu_banner_reset")
+            await _show_settings(update, context)
+            return
         if args and args[0] == "k" and len(args) >= 2:
             key = args[1]
             if key not in SETTING_HINTS:
@@ -1897,6 +1919,27 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         return True
 
     # -------------------------------------------------------------- settings
+    if kind == "menu_banner":
+        value = text.strip()
+        if value in ("-", "hapus", "reset"):
+            await db.set_setting("menu_banner", "")
+            await db.audit(uid, "menu_banner_reset")
+            await done(
+                "Banner menu kembali memakai gambar bawaan proyek.",
+                admin_kb.back_admin("adm:set", "⬅️ Pengaturan"),
+            )
+            return True
+        if not _valid_url(value):
+            await fail("Kirim foto banner, URL https yang valid, atau tanda `-` untuk reset.")
+            return True
+        await db.set_setting("menu_banner", value)
+        await db.audit(uid, "menu_banner_set", value[:120])
+        await done(
+            "Banner menu utama disimpan. Kirim /start untuk melihat hasilnya.",
+            admin_kb.back_admin("adm:set", "⬅️ Pengaturan"),
+        )
+        return True
+
     if kind == "setting":
         key = str(pending.get("key") or "")
         if key not in SETTING_HINTS:
@@ -1919,7 +1962,13 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             except Exception:  # noqa: BLE001 - job queue opsional
                 logger.warning("Gagal menjadwalkan ulang sinkronisasi.", exc_info=True)
         else:
-            limit = {"bot_name": 60, "contact_admin": 120, "store_info": 1000, "guide_text": 3000}.get(key, 500)
+            limit = {
+                "bot_name": 60,
+                "menu_tagline": 80,
+                "contact_admin": 120,
+                "store_info": 1000,
+                "guide_text": 3000,
+            }.get(key, 500)
             if len(text) < 1 or len(text) > limit:
                 await fail(f"Teks harus 1 - {limit} karakter.")
                 return True
@@ -1946,7 +1995,8 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
 async def handle_admin_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
     pending = context.user_data.get("admin_input") or {}
-    if pending.get("kind") != "pm_image" or not is_admin(update.effective_user.id):
+    kind = pending.get("kind")
+    if kind not in ("pm_image", "menu_banner") or not is_admin(update.effective_user.id):
         return False
     message = update.effective_message
     file_id = None
@@ -1959,6 +2009,17 @@ async def handle_admin_photo(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return True
 
     db = get_db(context)
+    if kind == "menu_banner":
+        await db.set_setting("menu_banner", file_id)
+        await db.audit(update.effective_user.id, "menu_banner_set", "photo")
+        context.user_data.pop("admin_input", None)
+        context.user_data.pop("state", None)
+        await _reply(
+            update,
+            "✅ Banner menu utama berhasil disimpan. Kirim /start untuk melihat hasilnya.",
+            admin_kb.back_admin("adm:set", "⬅️ Pengaturan"),
+        )
+        return True
     method_id = int(pending.get("id") or 0)
     await db.execute(
         "UPDATE payment_methods SET image_file_id = ? WHERE id = ?", (file_id, method_id)

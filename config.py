@@ -79,6 +79,10 @@ BACKUP_DIR: Path = _resolve_path(os.getenv("BACKUP_DIR"), "backups")
 HTTP_TIMEOUT: float = _env_float("HTTP_TIMEOUT", 30.0)
 DEFAULT_MARKUP_PERCENT: str = _clean(os.getenv("DEFAULT_MARKUP_PERCENT"), "20")
 DEFAULT_MARKUP_FIXED: str = _clean(os.getenv("DEFAULT_MARKUP_FIXED"), "0")
+# Banner menu utama: URL https, file_id Telegram, atau path file lokal.
+# Kosong = otomatis memakai assets/banner.jpg bila file-nya ada.
+MENU_BANNER: str = _clean(os.getenv("MENU_BANNER"))
+
 PAYMENT_TIMEOUT_MINUTES: int = _env_int("PAYMENT_TIMEOUT_MINUTES", 120)
 STATUS_SYNC_INTERVAL: int = _env_int("STATUS_SYNC_INTERVAL", 300)
 BACKUP_INTERVAL_HOURS: int = _env_int("BACKUP_INTERVAL_HOURS", 24)

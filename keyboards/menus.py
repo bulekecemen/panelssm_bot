@@ -23,10 +23,9 @@ def _grid(buttons: Sequence[InlineKeyboardButton], per_row: int = 2) -> list[lis
 
 def main_menu(is_admin_user: bool = False) -> InlineKeyboardMarkup:
     rows = [
-        [btn("🛒 Beli Layanan", "m:buy")],
-        [btn("📂 Kategori Layanan", "m:cats")],
-        [btn("🔎 Cek Pesanan", "m:check"), btn("🧾 Riwayat Transaksi", "m:hist")],
-        [btn("📞 Hubungi Admin", "m:contact"), btn("📖 Panduan Pembelian", "m:guide")],
+        [btn("🛒 Menu Layanan", "m:buy"), btn("🔎 Cek Pesanan", "m:check")],
+        [btn("🧾 Riwayat Transaksi", "m:hist"), btn("📖 Panduan Pembelian", "m:guide")],
+        [btn("📞 Hubungi Admin", "m:contact")],
     ]
     if is_admin_user:
         rows.append([btn("🛠️ Panel Admin", "adm:home")])

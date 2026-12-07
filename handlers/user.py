@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from telegram import Update
 from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
-from config import ADMIN_IDS, is_admin
+from config import ADMIN_IDS, BASE_DIR, MENU_BANNER, is_admin
 from database import Database
 from keyboards import admin_kb, menus
 from services import catalog, notify, orders as order_service, pricing
@@ -70,28 +71,101 @@ def _enrich_prices(
     return enriched
 
 
-def _main_text(settings: Mapping[str, Any]) -> str:
+def _main_text(
+    settings: Mapping[str, Any],
+    user: "Mapping[str, Any] | None" = None,
+    total_orders: int = 0,
+    total_paid: int = 0,
+) -> str:
     name = settings.get("bot_name") or "PENELSSMSTORE"
-    info = settings.get("store_info") or ""
-    return (
-        f"<b>{esc(name)}</b>\n"
-        "Selamat datang di layanan SMM Panel.\n\n"
-        f"{esc(info)}\n\n"
-        "Silakan pilih menu di bawah ini 👇"
+    info = str(settings.get("store_info") or "").strip()
+    tagline = str(
+        settings.get("menu_tagline") or "⭐ Trusted & High Quality Product"
+    ).strip()
+    lines = [
+        f"<b>{esc(name)}</b>",
+        esc(tagline),
+        "",
+    ]
+    if user is not None:
+        username = str(user.get("username") or "").strip()
+        lines.append("<blockquote expandable>")
+        lines.append(f"👤 Member: {'@' + username if username else '-'}")
+        lines.append(f"🆔 User ID: <code>{int(user['telegram_id'])}</code>")
+        lines.append(f"🧾 Total Pesanan: {total_orders}")
+        lines.append(f"💰 Total Transaksi: {format_rupiah(total_paid)}")
+        lines.append(f"📅 Bergabung: {fmt_dt(user.get('created_at'), '%d/%m/%Y')}")
+        lines.append("</blockquote>")
+        lines.append("")
+    lines.append(info or "Selamat datang! Silakan pilih menu di bawah ini 👇")
+    return "\n".join(lines)
+
+
+def _menu_banner(settings: "Mapping[str, Any] | None" = None) -> "Any":
+    """Banner menu: pengaturan admin > MENU_BANNER > assets/banner.jpg."""
+
+    raw = str((settings or {}).get("menu_banner") or MENU_BANNER or "").strip()
+    if raw:
+        if raw.startswith(("http://", "https://", "AgAC", "AgAD")):
+            return raw
+        path = Path(raw).expanduser()
+        if not path.is_absolute():
+            path = BASE_DIR / path
+        if path.is_file():
+            return path
+        logger.warning("Banner menu tidak ditemukan: %s", raw)
+        return None
+    default = BASE_DIR / "assets" / "banner.jpg"
+    return default if default.is_file() else None
+
+
+async def _user_stats(db: Database, telegram_id: int) -> "tuple[int, int]":
+    row = await db.fetchone(
+        "SELECT COUNT(*) AS total, "
+        "COALESCE(SUM(CASE WHEN payment_status = 'paid' THEN total_price ELSE 0 END), 0) AS paid "
+        "FROM orders WHERE user_telegram_id = ?",
+        (telegram_id,),
     )
+    if not row:
+        return 0, 0
+    return int(row["total"] or 0), int(row["paid"] or 0)
 
 
 async def show_main(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     db = get_db(context)
     settings = await db.get_settings()
-    text = _main_text(settings)
-    kb = menus.main_menu(is_admin(update.effective_user.id if update.effective_user else None))
+    tg_user = update.effective_user
+    user = await upsert_user(db, tg_user) if tg_user else None
+    total_orders = 0
+    total_paid = 0
+    if user is not None:
+        total_orders, total_paid = await _user_stats(db, int(user["telegram_id"]))
+    text = _main_text(settings, user, total_orders, total_paid)
+    kb = menus.main_menu(is_admin(tg_user.id if tg_user else None))
+    banner = _menu_banner(settings)
+
     if update.callback_query:
-        await helpers.render(update.callback_query, text, kb)
-    else:
-        await update.effective_message.reply_text(
-            text, reply_markup=kb, parse_mode=ParseMode.HTML
-        )
+        await helpers.render(update.callback_query, text, kb, photo=banner)
+        return
+
+    message = update.effective_message
+    if banner is not None:
+        try:
+            await message.reply_photo(
+                photo=banner,
+                caption=helpers.clip_html_text(text, helpers.MAX_CAPTION),
+                reply_markup=kb,
+                parse_mode=ParseMode.HTML,
+            )
+            return
+        except Exception:  # noqa: BLE001 - banner opsional
+            logger.warning("Gagal kirim banner menu, memakai teks.")
+    await message.reply_text(
+        text,
+        reply_markup=kb,
+        parse_mode=ParseMode.HTML,
+        disable_web_page_preview=True,
+    )
 
 
 # ------------------------------------------------------------------ commands
@@ -221,7 +295,6 @@ async def _show_services(
 
 def _service_detail_text(service: Mapping[str, Any], settings: Mapping[str, Any]) -> str:
     unit = pricing.service_unit_price(service, settings)
-    percent, fixed = pricing.effective_markup(service, settings)
     lines = [
         "🛍️ <b>Detail Layanan</b>",
         "",
@@ -234,8 +307,6 @@ def _service_detail_text(service: Mapping[str, Any], settings: Mapping[str, Any]
         + f"\nMaksimal Order: {int(service['max_order']):,}".replace(",", "."),
         f"Estimasi Pengerjaan: {esc(service.get('avg_time') or 'Tidak tersedia')}",
     ]
-    if percent or fixed:
-        lines.append(f"Markup: {percent}% + {format_rupiah(fixed)}")
     description = str(service.get("description") or "").strip()
     if description:
         lines.append("")
@@ -570,22 +641,9 @@ async def _payment_method_detail(
         "Setelah membayar, kirim <b>FOTO bukti transfer</b> ke chat ini."
     )
     kb = menus.back_menu("⬅️ Metode Lain", f"pay:{order_id}")
-
-    image = method.get("image_file_id")
-    if image:
-        try:
-            await update.callback_query.message.chat.send_photo(
-                photo=image,
-                caption=helpers.clip(text, 1000),
-                reply_markup=kb,
-                parse_mode=ParseMode.HTML,
-            )
-            await helpers.safe_answer(update.callback_query)
-            return
-        except Exception:  # noqa: BLE001 - gambar bisa kedaluwarsa
-            logger.warning("Gagal kirim gambar metode pembayaran %s", method["id"])
-
-    await helpers.render(update.callback_query, text, kb)
+    await helpers.render(
+        update.callback_query, text, kb, photo=method.get("image_file_id")
+    )
 
 
 async def handle_proof_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -762,19 +820,27 @@ async def _show_history(
 
 
 def order_detail_text(order: Mapping[str, Any]) -> str:
-    lines = [
-        "🧾 <b>Detail Pesanan</b>",
-        "",
+    status_lines = [
         f"Invoice: <code>{esc(order['invoice'])}</code>",
-        f"Layanan: <b>{esc(order['service_name'])}</b>",
+        f"Layanan: {esc(order['service_name'])}",
+        f"Status: <b>{order_label(order['order_status'])}</b>",
+    ]
+    info = str(order.get("provider_message") or "").strip()
+    if info:
+        status_lines.append(f"Info: {helpers.clip_html(info, 200)}")
+
+    lines = [
+        "🔄 <b>Status Pesanan</b>",
+        "",
+        "<blockquote>" + "\n".join(status_lines) + "</blockquote>",
+        "",
         f"ID Layanan: <code>{esc(order['provider_service_id'])}</code>",
         f"Target: {esc(order['target'])}",
-        f"Jumlah: {int(order['quantity']):,}".replace(",", ".")
-        + f"\nHarga / 1.000: {format_price(order['unit_price'])}",
+        f"Jumlah: {int(order['quantity']):,}".replace(",", "."),
+        f"Harga / 1.000: {format_price(order['unit_price'])}",
         f"Total Pembayaran: <b>{format_rupiah(order['total_price'])}</b>",
         f"Tanggal Transaksi: {fmt_dt(order['created_at'])}",
         f"Status Pembayaran: <b>{payment_label(order['payment_status'])}</b>",
-        f"Status Pesanan: <b>{order_label(order['order_status'])}</b>",
     ]
     if order.get("payment_deadline") and order["payment_status"] == "pending_payment":
         lines.append(f"Batas Bayar: {fmt_dt(order['payment_deadline'])}")
@@ -782,8 +848,6 @@ def order_detail_text(order: Mapping[str, Any]) -> str:
         lines.append(f"Dibayar Pada: {fmt_dt(order['paid_at'])}")
     if order.get("provider_order_id"):
         lines.append(f"ID Pesanan Provider: <code>{esc(order['provider_order_id'])}</code>")
-    if order.get("provider_message"):
-        lines.append(f"Info Provider: {helpers.clip_html(order['provider_message'], 200)}")
     if order.get("admin_note"):
         lines.append(f"Catatan Admin: {helpers.clip_html(order['admin_note'], 200)}")
     return "\n".join(lines)

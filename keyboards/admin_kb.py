@@ -349,7 +349,9 @@ def user_actions(user: Mapping[str, Any]) -> InlineKeyboardMarkup:
 def settings_menu() -> InlineKeyboardMarkup:
     return kb(
         [
-            [btn("🏷️ Nama Toko", "adm:set:k:bot_name"), btn("📝 Info Toko", "adm:set:k:store_info")],
+            [btn("🏷️ Nama Toko", "adm:set:k:bot_name"), btn("⭐ Tagline Menu", "adm:set:k:menu_tagline")],
+            [btn("📝 Info Toko", "adm:set:k:store_info")],
+            [btn("🖼️ Banner Menu", "adm:set:banner"), btn("♻️ Reset Banner", "adm:set:banner_reset")],
             [btn("📞 Kontak Admin", "adm:set:k:contact_admin")],
             [btn("📖 Panduan Pembelian", "adm:set:k:guide_text")],
             [

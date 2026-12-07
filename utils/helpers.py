@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import logging
 import math
+import re
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any, Iterable, Sequence
@@ -25,6 +26,11 @@ except ZoneInfoNotFoundError:  # mis. Termux tanpa paket tzdata
     logger.warning("Timezone %s tidak ditemukan, memakai UTC.", TIMEZONE)
 
 MAX_MESSAGE = 3800
+# Batas caption foto Telegram adalah 1024 karakter (setelah tag HTML diproses).
+MAX_CAPTION = 1000
+
+_TAG_RE = re.compile(r"</?[a-zA-Z][^>]*>")
+_VOID_TAGS = {"br", "hr", "wbr"}
 
 
 def now_utc() -> datetime:
@@ -128,19 +134,117 @@ def chunked(items: Iterable[Any], size: int) -> list[list[Any]]:
     return [data[i : i + size] for i in range(0, len(data), size)]
 
 
+def _tag_name(tag: str) -> str:
+    return tag.strip("<>").lstrip("/").split(" ", 1)[0].lower()
+
+
+def _cut_text(segment: str, room: int) -> str:
+    """Potong potongan teks tanpa memotong entity HTML (&amp;) di tengah."""
+
+    piece = segment[:room]
+    amp = piece.rfind("&")
+    if amp != -1 and ";" not in piece[amp:]:
+        piece = piece[:amp]
+    space = piece.rfind(" ")
+    if space >= room // 2:
+        piece = piece[:space]
+    return piece.rstrip()
+
+
+def clip_html_text(text: str, limit: int) -> str:
+    """Potong teks ber-tag HTML tanpa memotong tag / menyisakan tag terbuka.
+
+    Panjang dihitung dari karakter yang benar-benar tampil di Telegram (tag
+    tidak dihitung), dan tag yang masih terbuka ditutup otomatis. Dipakai untuk
+    caption foto yang batasnya 1024 karakter: bila menu panjang, banner tetap
+    terkirim karena HTML-nya selalu valid.
+    """
+
+    if limit <= 0:
+        return ""
+
+    out: list[str] = []
+    stack: list[str] = []
+    visible = 0
+    truncated = False
+    pos = 0
+
+    def add_text(segment: str) -> bool:
+        """Tambahkan teks; kembalikan False bila batas sudah tercapai."""
+
+        nonlocal visible, truncated
+        room = limit - visible
+        if room <= 0:
+            truncated = True
+            return False
+        if len(segment) <= room:
+            out.append(segment)
+            visible += len(segment)
+            return True
+        piece = _cut_text(segment, room)
+        out.append(piece)
+        visible += len(piece)
+        truncated = True
+        return False
+
+    for match in _TAG_RE.finditer(text):
+        segment = text[pos : match.start()]
+        pos = match.end()
+        if segment and not add_text(segment):
+            break
+        tag = match.group(0)
+        name = _tag_name(tag)
+        out.append(tag)
+        if name in _VOID_TAGS:
+            continue
+        if tag.startswith("</"):
+            while stack:
+                if stack.pop() == name:
+                    break
+        else:
+            stack.append(name)
+    else:
+        tail = text[pos:]
+        if tail:
+            add_text(tail)
+
+    result = "".join(out)
+    if truncated:
+        result = result.rstrip()
+        if visible < limit:
+            result += "…"
+    for name in reversed(stack):
+        result += f"</{name}>"
+    return result
+
+
+def plain_text(text: str) -> str:
+    """Buang tag HTML dan ubah entity jadi teks biasa (caption cadangan)."""
+
+    return html.unescape(_TAG_RE.sub("", text))
+
+
 async def render(
     query,
     text: str,
     kb: "InlineKeyboardMarkup | None" = None,
     parse_mode: str = ParseMode.HTML,
+    photo: Any = None,
 ) -> None:
-    """Edit pesan callback; jika tidak bisa (mis. pesan foto) kirim pesan baru."""
+    """Kirim layar baru lalu hapus pesan lama supaya chat tetap bersih.
+
+    ``photo`` boleh berupa file_id, URL, ``pathlib.Path``, atau file yang sudah
+    dibuka. Bila foto gagal dikirim, layar tetap tampil sebagai teks.
+    """
 
     if len(text) > MAX_MESSAGE:
-        text = text[: MAX_MESSAGE - 1] + "…"
+        text = clip_html_text(text, MAX_MESSAGE)
+
+    message = getattr(query, "message", None)
+    chat = getattr(message, "chat", None)
 
     # Pesan lama bisa tidak tersedia (lebih dari 48 jam / dihapus).
-    if query.message is None:
+    if chat is None:
         user = getattr(query, "from_user", None)
         if user is not None:
             await query.bot.send_message(
@@ -152,30 +256,49 @@ async def render(
             )
         return
 
-    try:
-        await query.edit_message_text(
-            text,
-            reply_markup=kb,
-            parse_mode=parse_mode,
-            disable_web_page_preview=True,
-        )
-        return
-    except BadRequest as exc:
-        message = str(exc).lower()
-        if "not modified" in message:
-            return
-        logger.debug("Edit pesan gagal (%s), kirim pesan baru.", exc)
+    sent = False
+    if photo is not None:
+        caption = clip_html_text(text, MAX_CAPTION)
+        try:
+            await chat.send_photo(
+                photo=photo,
+                caption=caption,
+                reply_markup=kb,
+                parse_mode=parse_mode,
+            )
+            sent = True
+        except Exception as exc:  # noqa: BLE001 - banner opsional
+            logger.warning(
+                "Gagal kirim banner dengan caption HTML (%s), coba caption teks biasa.",
+                exc,
+            )
+            try:
+                await chat.send_photo(
+                    photo=photo,
+                    caption=clip(plain_text(text), MAX_CAPTION),
+                    reply_markup=kb,
+                )
+                sent = True
+            except Exception as exc2:  # noqa: BLE001 - banner opsional
+                logger.warning("Gagal kirim gambar layar (%s), memakai teks.", exc2)
 
+    if not sent:
+        try:
+            await chat.send_message(
+                text,
+                reply_markup=kb,
+                parse_mode=parse_mode,
+                disable_web_page_preview=True,
+            )
+        except BadRequest as exc:
+            logger.warning("Gagal kirim layar: %s", exc)
+            return
+
+    # Pesan lama dihapus setelah layar baru terkirim.
     try:
-        await query.message.delete()
+        await message.delete()
     except Exception:  # noqa: BLE001 - pesan lama boleh gagal dihapus
         pass
-    await query.message.chat.send_message(
-        text,
-        reply_markup=kb,
-        parse_mode=parse_mode,
-        disable_web_page_preview=True,
-    )
 
 
 async def safe_answer(query, text: str = "", show_alert: bool = False) -> None:

@@ -41,7 +41,7 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = update.effective_user
     if user and is_admin(user.id):
         pending = context.user_data.get("admin_input") or {}
-        if pending.get("kind") == "pm_image":
+        if pending.get("kind") in ("pm_image", "menu_banner"):
             if await handle_admin_photo(update, context):
                 return
     await user_handlers.handle_proof_photo(update, context)
