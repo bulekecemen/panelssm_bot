@@ -16,6 +16,7 @@ from keyboards import admin_kb, menus
 from services import (
     catalog,
     channel,
+    chatlog,
     doku,
     notify,
     orders as order_service,
@@ -1234,6 +1235,58 @@ async def _show_receipt(
 
 
 # ----------------------------------------------------------------- callbacks
+async def _delete_own_chat(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """Hapus pesan bot di chat pengguna ini, lalu bersihkan riwayatnya sendiri."""
+
+    query = update.callback_query
+    db = get_db(context)
+    telegram_id = int(update.effective_user.id)
+    report = await chatlog.delete_bot_messages_for_user(
+        context.bot, db, telegram_id
+    )
+    removed = await chatlog.delete_for_user(db, telegram_id)
+    await db.audit(
+        telegram_id,
+        "chat_deleted_self",
+        f"telegram {report['deleted']}/{report['attempted']} "
+        f"gagal {report['failed']}; {removed} pesan",
+    )
+
+    lines = ["✅ <b>Riwayat Chat Saya Dihapus</b>", ""]
+    if not removed and not report["attempted"]:
+        lines.append("Belum ada riwayat chat tersimpan untuk akun ini.")
+    else:
+        lines.extend(
+            [
+                f"Pesan dihapus dari database bot: <b>{removed}</b>",
+                f"Pesan bot dicoba hapus di Telegram: <b>{report['attempted']}</b> "
+                f"(berhasil {report['deleted']}, gagal {report['failed']})",
+            ]
+        )
+        if report["skipped"]:
+            lines.append(
+                f"⚠️ {report['skipped']} pesan tidak dicoba karena batas "
+                f"{chatlog.MAX_DELETE_MESSAGES} per proses."
+            )
+        for reason, total in sorted(
+            report["errors"].items(), key=lambda item: item[1], reverse=True
+        ):
+            lines.append(f"• {esc(reason)}: <b>{total}</b>")
+        lines.append(
+            "Sisanya tidak bisa dihapus karena batas 48 jam / hak akses Telegram."
+        )
+    lines.extend(
+        [
+            "Pesan yang kamu kirim sendiri tidak bisa dihapus bot di chat "
+            "pribadi; hapus manual bila ingin ikut bersih.",
+            "Data pesanan, pembayaran, dan struk tetap utuh.",
+        ]
+    )
+    await helpers.render(query, "\n".join(lines), menus.back_menu())
+
+
 async def cb_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     await helpers.safe_answer(query)
@@ -1248,6 +1301,22 @@ async def cb_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     action = query.data.split(":", 1)[1] if ":" in query.data else ""
+    if action == "delchat":
+        await helpers.render(
+            query,
+            "🧹 <b>Hapus Riwayat Chat Saya</b>\n\n"
+            "Bot akan mencoba menghapus pesan-pesan yang pernah bot kirim di "
+            "chat ini (sesuai batas 48 jam & hak akses Telegram), lalu "
+            "menghapus riwayat percakapan yang bot simpan.\n\n"
+            "Data pesanan, pembayaran, bukti transfer, dan struk "
+            "<b>tidak dihapus</b>.\n\n"
+            "Lanjutkan?",
+            menus.delete_chat_confirm(),
+        )
+        return
+    if action == "delchat:yes":
+        await _delete_own_chat(update, context)
+        return
     if action == "home":
         context.user_data.pop("draft", None)
         context.user_data.pop("state", None)

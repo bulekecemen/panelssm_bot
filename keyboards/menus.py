@@ -86,6 +86,7 @@ def main_menu(is_admin_user: bool = False) -> InlineKeyboardMarkup:
             _green("📖 Panduan Pembelian", "m:guide"),
         ],
         [_green("📞 Hubungi Admin", "m:contact")],
+        [btn("🧹 Hapus Riwayat Chat Saya", "m:delchat", style="danger")],
     ]
     if is_admin_user:
         rows.append([_green("⚙️ Panel Admin", "adm:home")])
@@ -165,6 +166,17 @@ def service_detail(service_id: int, category_id: int) -> InlineKeyboardMarkup:
 
 def cancel_draft() -> InlineKeyboardMarkup:
     return kb([[btn("🔴 Batalkan", "m:home", style="danger")]])
+
+
+def delete_chat_confirm() -> InlineKeyboardMarkup:
+    """Konfirmasi pengguna menghapus riwayat chat-nya sendiri."""
+
+    return kb(
+        [
+            [btn("🔴 Ya, Hapus Riwayat Saya", "m:delchat:yes", style="danger")],
+            [btn("↩️ Kembali", "m:home", style="primary")],
+        ]
+    )
 
 
 def confirm_order(service_id: int) -> InlineKeyboardMarkup:

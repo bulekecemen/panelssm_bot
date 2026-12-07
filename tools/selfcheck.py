@@ -1113,6 +1113,33 @@ async def run() -> None:
             total_removed == remaining and (await chatlog.stats(db))["total"] == 0,
             "hapus semua riwayat chat tersimpan",
         )
+        from keyboards import menus as user_menus
+
+        menu_flat = [
+            button.callback_data
+            for row in user_menus.main_menu(False).inline_keyboard
+            for button in row
+        ]
+        check(
+            "m:delchat" in menu_flat,
+            "menu pengguna punya tombol hapus riwayat chat sendiri",
+        )
+        confirm_flat = [
+            button.callback_data
+            for row in user_menus.delete_chat_confirm().inline_keyboard
+            for button in row
+        ]
+        check(
+            "m:delchat:yes" in confirm_flat,
+            "hapus riwayat chat pengguna meminta konfirmasi",
+        )
+        own_source = _handler_source(ROOT / "handlers/user.py", "_delete_own_chat")
+        check(
+            "delete_bot_messages_for_user" in own_source
+            and "delete_for_user" in own_source
+            and "delete_all" not in own_source,
+            "hapus riwayat chat pengguna hanya menyentuh riwayatnya sendiri",
+        )
 
         # --------------------------------- struk transaksi lama (backfill)
         print("\n[15] Backfill struk transaksi lama tanpa duplikasi")
