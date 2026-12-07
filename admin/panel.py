@@ -719,7 +719,7 @@ async def _show_providers(
             "🔌 <b>API Provider</b>\n\n"
             "Belum ada provider. Tekan ➕ Tambah Provider untuk menambahkan API SMM Panel."
         )
-        await helpers.render(update.callback_query, text, admin_kb.back_admin())
+        await helpers.render(update.callback_query, text, admin_kb.providers_list([], 0, 1))
         return
     pages = max(1, math.ceil(len(rows) / PER_PAGE))
     page = max(0, min(page, pages - 1))
@@ -886,7 +886,9 @@ async def _show_methods(
             "Belum ada metode pembayaran. Tambahkan minimal satu agar pelanggan "
             "dapat membayar."
         )
-        await helpers.render(update.callback_query, text, admin_kb.back_admin())
+        await helpers.render(
+            update.callback_query, text, admin_kb.payment_methods_list([], 0, 1)
+        )
         return
     pages = max(1, math.ceil(len(rows) / PER_PAGE))
     page = max(0, min(page, pages - 1))
