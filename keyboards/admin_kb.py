@@ -386,6 +386,7 @@ def settings_menu() -> InlineKeyboardMarkup:
             [btn("⚡ DOKU Aktif/Nonaktif", "adm:set:k:doku_enabled")],
             [btn("🆔 Client ID DOKU", "adm:set:k:doku_client_id")],
             [btn("🗝️ Secret Key DOKU", "adm:set:k:doku_secret_key")],
+            [btn("🔑 API Key DOKU", "adm:set:k:doku_api_key")],
             [btn("🧪 Mode DOKU (Sandbox/Produksi)", "adm:set:k:doku_production")],
             [btn("✅ Tes Kredensial DOKU", "adm:set:dokutest")],
             [

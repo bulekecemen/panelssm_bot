@@ -257,6 +257,7 @@ DEFAULT_SETTINGS = {
     "doku_production": "0",
     "doku_client_id": "",
     "doku_secret_key": "",
+    "doku_api_key": "",
 }
 
 

@@ -63,11 +63,15 @@ SETTING_HINTS = {
     "doku_production": "Kirim 1 untuk mode produksi (api.doku.com), 0 untuk sandbox.",
     "doku_client_id": (
         "Kirim Client ID DOKU (contoh: BRN-0239-1736742088036). Disimpan terpisah "
-        "dari Secret Key, dan pesannya dihapus otomatis setelah disimpan."
+        "dari Secret Key dan API Key, dan pesannya dihapus otomatis setelah disimpan."
     ),
     "doku_secret_key": (
-        "Kirim Secret Key DOKU dari Dashboard → Settings → API Keys. "
-        "Pesan berisi secret akan dihapus otomatis setelah disimpan."
+        "Kirim Secret Key DOKU dari Dashboard → Settings → API Keys. Disimpan "
+        "terpisah dari Client ID dan API Key, pesannya dihapus otomatis."
+    ),
+    "doku_api_key": (
+        "Kirim API Key DOKU bila akunmu memberikannya terpisah. Opsional: DOKU "
+        "Checkout hanya memakai Client ID + Secret Key. Pesannya dihapus otomatis."
     ),
 }
 
@@ -1084,7 +1088,8 @@ async def _show_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         f"🔄 Interval Sinkron Status: <b>{esc(settings.get('status_sync_interval'))} detik</b>\n"
         f"⚡ DOKU Checkout: <b>{doku_status}</b> ({doku_mode})\n"
         f"🆔 Client ID DOKU: <b>{'Tersimpan ✅' if str(settings.get('doku_client_id') or '').strip() else 'Belum diisi'}</b>\n"
-        f"🗝️ Secret Key DOKU: <b>{'Tersimpan ✅' if str(settings.get('doku_secret_key') or '').strip() else 'Belum diisi'}</b>\n\n"
+        f"🗝️ Secret Key DOKU: <b>{'Tersimpan ✅' if str(settings.get('doku_secret_key') or '').strip() else 'Belum diisi'}</b>\n"
+        f"🔑 API Key DOKU: <b>{'Tersimpan ✅' if str(settings.get('doku_api_key') or '').strip() else 'Belum diisi (opsional)'}</b>\n\n"
         f"📝 Info Toko:\n<pre>{esc(helpers.clip(settings.get('store_info'), 400))}</pre>\n\n"
         f"📖 Panduan:\n<pre>{esc(helpers.clip(settings.get('guide_text'), 500))}</pre>"
     )
@@ -2146,11 +2151,15 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         if key not in SETTING_HINTS:
             await fail("Pengaturan tidak dikenal.")
             return True
-        if key in ("doku_client_id", "doku_secret_key"):
-            # API Key (Client ID) dan Secret Key DOKU diisi terpisah dan tidak
-            # pernah ditampilkan sebagai pesan chat: begitu diterima, pesannya
-            # dihapus dari riwayat.
-            label = "Client ID DOKU" if key == "doku_client_id" else "Secret Key DOKU"
+        if key in ("doku_client_id", "doku_secret_key", "doku_api_key"):
+            # Tiga kredensial DOKU (Client ID, Secret Key, API Key) diisi dan
+            # disimpan terpisah, dan tidak pernah ditampilkan sebagai pesan
+            # chat: begitu diterima, pesannya dihapus dari riwayat.
+            label = {
+                "doku_client_id": "Client ID DOKU",
+                "doku_secret_key": "Secret Key DOKU",
+                "doku_api_key": "API Key DOKU",
+            }[key]
             if len(text) < 4 or len(text) > 200 or any(ch.isspace() for ch in text):
                 await _delete_secret_input(update)
                 context.user_data.pop("admin_input", None)
