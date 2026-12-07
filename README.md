@@ -716,6 +716,8 @@ Selain itu sudah diverifikasi: seluruh file berhasil dikompilasi, semua modul da
 | API error 401/403 | API key salah atau IP VPS belum di-whitelist provider. |
 | Harga tidak berubah | Lakukan sinkron layanan; markup admin tidak ditimpa sync. |
 | Pelanggan tidak bisa bayar | Pastikan minimal satu metode pembayaran aktif. |
+| Alert `Error bot: NetworkError: httpx.ReadError` | Gangguan koneksi Telegram sesaat, bukan bug bot. Sejak versi terbaru error ini hanya dicatat di log (tidak lagi dikirim sebagai alert admin). Bila berulang, cek koneksi/DNS server dan `HTTP_TIMEOUT`. |
+| `Tidak dapat menghubungi DOKU` | Koneksi ke `api.doku.com` terputus/timeout. Coba lagi; bila terus terjadi, cek DNS/firewall server. |
 | `database is locked` | Jangan buka database dengan tool lain saat bot berjalan; gunakan fitur backup. |
 | Gambar QRIS tidak muncul | `file_id` hanya valid untuk bot yang sama; upload ulang gambar setelah mengganti token. |
 | Bot mati setelah keluar Termux | Gunakan `termux-wake-lock`, tmux, dan nonaktifkan optimasi baterai; lihat bagian 5.6. |

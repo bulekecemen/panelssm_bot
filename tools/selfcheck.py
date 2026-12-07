@@ -915,6 +915,73 @@ async def run() -> None:
             "error kanal tidak aktif diterjemahkan untuk pelanggan",
         )
 
+        class _DokuBrokenBody:
+            status_code = 200
+            headers: "dict" = {}
+
+            def json(self) -> dict:
+                raise doku.httpx.ReadError("body terputus")
+
+        class _DokuBrokenStub:
+            def __init__(self, *args, **kwargs) -> None:
+                pass
+
+            async def __aenter__(self) -> "_DokuBrokenStub":
+                return self
+
+            async def __aexit__(self, *exc) -> bool:
+                return False
+
+            async def post(self, url, content=None, headers=None):
+                return _DokuBrokenBody()
+
+            async def get(self, url, headers=None):
+                return _DokuBrokenBody()
+
+        doku.httpx.AsyncClient = _DokuBrokenStub
+        try:
+            body_fault = ""
+            try:
+                await doku.DokuClient("BRN-1", "SK-1").create_payment("INV5", 1000)
+            except doku.DokuError as exc:
+                body_fault = str(exc)
+        finally:
+            doku.httpx.AsyncClient = original_doku_http
+        check(
+            "Tidak dapat menghubungi DOKU" in body_fault,
+            "koneksi DOKU terputus saat baca balasan jadi pesan ramah",
+        )
+
+        from handlers import common as common_handlers
+        from telegram.error import NetworkError as _TgNetworkError
+
+        class _FlagDb:
+            called = False
+
+            async def claim_event(self, key) -> bool:
+                _FlagDb.called = True
+                return True
+
+        class _FlagApplication:
+            bot_data = {"db": _FlagDb()}
+
+        class _FlagUpdate:
+            error = None
+            application = _FlagApplication()
+            bot = None
+
+        transient_context = _FlagUpdate()
+        transient_context.error = _TgNetworkError("httpx.ReadError: ")
+        await common_handlers.error_handler(None, transient_context)
+        check(
+            _FlagDb.called is False,
+            "gangguan jaringan Telegram tidak memicu alert admin",
+        )
+        real_context = _FlagUpdate()
+        real_context.error = ValueError("rusak")
+        await common_handlers.error_handler(None, real_context)
+        check(_FlagDb.called is True, "error nyata tetap dilaporkan ke admin")
+
         # ------------------------------------------------------ bendera & Instagram
         print("\n[11] Bendera negara nokos & kategori Instagram")
         check(flags.flag_for("indonesia") == "🇮🇩", "Indonesia → 🇮🇩")

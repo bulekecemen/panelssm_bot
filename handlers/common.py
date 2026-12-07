@@ -8,6 +8,7 @@ from collections import defaultdict, deque
 
 from telegram import Update
 from telegram.constants import ParseMode
+from telegram.error import NetworkError, TimedOut
 from telegram.ext import ApplicationHandlerStop, ContextTypes
 
 from admin import handle_admin_photo, handle_admin_text
@@ -18,6 +19,10 @@ from keyboards import admin_kb, menus, nokos_kb
 from services import chatlog
 
 logger = logging.getLogger(__name__)
+
+# Gangguan koneksi Telegram sesaat (bukan bug bot). Tidak perlu memicu alert
+# admin berulang; cukup dicatat di log.
+_TRANSIENT_ERRORS = (NetworkError, TimedOut)
 
 
  # Batas pesan masuk per pengguna (in-memory, per proses).
@@ -209,7 +214,13 @@ async def save_session(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
-    logger.error("Update menyebabkan error: %s", context.error, exc_info=context.error)
+    error = context.error
+    if isinstance(error, _TRANSIENT_ERRORS):
+        # NetworkError/TimedOut berasal dari koneksi ke Telegram (mis.
+        # ``NetworkError: httpx.ReadError``), bukan kesalahan logika bot.
+        logger.warning("Gangguan jaringan Telegram saat memproses update: %s", error)
+        return
+    logger.error("Update menyebabkan error: %s", error, exc_info=error)
     try:
         if isinstance(update, Update) and update.effective_message:
             await update.effective_message.reply_text(

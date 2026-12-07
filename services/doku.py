@@ -455,8 +455,14 @@ class DokuClient:
                 logger.warning("Gagal menghubungi DOKU: %s", exc)
                 raise DokuError(network_error) from exc
             _sync_clock(response)
+            try:
+                payload = _read_payload(response)
+            except httpx.HTTPError as exc:
+                # Koneksi bisa terputus saat body balasan sedang dibaca.
+                logger.warning("Gagal membaca balasan DOKU: %s", exc)
+                raise DokuError(network_error) from exc
             if attempt == 1:
-                message = _error_message(_read_payload(response), "")
+                message = _error_message(payload, "")
                 if is_timestamp_error(message) and abs(clock_offset() - offset_before) > 1:
                     logger.warning(
                         "Jam perangkat melenceng %.0f detik; request DOKU diulang",
