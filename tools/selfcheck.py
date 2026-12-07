@@ -980,6 +980,75 @@ async def run() -> None:
             "hapus semua riwayat chat tersimpan",
         )
 
+        # --------------------------------- struk transaksi lama (backfill)
+        print("\n[15] Backfill struk transaksi lama tanpa duplikasi")
+        legacy = await order_service.create_order(
+            db, user, service, 1000, "https://x.com/legacy", settings
+        )
+        legacy_id = int(legacy["id"])
+        await db.execute(
+            "UPDATE orders SET payment_status = 'paid', order_status = 'completed', "
+            "paid_at = ? WHERE id = ?",
+            (utc_iso(), legacy_id),
+        )
+        check(
+            await receipts.count_missing(db) >= 1,
+            "transaksi lama lunas tanpa struk terdeteksi",
+        )
+        photos_before = len(bot.photos)
+        backfill = await receipts.backfill_missing(bot, db, limit=50, notify=False)
+        check(
+            backfill["created"] >= 1 and backfill["failed"] == 0,
+            f"backfill membuat {backfill['created']} struk tanpa gagal",
+        )
+        legacy_receipt = await db.fetchone(
+            "SELECT * FROM receipts WHERE order_kind = 'smm' AND order_id = ?",
+            (legacy_id,),
+        )
+        check(legacy_receipt is not None, "struk transaksi lama tersimpan")
+        check(
+            len(bot.photos) == photos_before,
+            "backfill tidak mengirim foto ke pembeli/channel",
+        )
+        check(
+            str((legacy_receipt or {}).get("buyer_status")) == "skipped"
+            and str((legacy_receipt or {}).get("channel_status")) == "skipped",
+            "struk backfill ditandai tidak dikirim otomatis",
+        )
+        legacy_no = str((legacy_receipt or {}).get("receipt_no") or "")
+        again = await receipts.backfill_missing(bot, db, limit=50, notify=False)
+        check(again["created"] == 0, "backfill kedua tidak membuat struk baru")
+        check(
+            int(
+                await db.scalar(
+                    "SELECT COUNT(*) FROM receipts WHERE order_kind = 'smm' "
+                    "AND order_id = ?",
+                    (legacy_id,),
+                    default=0,
+                )
+            )
+            == 1,
+            "satu transaksi lama tetap satu struk",
+        )
+        kept = await db.fetchone(
+            "SELECT receipt_no, buyer_status, buyer_sent_at FROM receipts WHERE id = ?",
+            (int((legacy_receipt or {}).get("id") or 0),),
+        )
+        check(
+            kept is not None
+            and str(kept["receipt_no"]) == legacy_no
+            and kept["buyer_sent_at"] is None,
+            "struk lama tidak diubah oleh backfill ulang",
+        )
+        sent, _message = await receipts.resend_to_user(
+            bot, db, "smm", legacy_id, 555001
+        )
+        check(sent, "struk transaksi lama bisa dikirim dari menu riwayat")
+        check(
+            await receipts.count_missing(db) == 0,
+            "tidak ada transaksi lunas & selesai yang tertinggal",
+        )
+
         await db.close()
 
     print("\n" + "=" * 60)

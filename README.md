@@ -678,7 +678,7 @@ Tersedia pemeriksaan mandiri tanpa Telegram/internet:
 python tools/selfcheck.py
 ```
 
-Hasil pada build ini: **105 pemeriksaan lulus**, mencakup:
+Hasil pada build ini: **115 pemeriksaan lulus**, mencakup:
 
 - perhitungan markup, prioritas markup, harga manual, pembulatan ke atas;
 - validasi link & jumlah;
@@ -969,6 +969,17 @@ Struk dibuat otomatis **hanya** ketika `payment_status = paid` dan `order_status
 
 Struk dikirim ke **pembeli** dan, bila diaktifkan, ke **channel**. Pelanggan bisa membuka ulang struk dari **Riwayat Transaksi → detail → 🧾 Lihat Struk** (SMM) atau **Riwayat Nokos → detail → 🧾 Lihat Struk**.
 
+#### Membuat struk untuk transaksi lama
+
+Transaksi yang sudah `paid` + `completed` **sebelum** fitur struk aktif tidak punya baris `receipts`. Panel Admin → **🧾 Buat Struk Transaksi Lama** menampilkan jumlah transaksi tersebut, lalu tombol konfirmasi membuat struknya (maksimal 50 per sekali jalan; tekan lagi bila masih ada sisa).
+
+Mekanisme ini aman dijalankan berulang:
+
+- hanya baris yang benar-benar belum ada yang dibuat (`NOT EXISTS` + `UNIQUE(order_kind, order_id)`), jadi struk yang sudah ada tidak pernah diduplikasi dan nomornya tidak berubah;
+- syarat `paid` + `completed` diperiksa ulang oleh `receipts.issue()` untuk setiap transaksi;
+- struk lama **tidak dikirim otomatis** ke pembeli/channel (status pengiriman `skipped`) agar tidak menjadi spam; pembeli bisa membukanya sendiri dari menu riwayat;
+- setiap proses menulis audit `receipt_backfill` berisi jumlah dibuat/dilewati/gagal/sisa.
+
 ### 22.3 Mengatur channel Telegram
 
 Panel Admin → **📢 Pengaturan Channel Telegram**:
@@ -1030,6 +1041,7 @@ Yang dicatat adalah pesan masuk pengguna, layar/menu bot (dengan `message_id` bi
 | Risiko | Penjaga |
 |---|---|
 | Satu foto bukti diproses berulang | `attach_proof` hanya menerima status `pending_payment`; bukti kedua ditolak |
+| Struk ganda untuk transaksi lama | backfill memakai `NOT EXISTS` + `issue()` idempoten + `UNIQUE(order_kind, order_id)` |
 | Dua struk untuk satu transaksi | `receipts` UNIQUE(`order_kind`, `order_id`) + nomor struk unik |
 | Struk terkirim dua kali ke pembeli/channel | status `pending → sending → sent/failed` diklaim dengan UPDATE bersyarat |
 | Notifikasi pembayaran berulang | transisi status atomik + `claim_event()` untuk channel |
@@ -1048,10 +1060,11 @@ Yang dicatat adalah pesan masuk pengguna, layar/menu bot (dengan `message_id` bi
 8. Hapus chat satu pengguna → laporan jumlah pesan, data transaksi tetap ada.
 9. Hapus semua riwayat → backup dibuat, `orders/payments/receipts` tidak berubah.
 10. Panggil ulang verifikasi/struk → tidak ada pesan atau struk kedua.
+11. Panel Admin → 🧾 Buat Struk Transaksi Lama → struk transaksi lama dibuat, tombol yang sama ditekan dua kali tidak menambah struk.
 
 ### 22.8 Batasan yang jujur
 
-- Uji langsung ke Telegram/DOKU/5SIM membutuhkan token bot, kredensial DOKU, API key 5SIM, dan channel sungguhan; lingkungan pengembangan ini hanya memverifikasi lewat `python tools/selfcheck.py` (105 pemeriksaan) dan objek keyboard/DB, bukan aplikasi Telegram asli.
+- Uji langsung ke Telegram/DOKU/5SIM membutuhkan token bot, kredensial DOKU, API key 5SIM, dan channel sungguhan; lingkungan pengembangan ini hanya memverifikasi lewat `python tools/selfcheck.py` (115 pemeriksaan) dan objek keyboard/DB, bukan aplikasi Telegram asli.
 - Pembayaran DOKU diverifikasi lewat **Check Status API** resmi (polling tiap 60 detik + tombol Cek Status). Bot ini tidak menjalankan server HTTP webhook karena dijalankan dengan polling di Termux/VPS tanpa domain publik; jangan menganggap foto bukti sebagai pengganti verifikasi DOKU.
 - Telegram membatasi penghapusan pesan bot (48 jam). Pesan yang lebih lama tetap ada di chat pengguna meski baris database-nya sudah dihapus.
 - Perubahan channel hanya berlaku untuk transaksi **berikutnya**; struk lama yang sudah ditandai `skipped` tidak dikirim ulang ke channel baru.

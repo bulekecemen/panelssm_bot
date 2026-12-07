@@ -471,9 +471,19 @@ def _buyer_caption(data: Mapping[str, Any]) -> str:
 
 # --------------------------------------------------------------- pembuatan
 async def issue(
-    bot, db: Database, kind: str, order_id: int
+    bot,
+    db: Database,
+    kind: str,
+    order_id: int,
+    notify: bool = True,
 ) -> "dict[str, Any] | None":
-    """Buat struk sekali (idempoten) lalu kirim ke pembeli & channel."""
+    """Buat struk sekali (idempoten) lalu kirim ke pembeli & channel.
+
+    ``notify=False`` hanya membuat baris ``receipts`` tanpa mengirim apa pun
+    (dipakai untuk membuat struk transaksi lama). Status pengiriman disimpan
+    sebagai ``skipped`` supaya job retry tidak mengirimnya menyusul; pembeli
+    tetap bisa membukanya lewat menu riwayat.
+    """
 
     order = await _load_order(db, kind, order_id)
     if order is None:
@@ -511,13 +521,18 @@ async def issue(
             }
         )
         now = utc_iso()
+        initial_status = "pending" if notify else "skipped"
+        initial_error = (
+            None if notify else "Dibuat tanpa kirim otomatis (backfill)."
+        )
         new_id: "int | None" = None
         try:
             async with db.transaction() as conn:
                 cursor = await conn.execute(
                     "INSERT INTO receipts(receipt_no, order_kind, order_id, invoice, "
-                    "user_telegram_id, total, caption, buyer_caption, created_at, "
-                    "updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "user_telegram_id, total, caption, buyer_caption, buyer_status, "
+                    "channel_status, last_error, created_at, updated_at) "
+                    "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         receipt_no,
                         kind,
@@ -527,6 +542,9 @@ async def issue(
                         int(order.get("total_price") or 0),
                         caption,
                         buyer_caption,
+                        initial_status,
+                        initial_status,
+                        initial_error,
                         now,
                         now,
                     ),
@@ -548,8 +566,94 @@ async def issue(
             row = await db.fetchone("SELECT * FROM receipts WHERE id = ?", (new_id,))
     if row is None:
         return None
-    await deliver(bot, db, int(row["id"]))
+    if notify:
+        await deliver(bot, db, int(row["id"]))
     return await db.fetchone("SELECT * FROM receipts WHERE id = ?", (int(row["id"]),))
+
+
+# ------------------------------------------------- struk transaksi lama
+async def missing_orders(
+    db: Database, kind: "str | None" = None, limit: int = 100
+) -> "list[dict[str, Any]]":
+    """Pesanan lunas & selesai yang belum punya baris ``receipts``."""
+
+    kinds = [kind] if kind else ["smm", "nokos"]
+    found: "list[dict[str, Any]]" = []
+    for current in kinds:
+        table = "nokos_orders" if current == "nokos" else "orders"
+        rows = await db.fetchall(
+            f"SELECT t.id, t.invoice, t.created_at FROM {table} t "
+            "WHERE t.payment_status = 'paid' AND t.order_status = 'completed' "
+            "AND NOT EXISTS (SELECT 1 FROM receipts r "
+            "WHERE r.order_kind = ? AND r.order_id = t.id) "
+            "ORDER BY t.created_at ASC, t.id ASC LIMIT ?",
+            (current, int(limit)),
+        )
+        found.extend({"kind": current, **row} for row in rows)
+    found.sort(key=lambda item: (str(item.get("created_at") or ""), int(item["id"])))
+    return found[: int(limit)]
+
+
+async def count_missing(db: Database, kind: "str | None" = None) -> int:
+    """Jumlah transaksi lunas & selesai yang belum punya struk."""
+
+    total = 0
+    for current in [kind] if kind else ["smm", "nokos"]:
+        table = "nokos_orders" if current == "nokos" else "orders"
+        total += int(
+            await db.scalar(
+                f"SELECT COUNT(*) FROM {table} t "
+                "WHERE t.payment_status = 'paid' AND t.order_status = 'completed' "
+                "AND NOT EXISTS (SELECT 1 FROM receipts r "
+                "WHERE r.order_kind = ? AND r.order_id = t.id)",
+                (current,),
+                default=0,
+            )
+        )
+    return total
+
+
+async def backfill_missing(
+    bot,
+    db: Database,
+    limit: int = 50,
+    notify: bool = False,
+) -> "dict[str, int]":
+    """Buat struk untuk transaksi lama tanpa menduplikasi struk yang ada.
+
+    Aman dijalankan berulang: ``issue()`` memeriksa ulang syarat lunas &
+    selesai, dan ``UNIQUE(order_kind, order_id)`` menolak baris kedua. Bila
+    ``notify=False`` (bawaan) struk hanya disimpan agar tidak mengirim foto
+    lama ke pembeli/channel secara tiba-tiba.
+    """
+
+    rows = await missing_orders(db, limit=limit)
+    result = {"scanned": len(rows), "created": 0, "skipped": 0, "failed": 0}
+    for item in rows:
+        try:
+            receipt = await issue(
+                bot, db, str(item["kind"]), int(item["id"]), notify=notify
+            )
+        except Exception:  # noqa: BLE001 - satu transaksi gagal, lanjut
+            result["failed"] += 1
+            logger.exception(
+                "Backfill struk %s:%s gagal.", item["kind"], item["id"]
+            )
+            continue
+        if receipt is None:
+            result["skipped"] += 1
+        else:
+            result["created"] += 1
+    result["remaining"] = await count_missing(db)
+    if result["created"] or result["failed"]:
+        await db.audit(
+            None,
+            "receipt_backfill",
+            f"created={result['created']} skipped={result['skipped']} "
+            f"failed={result['failed']} notify={int(bool(notify))} "
+            f"remaining={result['remaining']}",
+        )
+    return result
 
 
 # ----------------------------------------------------------------- pengiriman

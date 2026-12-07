@@ -46,6 +46,7 @@ def admin_home() -> InlineKeyboardMarkup:
                 btn("⚙️ Pengaturan Bot", "adm:set", style="primary"),
             ],
             [btn("📢 Pengaturan Channel Telegram", "adm:ch", style="primary")],
+            [btn("🧾 Buat Struk Transaksi Lama", "adm:rbf", style="primary")],
             [btn("🧹 Kelola Chat Bot", "adm:chat", style="primary")],
             [
                 btn("🔵 Laporan Transaksi", "adm:report:30", style="primary"),
@@ -58,6 +59,16 @@ def admin_home() -> InlineKeyboardMarkup:
 
 def back_admin(data: str = "adm:home", label: str = "⬅️ Panel Admin") -> InlineKeyboardMarkup:
     return kb([[btn(label, data, style="primary")]])
+
+
+def receipt_backfill(count: int, confirm: bool = True) -> InlineKeyboardMarkup:
+    rows = []
+    if confirm and count > 0:
+        rows.append(
+            [btn(f"✅ Buat {min(int(count), 50)} Struk", "adm:rbf:do", style="success")]
+        )
+    rows.append([btn("⬅️ Panel Admin", "adm:home", style="primary")])
+    return kb(rows)
 
 
 def confirm_delete(back: str, confirm: str) -> InlineKeyboardMarkup:

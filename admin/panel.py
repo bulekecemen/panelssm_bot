@@ -24,6 +24,7 @@ from services import (
     notify,
     orders as order_service,
     pricing,
+    receipts,
 )
 from services.smm_api import ProviderError, get_adapter, mask_key
 from utils import helpers, validators
@@ -1238,6 +1239,68 @@ async def _test_doku_credentials(
     await helpers.render(update.callback_query, text, back)
 
 
+# ------------------------------------------------------- struk transaksi lama
+async def _show_receipt_backfill(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    execute: bool = False,
+) -> None:
+    db = get_db(context)
+    if not execute:
+        count = await receipts.count_missing(db)
+        if count == 0:
+            text = (
+                "🧾 <b>Struk Transaksi Lama</b>\n\n"
+                "Semua transaksi lunas & selesai sudah punya struk. "
+                "Tidak ada yang perlu dibuat."
+            )
+        else:
+            text = (
+                "🧾 <b>Struk Transaksi Lama</b>\n\n"
+                f"Ada <b>{count}</b> transaksi lunas & selesai yang belum punya "
+                "struk.\n\n"
+                "Mekanisme ini aman:\n"
+                "• hanya membuat baris <code>receipts</code> yang belum ada;\n"
+                "• <code>UNIQUE(order_kind, order_id)</code> + nomor struk unik "
+                "mencegah duplikasi;\n"
+                "• struk yang sudah ada tidak diubah;\n"
+                "• tidak mengirim foto struk otomatis ke pembeli/channel "
+                "(mencegah spam).\n\n"
+                "Pembeli tetap bisa membukanya lewat "
+                "<b>Riwayat Transaksi → Lihat Struk</b>. "
+                "Maksimal 50 struk per sekali jalan."
+            )
+        await helpers.render(
+            update.callback_query, text, admin_kb.receipt_backfill(count)
+        )
+        return
+
+    result = await receipts.backfill_missing(context.bot, db, limit=50, notify=False)
+    lines = [
+        "✅ <b>Laporan Pembuatan Struk</b>",
+        "",
+        f"Transaksi diperiksa: <b>{result['scanned']}</b>",
+        f"Struk dibuat: <b>{result['created']}</b>",
+        f"Dilewati (sudah ada/tidak memenuhi syarat): <b>{result['skipped']}</b>",
+        f"Gagal: <b>{result['failed']}</b>",
+        f"Sisa transaksi tanpa struk: <b>{result['remaining']}</b>",
+        "",
+    ]
+    if result["remaining"] > 0:
+        lines.append(
+            "Tekan tombol di bawah sekali lagi untuk memproses 50 transaksi "
+            "berikutnya."
+        )
+    else:
+        lines.append("Semua transaksi lama yang memenuhi syarat sudah punya struk.")
+    lines.append("Tidak ada struk yang dikirim otomatis pada proses ini.")
+    await helpers.render(
+        update.callback_query,
+        "\n".join(lines),
+        admin_kb.receipt_backfill(result["remaining"]),
+    )
+
+
 # ------------------------------------------------------------------- router
 async def cb_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
@@ -1281,6 +1344,12 @@ async def _route(
         from admin import channel_panel
 
         await channel_panel.route(update, context, section, args)
+        return
+
+    if section == "rbf":
+        await _show_receipt_backfill(
+            update, context, execute=bool(args and args[0] == "do")
+        )
         return
 
     if section == "proof" and args and args[0].isdigit():
