@@ -42,7 +42,7 @@ async def _show(update: Update, text: str, kb=None) -> None:
     """Tampilkan layar dari callback maupun dari pesan teks admin."""
 
     if update.callback_query is not None:
-        await _show(update, text, kb)
+        await helpers.render(update.callback_query, text, kb)
     else:
         await _reply(update, text, kb)
 
