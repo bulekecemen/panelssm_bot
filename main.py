@@ -31,7 +31,7 @@ from config import (
 from admin import admin_entry, cb_admin
 from database import open_database
 from handlers import common, nokos as nokos_handlers, user as user_handlers
-from services import chatlog
+from services import chatlog, receipts as receipts_service
 from services.jobs import setup_jobs
 from utils.logger import setup_logging
 
@@ -53,6 +53,17 @@ async def post_init(application: Application) -> None:
     application.bot_data["db"] = db
     # Pesan keluar dari services.notify ikut dicatat di tabel chat_logs.
     chatlog.bind(db)
+
+    # Struk dikirim sebagai gambar PNG. Hosting seperti Pterodactyl hanya
+    # memasang dependensi sekali, jadi Pillow bisa belum ada walau sudah
+    # tercantum di requirements.txt: coba pasang sekali di sini.
+    loop = asyncio.get_running_loop()
+    pillow_ready = await loop.run_in_executor(None, receipts_service.ensure_pillow)
+    if not pillow_ready:
+        logger.error(
+            "Struk akan dikirim sebagai teks: Pillow tidak tersedia. Jalankan "
+            "pip install -r requirements.txt lalu restart bot."
+        )
 
     try:
         await application.bot.set_my_commands(COMMANDS)

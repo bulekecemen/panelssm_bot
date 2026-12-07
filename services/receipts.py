@@ -13,8 +13,11 @@ Aturan:
 from __future__ import annotations
 
 import asyncio
+import importlib
 import logging
 import re
+import subprocess
+import sys
 from io import BytesIO
 from pathlib import Path
 from typing import Any, Mapping
@@ -35,14 +38,34 @@ from utils.helpers import (
     utc_iso,
 )
 
-try:  # Pillow opsional agar bot tetap jalan bila belum terpasang.
-    from PIL import Image, ImageDraw, ImageFont
-
-    PILLOW_AVAILABLE = True
-except Exception:  # noqa: BLE001 - ImportError / library rusak
-    PILLOW_AVAILABLE = False
-
 logger = logging.getLogger(__name__)
+
+# Pillow dimuat lewat fungsi supaya bisa dicoba ulang setelah dipasang otomatis.
+Image = ImageDraw = ImageFont = None  # type: ignore[assignment]
+PILLOW_AVAILABLE = False
+PILLOW_PACKAGE = "pillow==11.3.0"
+
+
+def load_pillow() -> bool:
+    """Muat Pillow; True bila gambar struk bisa dibuat."""
+
+    global Image, ImageDraw, ImageFont, PILLOW_AVAILABLE
+    try:
+        from PIL import Image as _Image
+        from PIL import ImageDraw as _ImageDraw
+        from PIL import ImageFont as _ImageFont
+    except Exception:  # noqa: BLE001 - ImportError / library rusak
+        Image = ImageDraw = ImageFont = None  # type: ignore[assignment]
+        PILLOW_AVAILABLE = False
+        return False
+    Image = _Image  # type: ignore[assignment]
+    ImageDraw = _ImageDraw  # type: ignore[assignment]
+    ImageFont = _ImageFont  # type: ignore[assignment]
+    PILLOW_AVAILABLE = True
+    return True
+
+
+PILLOW_AVAILABLE = load_pillow()
 
 MAX_ATTEMPTS = 8
 STALE_SENDING_MINUTES = 15
@@ -74,6 +97,53 @@ _FONT_CACHE: "dict[tuple[str, int], Any]" = {}
 
 class ReceiptError(RuntimeError):
     """Gagal membuat gambar struk."""
+
+
+def ensure_pillow(auto_install: bool = True) -> bool:
+    """Pastikan Pillow siap dipakai untuk struk gambar.
+
+    Di hosting (mis. Pterodactyl) folder ``deps`` bisa dibuat sebelum fitur
+    struk ada sehingga ``pillow`` di ``requirements.txt`` tidak pernah ikut
+    terpasang. Bila itu terjadi, Pillow dicoba dipasang sekali di sini supaya
+    struk kembali dikirim sebagai gambar, bukan teks.
+    """
+
+    if PILLOW_AVAILABLE or load_pillow():
+        return True
+    logger.warning(
+        "Pillow belum terpasang: struk akan dikirim sebagai teks sampai "
+        "Pillow tersedia."
+    )
+    if not auto_install:
+        return False
+    logger.info("Mencoba memasang Pillow otomatis (%s)...", PILLOW_PACKAGE)
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "pip", "install", "--no-cache-dir", PILLOW_PACKAGE],
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+        )
+    except Exception as exc:  # noqa: BLE001 - pip tidak ada / timeout
+        logger.error("Pemasangan otomatis Pillow gagal: %s", exc)
+        return False
+    if result.returncode != 0:
+        lines = (result.stderr or result.stdout or "").strip().splitlines()
+        logger.error(
+            "Pemasangan otomatis Pillow gagal (exit %s): %s",
+            result.returncode,
+            lines[-1] if lines else "tanpa pesan",
+        )
+        return False
+    importlib.invalidate_caches()
+    for name in [key for key in list(sys.modules) if key == "PIL" or key.startswith("PIL.")]:
+        sys.modules.pop(name, None)
+    if load_pillow():
+        logger.info("Pillow berhasil dipasang: struk gambar aktif.")
+        return True
+    logger.error("Pillow sudah dipasang tetapi tetap gagal diimpor.")
+    return False
 
 
 # --------------------------------------------------------------- angka & teks
@@ -207,6 +277,40 @@ def _dashed(draw, y: int, x1: int, x2: int, color: str = PALETTE["line"]) -> Non
         x += dash + gap
 
 
+def _text(draw, xy, text, font, fill, anchor: str = "la") -> None:
+    """Tulis teks dengan anchor; aman untuk font bitmap Pillow lama.
+
+    ``anchor`` hanya didukung font TrueType/OpenType. Bila font bitmap dipakai
+    (Pillow lama tanpa file font sistem), posisi dihitung manual dari ukuran
+    teks supaya pembuatan struk tidak gagal dan hasilnya tetap rapi.
+    """
+
+    writer = draw.text
+    try:
+        writer(xy, text, font=font, fill=fill, anchor=anchor)
+        return
+    except (TypeError, ValueError):
+        pass
+    try:
+        bbox = draw.textbbox((0, 0), text, font=font)
+    except Exception:  # noqa: BLE001 - Pillow sangat lama
+        bbox = (0, 0, 0, 0)
+    width = bbox[2] - bbox[0]
+    height = bbox[3] - bbox[1]
+    label = str(anchor or "la")
+    horizontal = label[0]
+    vertical = label[1] if len(label) > 1 else "a"
+    x = float(xy[0])
+    y = float(xy[1])
+    if horizontal == "m":
+        x -= width / 2
+    elif horizontal == "r":
+        x -= width
+    if vertical == "m":
+        y -= height / 2
+    writer((x - bbox[0], y - bbox[1]), text, font=font, fill=fill)
+
+
 # ---------------------------------------------------------------- gambar PNG
 def build_receipt_png(data: Mapping[str, Any]) -> bytes:
     """Gambar struk kasir modern di atas kertas putih (gaya Canva).
@@ -216,8 +320,11 @@ def build_receipt_png(data: Mapping[str, Any]) -> bytes:
     Ukuran lebar 760 px dengan tinggi mengikuti isi (potret).
     """
 
-    if not PILLOW_AVAILABLE:
-        raise ReceiptError("Pillow belum terpasang. Jalankan: pip install pillow")
+    if not PILLOW_AVAILABLE and not load_pillow():
+        raise ReceiptError(
+            "Pillow belum terpasang sehingga gambar struk tidak bisa dibuat. "
+            "Jalankan: pip install -r requirements.txt"
+        )
 
     width = 760
     margin = 52
@@ -299,15 +406,15 @@ def build_receipt_png(data: Mapping[str, Any]) -> bytes:
         [margin, y, margin + logo, y + logo], radius=16, fill=accent
     )
     initial = next((ch for ch in store if ch.isalnum()), "P").upper()
-    draw.text(
+    _text(draw, 
         (margin + logo / 2, y + logo / 2),
         initial,
         font=_font(26, bold=True),
         fill="#FFFFFF",
         anchor="mm",
     )
-    draw.text((margin + logo + 18, y + 6), store.upper(), font=f_brand, fill=PALETTE["ink"], anchor="la")
-    draw.text(
+    _text(draw, (margin + logo + 18, y + 6), store.upper(), font=f_brand, fill=PALETTE["ink"], anchor="la")
+    _text(draw, 
         (margin + logo + 18, y + 46),
         subtitle,
         font=f_sub,
@@ -323,10 +430,10 @@ def build_receipt_png(data: Mapping[str, Any]) -> bytes:
 
     # -------------------------------------------------------------- metadata
     for label, lines, row_h in meta_layout:
-        draw.text((margin, y + 6), label, font=f_label, fill=PALETTE["muted"], anchor="la")
+        _text(draw, (margin, y + 6), label, font=f_label, fill=PALETTE["muted"], anchor="la")
         line_y = y + 3
         for line in lines:
-            draw.text(
+            _text(draw, 
                 (width - margin, line_y),
                 line,
                 font=f_meta,
@@ -338,22 +445,22 @@ def build_receipt_png(data: Mapping[str, Any]) -> bytes:
 
     # ------------------------------------------------------ rincian pesanan
     y += 20
-    draw.text((margin, y), "RINCIAN PESANAN", font=f_section, fill=accent, anchor="la")
+    _text(draw, (margin, y), "RINCIAN PESANAN", font=f_section, fill=accent, anchor="la")
     y += 26 + 10
 
     for name_lines, detail_lines, amount, row_h in item_layout:
         line_y = y
         for line in name_lines:
-            draw.text(
+            _text(draw, 
                 (margin, line_y), line, font=f_item, fill=PALETTE["ink"], anchor="la"
             )
             line_y += 26
         for line in detail_lines:
-            draw.text(
+            _text(draw, 
                 (margin, line_y), line, font=f_small, fill=PALETTE["muted"], anchor="la"
             )
             line_y += 20
-        draw.text(
+        _text(draw, 
             (width - margin, y),
             amount,
             font=f_value,
@@ -366,8 +473,8 @@ def build_receipt_png(data: Mapping[str, Any]) -> bytes:
     y += 16
     _dashed(draw, y, margin, width - margin, PALETTE["line"])
     y += 22
-    draw.text((margin, y + 12), "TOTAL", font=f_total_label, fill=PALETTE["muted"], anchor="la")
-    draw.text(
+    _text(draw, (margin, y + 12), "TOTAL", font=f_total_label, fill=PALETTE["muted"], anchor="la")
+    _text(draw, 
         (width - margin, y),
         str(data.get("total") or "-"),
         font=f_total,
@@ -380,8 +487,8 @@ def build_receipt_png(data: Mapping[str, Any]) -> bytes:
     y += 14
     _dashed(draw, y, margin, width - margin, PALETTE["line"])
     y += 22
-    draw.text((margin, y + 2), "Pembayaran", font=f_label, fill=PALETTE["muted"], anchor="la")
-    draw.text(
+    _text(draw, (margin, y + 2), "Pembayaran", font=f_label, fill=PALETTE["muted"], anchor="la")
+    _text(draw, 
         (margin, y + 22),
         str(data.get("method") or "Transfer Manual"),
         font=f_value,
@@ -395,7 +502,7 @@ def build_receipt_png(data: Mapping[str, Any]) -> bytes:
         radius=17,
         fill=PALETTE["green"],
     )
-    draw.text(
+    _text(draw, 
         (width - margin - badge_w / 2, y + 25),
         badge_text,
         font=f_chip,
@@ -405,8 +512,8 @@ def build_receipt_png(data: Mapping[str, Any]) -> bytes:
     y += 58
 
     # ------------------------------------------------------------ ID pesanan
-    draw.text((margin, y + 8), "ID Pesanan", font=f_label, fill=PALETTE["muted"], anchor="la")
-    draw.text(
+    _text(draw, (margin, y + 8), "ID Pesanan", font=f_label, fill=PALETTE["muted"], anchor="la")
+    _text(draw, 
         (width - margin, y + 5),
         str(data.get("order_id") or "-"),
         font=f_value,
@@ -433,14 +540,14 @@ def build_receipt_png(data: Mapping[str, Any]) -> bytes:
         index += 1
     y += 50 + 18
 
-    draw.text(
+    _text(draw, 
         (width / 2, y),
         "Terima kasih telah berbelanja!",
         font=f_foot_bold,
         fill=PALETTE["ink"],
         anchor="ma",
     )
-    draw.text(
+    _text(draw, 
         (width / 2, y + 22),
         "Pesanan diproses otomatis setelah pembayaran terkonfirmasi",
         font=f_foot,
@@ -847,6 +954,29 @@ async def _dead_letter_alert(
         logger.debug("Gagal mengirim dead-letter alert.", exc_info=True)
 
 
+async def _image_failed_alert(
+    bot, db: Database, receipt_no: str, reason: str
+) -> None:
+    """Beri tahu admin sekali sehari bila gambar struk tidak bisa dibuat."""
+
+    try:
+        key = f"receipt:image-alert:{now_utc().strftime('%Y%m%d')}"
+        if not await db.claim_event(key):
+            return
+        await notify_service.notify_admins(
+            bot,
+            "⚠️ <b>Struk gambar gagal dibuat</b>\n\n"
+            f"No. Struk: <code>{receipt_no}</code>\n"
+            f"Penyebab: <code>{esc(reason or 'tanpa pesan')[:200]}</code>\n\n"
+            "Struk sementara dikirim sebagai teks. Jalankan "
+            "<code>pip install -r requirements.txt</code> di server "
+            "(atau <b>Reinstall Server</b> di panel Pterodactyl) lalu restart "
+            "bot agar struk gambar aktif kembali.",
+        )
+    except Exception:  # noqa: BLE001
+        logger.debug("Gagal mengirim peringatan gambar struk.", exc_info=True)
+
+
 async def deliver(bot, db: Database, receipt_id: int) -> bool:
     """Kirim struk yang belum terkirim. Aman dipanggil berulang."""
 
@@ -869,25 +999,34 @@ async def deliver(bot, db: Database, receipt_id: int) -> bool:
     )
     if need_buyer or need_channel:
         png = None
+        png_error = ""
         for attempt in range(3):
             try:
                 png = build_receipt_png(data)
                 break
             except Exception as exc:  # noqa: BLE001 - dicoba ulang
+                png_error = str(exc) or exc.__class__.__name__
                 logger.warning(
                     "Gagal membuat struk %s (percobaan %s): %s",
                     row["receipt_no"],
                     attempt + 1,
-                    exc,
+                    png_error,
                 )
                 await asyncio.sleep(0.4 * (attempt + 1))
         if png is None:
-            # Jangan biarkan order lunas tanpa catatan: kirim struk teks.
-            await db.audit(None, "receipt_image_failed", str(row["receipt_no"]))
-            logger.warning(
-                "Gambar struk %s gagal dibuat; memakai struk teks.",
-                row["receipt_no"],
+            # Jangan biarkan order lunas tanpa catatan: kirim struk teks, lalu
+            # beri tahu admin sekali sehari supaya penyebabnya bisa diperbaiki.
+            await db.audit(
+                None,
+                "receipt_image_failed",
+                f"{row['receipt_no']}: {png_error[:200]}",
             )
+            logger.warning(
+                "Gambar struk %s gagal dibuat (%s); memakai struk teks.",
+                row["receipt_no"],
+                png_error or "tanpa pesan",
+            )
+            await _image_failed_alert(bot, db, str(row["receipt_no"]), png_error)
 
     buyer_ok = str(row["buyer_status"]) == "sent"
     channel_ok = str(row["channel_status"]) in ("sent", "skipped")
@@ -1118,6 +1257,14 @@ async def resend_to_user(
         if order is None:
             return False, "Pesanan untuk struk ini tidak ditemukan."
         data = await _build_data(db, kind, order, str(row["receipt_no"]))
+        if not PILLOW_AVAILABLE and not load_pillow():
+            await bot.send_message(
+                chat_id=chat_id,
+                text=clip_html_text(render_text_receipt(data), 3800),
+                parse_mode=ParseMode.HTML,
+                disable_web_page_preview=True,
+            )
+            return True, "Struk dikirim sebagai teks (Pillow belum terpasang)."
         png = build_receipt_png(data)
         await bot.send_photo(
             chat_id=chat_id,

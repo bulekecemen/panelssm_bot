@@ -1044,6 +1044,22 @@ CHANNEL_ID=-100xxxxxxxxxx     # cadangan channel bila belum diatur dari panel
 
 Folder `receipts/` dibuat otomatis saat bot mulai dan isinya diabaikan Git. Gambar struk dikirim sebagai byte di memori sehingga tidak menumpuk di disk.
 
+#### Bila struk terkirim sebagai teks, bukan gambar
+
+Struk teks hanya cadangan ketika gambar PNG gagal dibuat, dan penyebab paling
+umum adalah **Pillow belum terpasang** di server. Di Pterodactyl, Startup
+Command egg hanya memasang dependensi saat folder `deps/` belum ada, sehingga
+paket baru seperti `pillow` tidak ikut terpasang pada server yang sudah lama
+berjalan.
+
+1. Pastikan paket terpasang: `pip install -r requirements.txt` (atau `pip install pillow==11.3.0`).
+2. Cara tercepat dari panel: **Reinstall Server**, atau hapus folder `deps/` lalu tekan **Start**.
+3. Bot juga mencoba memasang Pillow otomatis saat start. Bila gagal, admin menerima satu pesan per hari berisi penyebabnya dan struk tetap dikirim sebagai teks.
+
+Setiap kegagalan gambar dicatat di audit log sebagai `receipt_image_failed`
+beserta pesan errornya, dan log bot menampilkan baris `Gambar struk … gagal
+dibuat (…)`.
+
 #### Membuat struk untuk transaksi lama
 
 Transaksi yang sudah `paid` + `completed` **sebelum** fitur struk aktif tidak punya baris `receipts`. Panel Admin → **🧾 Buat Struk Transaksi Lama** menampilkan jumlah transaksi tersebut, lalu tombol konfirmasi membuat struknya (maksimal 50 per sekali jalan; tekan lagi bila masih ada sisa).

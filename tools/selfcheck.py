@@ -1329,6 +1329,24 @@ async def run() -> None:
                 }
             )
             check(sample[:8] == b"\x89PNG\r\n\x1a\n", "gambar struk valid berformat PNG")
+            check(
+                receipts.ensure_pillow(auto_install=False),
+                "ensure_pillow melaporkan Pillow siap dipakai",
+            )
+            probe = receipts.Image.new("RGB", (60, 24), "#FFFFFF")
+            probe_draw = receipts.ImageDraw.Draw(probe)
+            receipts._text(
+                probe_draw,
+                (30, 12),
+                "Uji",
+                receipts._font(12),
+                "#000000",
+                anchor="bad",
+            )
+            check(
+                len({probe.getpixel((x, y)) for x in range(60) for y in range(24)}) > 1,
+                "teks struk tetap tergambar walau font tidak mendukung anchor",
+            )
         else:
             check(False, "Pillow belum terpasang sehingga struk PNG tidak dibuat")
         pending_order = await order_service.create_order(
@@ -2355,6 +2373,15 @@ async def run() -> None:
         check(
             any("LUNAS" in str(item.get("text") or "") for item in bot.sent),
             "struk teks cadangan memuat status LUNAS",
+        )
+        image_audit = await db.fetchone(
+            "SELECT detail FROM audit_log WHERE action = 'receipt_image_failed' "
+            "ORDER BY id DESC LIMIT 1"
+        )
+        check(
+            image_audit is not None
+            and "uji gambar gagal" in str(image_audit["detail"]),
+            "penyebab gagal gambar struk tercatat di audit log",
         )
 
         await db.close()
