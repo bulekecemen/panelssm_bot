@@ -180,12 +180,20 @@ async def services_in_category(db: Database, category_id: int) -> "list[dict[str
     )
 
 
-INSTAGRAM_KEYWORD = "instagram"
+# Platform yang diprioritaskan di daftar layanan (urutan sesuai dict).
+PLATFORMS: "dict[str, dict[str, str]]" = {
+    "ig": {"label": "Instagram", "emoji": "📸", "keyword": "instagram"},
+    "tt": {"label": "TikTok", "emoji": "🎵", "keyword": "tiktok"},
+    "tg": {"label": "Telegram", "emoji": "✈️", "keyword": "telegram"},
+    "wa": {"label": "WhatsApp", "emoji": "💬", "keyword": "whatsapp"},
+}
+INSTAGRAM_KEYWORD = PLATFORMS["ig"]["keyword"]
 
 
-async def instagram_categories(db: Database) -> "list[dict[str, Any]]":
-    """Sub-kategori Instagram (Followes, Likes, Views, …) dari data API."""
+async def platform_categories(db: Database, keyword: str) -> "list[dict[str, Any]]":
+    """Sub-kategori yang menyebut platform tertentu (Followes, Likes, Views, …)."""
 
+    like = f"%{keyword}%"
     return await db.fetchall(
         """
         SELECT c.id, c.name, COUNT(s.id) AS total
@@ -197,13 +205,14 @@ async def instagram_categories(db: Database) -> "list[dict[str, Any]]":
         GROUP BY c.id
         ORDER BY c.name COLLATE NOCASE ASC
         """,
-        (f"%{INSTAGRAM_KEYWORD}%", f"%{INSTAGRAM_KEYWORD}%"),
+        (like, like),
     )
 
 
-async def instagram_services(db: Database) -> "list[dict[str, Any]]":
-    """Seluruh layanan Instagram lintas kategori, diambil dari katalog API."""
+async def platform_services(db: Database, keyword: str) -> "list[dict[str, Any]]":
+    """Seluruh layanan satu platform lintas kategori."""
 
+    like = f"%{keyword}%"
     return await db.fetchall(
         SERVICE_SELECT
         + """
@@ -211,8 +220,20 @@ async def instagram_services(db: Database) -> "list[dict[str, Any]]":
           AND (LOWER(c.name) LIKE ? OR LOWER(s.name) LIKE ?)
         ORDER BY c.name COLLATE NOCASE ASC, s.name COLLATE NOCASE ASC
         """,
-        (f"%{INSTAGRAM_KEYWORD}%", f"%{INSTAGRAM_KEYWORD}%"),
+        (like, like),
     )
+
+
+async def instagram_categories(db: Database) -> "list[dict[str, Any]]":
+    """Sub-kategori Instagram (Followes, Likes, Views, …) dari data API."""
+
+    return await platform_categories(db, INSTAGRAM_KEYWORD)
+
+
+async def instagram_services(db: Database) -> "list[dict[str, Any]]":
+    """Seluruh layanan Instagram lintas kategori, diambil dari katalog API."""
+
+    return await platform_services(db, INSTAGRAM_KEYWORD)
 
 
 async def get_service(db: Database, service_id: int) -> "dict[str, Any] | None":

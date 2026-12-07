@@ -103,7 +103,7 @@ def register_handlers(application: Application) -> None:
     )
     application.add_handler(
         CallbackQueryHandler(
-            user_handlers.cb_catalog, pattern=r"^(cat|ig|c|s|d|buy|srch):"
+            user_handlers.cb_catalog, pattern=r"^(cat|ig|pf|c|s|d|buy|srch):"
         )
     )
     application.add_handler(

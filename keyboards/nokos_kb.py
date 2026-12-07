@@ -13,17 +13,17 @@ def countries(
     rows_data: Sequence[Mapping[str, Any]], page: int, pages: int, offset: int
 ) -> InlineKeyboardMarkup:
     rows = [
-        [btn(f"🌍 {row['label']}", f"nks:cs:{offset + index}")]
+        [btn(f"🌍 {row['label']}", f"nks:cs:{offset + index}", style="success")]
         for index, row in enumerate(rows_data)
     ]
     nav: "list[InlineKeyboardButton]" = []
     if page > 0:
-        nav.append(btn("⬅️", f"nks:cp:{page - 1}"))
+        nav.append(btn("⬅️", f"nks:cp:{page - 1}", style="success"))
     if page < pages - 1:
-        nav.append(btn("➡️", f"nks:cp:{page + 1}"))
+        nav.append(btn("➡️", f"nks:cp:{page + 1}", style="success"))
     if nav:
         rows.append(nav)
-    rows.append([btn("🏠 Menu Utama", "m:home")])
+    rows.append([btn("🏠 Menu Utama", "m:home", style="success")])
     return kb(rows)
 
 
@@ -31,20 +31,20 @@ def products(
     rows_data: Sequence[Mapping[str, Any]], page: int, pages: int
 ) -> InlineKeyboardMarkup:
     rows = [
-        [btn(f"{row['name']} — {row['price_text']}", f"nks:ps:{row['index']}")]
+        [btn(f"{row['name']} — {row['price_text']}", f"nks:ps:{row['index']}", style="success")]
         for row in rows_data
     ]
     nav: "list[InlineKeyboardButton]" = []
     if page > 0:
-        nav.append(btn("⬅️", f"nks:pp:{page - 1}"))
+        nav.append(btn("⬅️", f"nks:pp:{page - 1}", style="success"))
     if page < pages - 1:
-        nav.append(btn("➡️", f"nks:pp:{page + 1}"))
+        nav.append(btn("➡️", f"nks:pp:{page + 1}", style="success"))
     if nav:
         rows.append(nav)
     rows.append(
         [
-            btn("🔍 Cari Produk", "nks:f"),
-            btn("⬅️ Ganti Negara", "nks:home"),
+            btn("🔍 Cari Produk", "nks:f", style="success"),
+            btn("⬅️ Ganti Negara", "nks:home", style="success"),
         ]
     )
     return kb(rows)
@@ -53,11 +53,11 @@ def products(
 def operators(rows_data: Sequence[Mapping[str, Any]]) -> InlineKeyboardMarkup:
     rows: "list[list[InlineKeyboardButton]]" = []
     for row in rows_data:
-        rows.append([btn(f"{row['label']} — {row['price_text']}", f"nks:os:{row['index']}")])
+        rows.append([btn(f"{row['label']} — {row['price_text']}", f"nks:os:{row['index']}", style="success")])
     rows.append(
         [
-            btn("⬅️ Ganti Layanan", "nks:pp:0"),
-            btn("🏠 Menu Utama", "m:home"),
+            btn("⬅️ Ganti Layanan", "nks:pp:0", style="success"),
+            btn("🏠 Menu Utama", "m:home", style="success"),
         ]
     )
     return kb(rows)
@@ -68,7 +68,7 @@ def summary() -> InlineKeyboardMarkup:
         [
             [btn("🟢 Buat Pesanan", "nks:mk", style="success")],
             [
-                btn("⬅️ Ganti Operator", "nks:o", style="primary"),
+                btn("⬅️ Ganti Operator", "nks:o", style="success"),
                 btn("🔴 Batal", "nks:home", style="danger"),
             ],
         ]
@@ -95,7 +95,7 @@ def payment_methods(
                 btn(
                     f"💳 {row['label']}",
                     f"nks:pm:{order_id}:{row['id']}",
-                    style="primary",
+                    style="success",
                 )
             ]
             for row in methods
@@ -105,8 +105,8 @@ def payment_methods(
         rows.append([btn("📞 Hubungi Admin", "m:contact", style="danger")])
     rows.append(
         [
-            btn("🔎 Detail Pesanan", f"nks:od:{order_id}", style="primary"),
-            btn("🏠 Menu", "m:home", style="primary"),
+            btn("🔎 Detail Pesanan", f"nks:od:{order_id}", style="success"),
+            btn("🏠 Menu", "m:home", style="success"),
         ]
     )
     return kb(rows)
@@ -118,15 +118,15 @@ def order_actions(
     rows: "list[list[InlineKeyboardButton]]" = []
     actions: "list[InlineKeyboardButton]" = []
     if can_refresh:
-        actions.append(btn("🔄 Cek SMS", f"nks:ck:{order_id}", style="primary"))
+        actions.append(btn("🔄 Cek SMS", f"nks:ck:{order_id}", style="success"))
     if can_finish:
         actions.append(btn("🟢 Selesai", f"nks:fin:{order_id}", style="success"))
     if actions:
         rows.append(actions)
     rows.append(
         [
-            btn("🧾 Riwayat Nokos", "nks:hist:0", style="primary"),
-            btn("🏠 Menu", "m:home", style="primary"),
+            btn("🧾 Riwayat Nokos", "nks:hist:0", style="success"),
+            btn("🏠 Menu", "m:home", style="success"),
         ]
     )
     return kb(rows)
@@ -141,17 +141,17 @@ def order_detail(
     rows: "list[list[InlineKeyboardButton]]" = []
     actions: "list[InlineKeyboardButton]" = []
     if can_pay:
-        actions.append(btn("💳 Info Pembayaran", f"nks:pay:{order_id}"))
+        actions.append(btn("💳 Info Pembayaran", f"nks:pay:{order_id}", style="success"))
     if can_refresh:
-        actions.append(btn("🔄 Cek SMS", f"nks:ck:{order_id}"))
+        actions.append(btn("🔄 Cek SMS", f"nks:ck:{order_id}", style="success"))
     if can_finish:
-        actions.append(btn("✅ Selesai", f"nks:fin:{order_id}"))
+        actions.append(btn("✅ Selesai", f"nks:fin:{order_id}", style="success"))
     if actions:
         rows.append(actions)
     rows.append(
         [
-            btn("🧾 Riwayat Nokos", "nks:hist:0"),
-            btn("🏠 Menu", "m:home"),
+            btn("🧾 Riwayat Nokos", "nks:hist:0", style="success"),
+            btn("🏠 Menu", "m:home", style="success"),
         ]
     )
     return kb(rows)
@@ -161,24 +161,24 @@ def history(
     rows_data: Sequence[Mapping[str, Any]], page: int, pages: int
 ) -> InlineKeyboardMarkup:
     rows = [
-        [btn(f"{row['invoice']} • {row['headline']}", f"nks:od:{row['id']}")]
+        [btn(f"{row['invoice']} • {row['headline']}", f"nks:od:{row['id']}", style="success")]
         for row in rows_data
     ]
     nav: "list[InlineKeyboardButton]" = []
     if page > 0:
-        nav.append(btn("⬅️", f"nks:hist:{page - 1}"))
+        nav.append(btn("⬅️", f"nks:hist:{page - 1}", style="success"))
     if page < pages - 1:
-        nav.append(btn("➡️", f"nks:hist:{page + 1}"))
+        nav.append(btn("➡️", f"nks:hist:{page + 1}", style="success"))
     if nav:
         rows.append(nav)
     rows.append(
         [
-            btn("📱 Nokos Baru", "nks:home"),
-            btn("🏠 Menu Utama", "m:home"),
+            btn("📱 Nokos Baru", "nks:home", style="success"),
+            btn("🏠 Menu Utama", "m:home", style="success"),
         ]
     )
     return kb(rows)
 
 
 def back_home(label: str = "⬅️ Kembali", data: str = "nks:home") -> InlineKeyboardMarkup:
-    return kb([[btn(label, data), btn("🏠 Menu", "m:home")]])
+    return kb([[btn(label, data, style="success"), btn("🏠 Menu", "m:home", style="success")]])

@@ -44,7 +44,8 @@ Bot Telegram profesional untuk berjualan layanan **SMM Panel** (followers, likes
 | Pembelian | Kategori → layanan → detail → link target → jumlah → validasi → ringkasan → konfirmasi → invoice |
 | Nokos | Nomor virtual via API 5SIM: negara → layanan → operator → invoice → verifikasi admin → nomor dibeli otomatis → kode SMS dipantau (lihat [bagian 20](#20-layanan-nokos-nomor-virtual-5sim)) |
 | Bendera negara | Setiap negara 5SIM diberi emoji bendera menurut ISO 3166-1 alpha-2 (`utils/flags.py`); kode tak dikenal memakai 🌐 |
-| Instagram | Tombol 📸 Instagram mengelompokkan seluruh layanan Instagram dari API: sub-kategori (Followers, Likes, Views, …) + daftar gabungan dengan pagination |
+| Platform | Empat tombol hijau di paling atas daftar layanan, urut **Instagram → TikTok → Telegram → WhatsApp**. Tiap tombol membuka sub-kategori platform itu + daftar gabungannya dengan pagination |
+| Tampilan | Semua tombol layanan pelanggan (kategori, layanan, pencarian, riwayat, nokos, pembayaran) memakai warna hijau `success`; merah hanya untuk tombol batal |
 | Anti-duplikasi | `update_id` Telegram, pembayaran, dan OTP diproses tepat sekali, dicatat di SQLite sehingga tetap berlaku setelah restart |
 | Pembayaran | Manual: transfer bank, QRIS (dengan gambar), e-wallet, lainnya. Tanpa deposit/saldo |
 | Verifikasi | Bukti foto diteruskan ke admin, admin pilih **Verifikasi** / **Tolak** |
