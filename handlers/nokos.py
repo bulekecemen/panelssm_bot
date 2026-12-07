@@ -1,0 +1,1148 @@
+"""Handler sisi pelanggan untuk layanan Nokos (nomor virtual 5SIM)."""
+
+from __future__ import annotations
+
+import logging
+from datetime import timedelta
+from typing import Any, Mapping
+
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.constants import ParseMode
+from telegram.ext import ContextTypes
+
+from config import ADMIN_IDS
+from handlers.user import get_db, upsert_user
+from keyboards import admin_kb, nokos_kb
+from services import doku, nokos as nokos_service, notify
+from services.nokos_api import NokosError
+from utils import helpers
+from utils.helpers import (
+    esc,
+    fmt_dt,
+    format_rupiah,
+    now_utc,
+    paginate,
+    to_decimal,
+)
+
+logger = logging.getLogger(__name__)
+
+COUNTRIES_PER_PAGE = 8
+PRODUCTS_PER_PAGE = 8
+HISTORY_PER_PAGE = 6
+
+# Negara yang ditampilkan lebih dulu.
+POPULAR_COUNTRIES = [
+    "indonesia",
+    "england",
+    "usa",
+    "malaysia",
+    "singapore",
+    "philippines",
+    "vietnam",
+    "thailand",
+    "india",
+    "russia",
+    "germany",
+    "france",
+    "netherlands",
+    "canada",
+    "australia",
+    "brazil",
+    "turkey",
+    "japan",
+    "hongkong",
+    "southafrica",
+]
+
+# Produk yang paling sering dicari.
+POPULAR_PRODUCTS = [
+    "whatsapp",
+    "telegram",
+    "google",
+    "instagram",
+    "facebook",
+    "tiktok",
+    "openai",
+    "discord",
+    "twitter",
+    "amazon",
+    "shopee",
+    "tokopedia",
+    "gojek",
+    "grab",
+    "dana",
+    "ovo",
+    "line",
+    "netflix",
+    "spotify",
+    "microsoft",
+    "yahoo",
+    "tinder",
+    "bumble",
+    "paypal",
+    "binance",
+    "alipay",
+    "wechat",
+    "signal",
+    "viber",
+    "uber",
+    "linkedin",
+    "reddit",
+    "snapchat",
+    "twitch",
+    "steam",
+    "apple",
+    "samsung",
+    "xiaomi",
+    "shein",
+    "temu",
+    "lazada",
+]
+
+_COUNTRY_CACHE: "dict[str, Any]" = {"expires": None, "items": []}
+
+
+def _flow(context: ContextTypes.DEFAULT_TYPE) -> "dict[str, Any]":
+    data = context.user_data.get("nokos")
+    if not isinstance(data, dict):
+        data = {}
+        context.user_data["nokos"] = data
+    return data
+
+
+def _is_blocked(user: Mapping[str, Any]) -> bool:
+    return bool(user.get("is_blocked"))
+
+
+async def _render(update: Update, text: str, kb) -> None:
+    if update.callback_query:
+        await helpers.render(update.callback_query, text, kb)
+        return
+    await update.effective_message.reply_text(
+        text,
+        reply_markup=kb,
+        parse_mode=ParseMode.HTML,
+        disable_web_page_preview=True,
+    )
+
+
+# ------------------------------------------------------------------ katalog
+async def _load_countries(settings: Mapping[str, Any]) -> "list[dict[str, Any]]":
+    now = now_utc()
+    expires = _COUNTRY_CACHE.get("expires")
+    if expires and expires > now and _COUNTRY_CACHE.get("items"):
+        return list(_COUNTRY_CACHE["items"])
+
+    raw = await nokos_service.get_client(settings).countries()
+    items: "list[dict[str, Any]]" = []
+    fallback: "list[dict[str, Any]]" = []
+    for key, info in raw.items():
+        if not isinstance(info, dict):
+            continue
+        label = str(info.get("text_en") or key).strip() or str(key)
+        entry = {"key": str(key), "label": label}
+        fallback.append(entry)
+        has_activation = any(
+            isinstance(value, dict) and "activation" in value
+            for value in info.values()
+        )
+        if has_activation:
+            items.append(entry)
+    if not items:
+        items = fallback
+    items.sort(
+        key=lambda item: (
+            0 if item["key"] in POPULAR_COUNTRIES else 1,
+            item["label"].lower(),
+        )
+    )
+    _COUNTRY_CACHE["items"] = items
+    _COUNTRY_CACHE["expires"] = now + timedelta(minutes=10)
+    return list(items)
+
+
+async def _show_home(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, settings: Mapping[str, Any], page: int = 0
+) -> None:
+    data = _flow(context)
+    try:
+        countries = await _load_countries(settings)
+    except NokosError as exc:
+        await _render(
+            update,
+            "📱 <b>Nokos</b>\n\n"
+            f"⚠️ Gagal memuat daftar negara dari 5SIM.\n<code>{esc(exc)}</code>",
+            nokos_kb.back_home("🏠 Menu Utama", "m:home"),
+        )
+        return
+
+    data["countries"] = countries
+    page_rows, safe_page, pages, total = paginate(
+        countries, page, COUNTRIES_PER_PAGE
+    )
+    text = (
+        "📱 <b>Nokos — Nomor Virtual</b>\n\n"
+        "Nomor virtual untuk menerima kode SMS verifikasi "
+        "(WhatsApp, Telegram, Google, Shopee, dan lainnya).\n\n"
+        "• Harga otomatis mengikuti kurs & markup toko.\n"
+        "• Nomor aktif ±5–15 menit setelah dibeli.\n"
+        "• Pembayaran manual; nomor dibeli setelah admin memverifikasi bukti transfer.\n\n"
+        f"Pilih negara ({total} tersedia):"
+    )
+    await _render(
+        update,
+        text,
+        nokos_kb.countries(
+            page_rows, safe_page, pages, safe_page * COUNTRIES_PER_PAGE
+        ),
+    )
+
+
+async def _show_products(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    settings: Mapping[str, Any],
+    page: int = 0,
+    heading: str = "",
+) -> None:
+    data = _flow(context)
+    country = data.get("country") or {}
+    products = data.get("products") or {}
+    view = data.get("product_view") or []
+    if not country or not view:
+        await _show_home(update, context, settings)
+        return
+
+    page_rows, safe_page, pages, total = paginate(view, page, PRODUCTS_PER_PAGE)
+    offset = safe_page * PRODUCTS_PER_PAGE
+    rows: "list[dict[str, Any]]" = []
+    for index, name in enumerate(page_rows):
+        info = products.get(name) or {}
+        sell, _ = nokos_service.price_idr(info.get("price"), settings)
+        rows.append(
+            {
+                "name": str(name),
+                "price_text": format_rupiah(sell),
+                "index": offset + index,
+            }
+        )
+
+    text = (
+        f"{heading or '📱'} <b>{esc(country.get('label') or '')}</b>\n\n"
+        "Pilih layanan yang ingin dibeli. Harga sudah termasuk layanan toko.\n"
+        f"Menampilkan {len(rows)} dari {total} layanan."
+    )
+    await _render(update, text, nokos_kb.products(rows, safe_page, pages))
+
+
+async def _select_country(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    settings: Mapping[str, Any],
+    index: int,
+) -> None:
+    data = _flow(context)
+    countries = data.get("countries") or []
+    if not (0 <= index < len(countries)):
+        await _show_home(update, context, settings)
+        return
+    country = countries[index]
+    client = nokos_service.get_client(settings)
+    try:
+        raw = await client.products(str(country["key"]), "any")
+    except NokosError as exc:
+        await _render(
+            update,
+            f"⚠️ Gagal memuat layanan untuk <b>{esc(country['label'])}</b>.\n"
+            f"<code>{esc(exc)}</code>",
+            nokos_kb.back_home(),
+        )
+        return
+
+    products: "dict[str, dict[str, Any]]" = {}
+    for name, info in raw.items():
+        if not isinstance(info, dict):
+            continue
+        if str(info.get("Category") or "").lower() != "activation":
+            continue
+        try:
+            quantity = int(info.get("Qty") or 0)
+        except (TypeError, ValueError):
+            quantity = 0
+        if quantity <= 0:
+            continue
+        products[str(name)] = {
+            "price": info.get("Price"),
+            "quantity": quantity,
+        }
+
+    data.update(
+        {
+            "country": country,
+            "products": products,
+            "product_view": [],
+            "product": None,
+            "operators": [],
+            "draft": None,
+        }
+    )
+    if not products:
+        await _render(
+            update,
+            f"📱 <b>{esc(country['label'])}</b>\n\n"
+            "😔 Belum ada nomor yang tersedia untuk negara ini.\n"
+            "Coba negara lain beberapa saat lagi.",
+            nokos_kb.back_home("⬅️ Ganti Negara"),
+        )
+        return
+
+    view = [name for name in POPULAR_PRODUCTS if name in products][:24]
+    if not view:
+        view = sorted(products)[:24]
+    data["product_view"] = view
+    context.user_data["state"] = None
+    await _show_products(update, context, settings, 0)
+
+
+async def _show_operators(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, settings: Mapping[str, Any]
+) -> None:
+    data = _flow(context)
+    country = data.get("country") or {}
+    product = data.get("product") or {}
+    operators = data.get("operators") or []
+    if not country or not product or not operators:
+        await _show_home(update, context, settings)
+        return
+
+    rows: "list[dict[str, Any]]" = []
+    for index, item in enumerate(operators):
+        sell, _ = nokos_service.price_idr(item.get("cost"), settings)
+        label = "Otomatis (any)" if item["operator"] == "any" else item["operator"]
+        rows.append(
+            {
+                "label": label,
+                "price_text": format_rupiah(sell),
+                "index": index,
+            }
+        )
+    text = (
+        f"📱 <b>{esc(product.get('key') or '')}</b> — {esc(country.get('label') or '')}\n\n"
+        "Pilih operator penerbit nomor.\n"
+        "Pilihan <b>Otomatis (any)</b> memakai operator termurah yang tersedia.\n\n"
+        f"Stok tersedia: <b>{int(operators[0].get('count') or 0)}</b> nomor"
+    )
+    await _render(update, text, nokos_kb.operators(rows))
+
+
+async def _select_product(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    settings: Mapping[str, Any],
+    index: int,
+) -> None:
+    data = _flow(context)
+    view = data.get("product_view") or []
+    country = data.get("country") or {}
+    products = data.get("products") or {}
+    if not (0 <= index < len(view)) or not country:
+        await _show_home(update, context, settings)
+        return
+
+    name = view[index]
+    info = products.get(name) or {}
+    client = nokos_service.get_client(settings)
+    try:
+        raw = await client.prices(country=str(country["key"]), product=str(name))
+    except NokosError as exc:
+        await _render(
+            update,
+            f"⚠️ Gagal memuat harga <b>{esc(name)}</b>.\n<code>{esc(exc)}</code>",
+            nokos_kb.back_home("⬅️ Ganti Layanan", "nks:pp:0"),
+        )
+        return
+
+    country_node = raw.get(str(country["key"]))
+    product_node = country_node.get(str(name)) if isinstance(country_node, dict) else None
+    operators: "list[dict[str, Any]]" = []
+    if isinstance(product_node, dict):
+        for operator, detail in product_node.items():
+            if not isinstance(detail, dict):
+                continue
+            try:
+                count = int(detail.get("count") or 0)
+            except (TypeError, ValueError):
+                count = 0
+            if count <= 0:
+                continue
+            operators.append(
+                {
+                    "operator": str(operator),
+                    "cost": detail.get("cost"),
+                    "count": count,
+                    "rate": detail.get("rate"),
+                }
+            )
+    operators.sort(key=lambda item: to_decimal(item.get("cost")))
+
+    if not operators:
+        await _render(
+            update,
+            f"📱 <b>{esc(name)}</b> — {esc(country.get('label') or '')}\n\n"
+            "😔 Nomor untuk layanan ini sedang kosong.\n"
+            "Coba layanan atau negara lain.",
+            nokos_kb.back_home("⬅️ Ganti Layanan", "nks:pp:0"),
+        )
+        return
+
+    if not any(item["operator"] == "any" for item in operators):
+        best = operators[0]
+        rate_values = [
+            to_decimal(item["rate"]) for item in operators if item.get("rate") is not None
+        ]
+        operators.insert(
+            0,
+            {
+                "operator": "any",
+                "cost": best["cost"],
+                "count": sum(int(item["count"]) for item in operators),
+                "rate": max(rate_values) if rate_values else None,
+            },
+        )
+
+    data["product"] = {"key": str(name), "price": info.get("price")}
+    data["operators"] = operators
+    await _show_operators(update, context, settings)
+
+
+async def _select_operator(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    settings: Mapping[str, Any],
+    index: int,
+) -> None:
+    data = _flow(context)
+    operators = data.get("operators") or []
+    country = data.get("country") or {}
+    product = data.get("product") or {}
+    if not (0 <= index < len(operators)) or not country or not product:
+        await _show_home(update, context, settings)
+        return
+
+    chosen = operators[index]
+    sell, cost = nokos_service.price_idr(chosen.get("cost"), settings)
+    data["draft"] = {
+        "country": str(country["key"]),
+        "country_text": str(country["label"]),
+        "product": str(product["key"]),
+        "product_text": str(product["key"]),
+        "operator": str(chosen["operator"]),
+        "cost": chosen.get("cost"),
+        "price": sell,
+        "cost_idr": cost,
+        "count": int(chosen.get("count") or 0),
+    }
+    text = (
+        "🧾 <b>Konfirmasi Pembelian Nokos</b>\n\n"
+        f"Layanan: <b>{esc(product['key'])}</b>\n"
+        f"Negara: {esc(country['label'])}\n"
+        f"Operator: {esc(chosen['operator'])}\n"
+        f"Harga: <b>{format_rupiah(sell)}</b>\n"
+        f"Stok: {int(chosen.get('count') or 0)} nomor\n\n"
+        "Nomor virtual hanya untuk <b>1x verifikasi SMS</b>. "
+        "Pastikan layanan tujuan memang mengirim SMS ke nomor virtual "
+        "(beberapa layanan memblokir nomor virtual).\n\n"
+        "Tekan <b>Buat Pesanan</b> untuk membuat invoice."
+    )
+    await _render(update, text, nokos_kb.summary())
+
+
+# ---------------------------------------------------------------- pembelian
+async def _create_order(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, settings: Mapping[str, Any]
+) -> None:
+    db = get_db(context)
+    data = _flow(context)
+    draft = data.get("draft") or {}
+    if not draft:
+        await _show_home(update, context, settings)
+        return
+    user = await upsert_user(db, update.effective_user)
+    if _is_blocked(user):
+        await _render(
+            update,
+            "🚫 Akun kamu diblokir. Hubungi admin untuk informasi lebih lanjut.",
+            nokos_kb.back_home("🏠 Menu Utama", "m:home"),
+        )
+        return
+
+    try:
+        order = await nokos_service.create_order(
+            db,
+            user,
+            country=str(draft["country"]),
+            country_text=str(draft["country_text"]),
+            operator=str(draft["operator"]),
+            product=str(draft["product"]),
+            product_text=str(draft["product_text"]),
+            cost_usd=draft.get("cost"),
+            settings=settings,
+        )
+    except Exception:  # noqa: BLE001 - jangan sampai bot berhenti
+        logger.exception("Gagal membuat pesanan nokos user %s", user["telegram_id"])
+        await _render(
+            update,
+            "❌ Gagal membuat pesanan. Silakan coba lagi.",
+            nokos_kb.back_home(),
+        )
+        return
+
+    context.user_data["nokos_proof_order_id"] = int(order["id"])
+    context.user_data["state"] = "nokos_await_proof"
+    data["draft"] = None
+    await _show_payment_methods(update, context, order)
+    await notify.notify_admins(
+        context.bot,
+        "🆕 <b>Pesanan Nokos Baru</b>\n\n"
+        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+        f"Pelanggan: {esc(user.get('full_name') or '-')} "
+        f"(<code>{user['telegram_id']}</code>)\n"
+        f"Layanan: {esc(order['product_text'])} — {esc(order['country_text'])}\n"
+        f"Operator: {esc(order['operator'])}\n"
+        f"Total: <b>{format_rupiah(order['total_price'])}</b>\n"
+        "Status: Menunggu Pembayaran",
+    )
+
+
+async def _show_payment_methods(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, order: Mapping[str, Any]
+) -> None:
+    db = get_db(context)
+    methods = await db.fetchall(
+        "SELECT * FROM payment_methods WHERE is_active = 1 ORDER BY sort_order ASC, id ASC"
+    )
+    settings = await db.get_settings()
+    online = doku.is_enabled(settings)
+    lines = [
+        "💳 <b>Pembayaran Invoice Nokos</b>",
+        "",
+        f"Invoice: <code>{esc(order['invoice'])}</code>",
+        f"Layanan: {esc(order['product_text'])} — {esc(order['country_text'])}",
+        f"Operator: {esc(order['operator'])}",
+        f"Total: <b>{format_rupiah(order['total_price'])}</b>",
+        f"Batas Bayar: {fmt_dt(order.get('payment_deadline'))}",
+        "",
+    ]
+    if online:
+        lines.append(
+            "⚡ <b>Bayar Online</b> tersedia (QRIS, Virtual Account, e-Wallet). "
+            "Nomor dibeli otomatis setelah pembayaran terverifikasi."
+        )
+        lines.append("")
+    if methods:
+        lines.append("Pilih metode pembayaran di bawah ini untuk melihat detail:")
+        lines.append("\n".join(f"• {esc(m['label'])}" for m in methods))
+        lines.append("")
+        lines.append(
+            "Setelah membayar, kirim <b>FOTO bukti transfer</b> ke chat ini. "
+            "Nomor dibeli setelah admin memverifikasi pembayaran."
+        )
+    elif not online:
+        lines.append(
+            "⚠️ Metode pembayaran belum diatur oleh admin. "
+            "Silakan hubungi admin untuk menyelesaikan pembayaran."
+        )
+    await _render(
+        update,
+        "\n".join(lines),
+        nokos_kb.payment_methods(int(order["id"]), methods, online=online),
+    )
+
+
+async def _payment_method_detail(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    order_id: int,
+    method_id: int,
+) -> None:
+    db = get_db(context)
+    order = await db.fetchone(
+        "SELECT * FROM nokos_orders WHERE id = ? AND user_telegram_id = ?",
+        (order_id, int(update.effective_user.id)),
+    )
+    if not order:
+        await helpers.safe_answer(update.callback_query, "Pesanan tidak ditemukan.", True)
+        return
+    if order["payment_status"] != "pending_payment":
+        await helpers.safe_answer(
+            update.callback_query,
+            f"Status pembayaran: {nokos_service.payment_label(order['payment_status'])}.",
+            True,
+        )
+        return
+    method = await db.fetchone(
+        "SELECT * FROM payment_methods WHERE id = ? AND is_active = 1", (method_id,)
+    )
+    if not method:
+        await helpers.safe_answer(
+            update.callback_query, "Metode pembayaran tidak tersedia.", True
+        )
+        return
+
+    context.user_data["nokos_method_id"] = int(method["id"])
+    text = (
+        f"💳 <b>{esc(method['label'])}</b>\n\n"
+        f"{helpers.clip_html(method['details'], 900)}\n\n"
+        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+        f"Total: <b>{format_rupiah(order['total_price'])}</b>\n"
+        f"Batas Bayar: {fmt_dt(order.get('payment_deadline'))}\n\n"
+        "Setelah membayar, kirim <b>FOTO bukti transfer</b> ke chat ini."
+    )
+    await helpers.render(
+        update.callback_query,
+        text,
+        nokos_kb.back_home("⬅️ Metode Lain", f"nks:pay:{order_id}"),
+        photo=method.get("image_file_id"),
+    )
+
+
+async def _start_doku_payment(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, order_id: int
+) -> None:
+    db = get_db(context)
+    order = await db.fetchone(
+        "SELECT * FROM nokos_orders WHERE id = ? AND user_telegram_id = ?",
+        (order_id, int(update.effective_user.id)),
+    )
+    if not order:
+        await _render(
+            update,
+            "Pesanan nokos tidak ditemukan.",
+            nokos_kb.back_home("🏠 Menu Utama", "m:home"),
+        )
+        return
+    if order["payment_status"] != "pending_payment":
+        await _render(
+            update,
+            "Status pembayaran: "
+            f"<b>{nokos_service.payment_label(order['payment_status'])}</b>.",
+            nokos_kb.back_home("⬅️ Detail", f"nks:od:{order_id}"),
+        )
+        return
+
+    try:
+        result = await doku.create_payment_for(db, "nokos_orders", order)
+    except doku.DokuError as exc:
+        await _render(
+            update,
+            "❌ <b>Pembayaran online belum bisa dibuat</b>\n\n"
+            f"{esc(str(exc))}\n\n"
+            "Kamu masih bisa memakai transfer manual lewat tombol di bawah.",
+            nokos_kb.back_home("⬅️ Metode Lain", f"nks:pay:{order_id}"),
+        )
+        return
+
+    expires_at = result.get("expires_at") or order.get("payment_deadline")
+    text = (
+        "⚡ <b>Pembayaran Online — DOKU</b>\n\n"
+        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+        f"Total: <b>{format_rupiah(order['total_price'])}</b>\n"
+        f"Berlaku Sampai: {fmt_dt(expires_at)}\n\n"
+        "Tekan <b>Bayar Sekarang</b>, pilih QRIS / Virtual Account / e-Wallet, "
+        "lalu selesaikan pembayaran di halaman DOKU.\n\n"
+        "Setelah membayar, kembali ke bot lalu tekan <b>Cek Status</b>. "
+        "Bot juga memeriksa status otomatis setiap menit."
+    )
+    keyboard = InlineKeyboardMarkup(
+        [
+            [InlineKeyboardButton("🔗 Bayar Sekarang", url=result["url"])],
+            [nokos_kb.btn("🔄 Cek Status", f"nks:dpayck:{order_id}")],
+            [nokos_kb.btn("⬅️ Metode Lain", f"nks:pay:{order_id}")],
+        ]
+    )
+    await _render(update, text, keyboard)
+
+
+async def _check_doku_payment(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, order_id: int
+) -> None:
+    db = get_db(context)
+    order = await db.fetchone(
+        "SELECT * FROM nokos_orders WHERE id = ? AND user_telegram_id = ?",
+        (order_id, int(update.effective_user.id)),
+    )
+    if not order:
+        await helpers.safe_answer(
+            update.callback_query, "Pesanan nokos tidak ditemukan.", True
+        )
+        return
+
+    try:
+        result = await doku.check_payment(db, order)
+    except doku.DokuError as exc:
+        await helpers.safe_answer(update.callback_query, str(exc), True)
+        return
+
+    status = str(result.get("status") or "UNKNOWN")
+    if status in doku.PAID_STATUSES:
+        paid_amount = result.get("amount")
+        if paid_amount is not None and int(paid_amount) != int(order["total_price"]):
+            await helpers.safe_answer(
+                update.callback_query,
+                "Nominal pembayaran tidak sesuai. Hubungi admin.",
+                True,
+            )
+            return
+        ok, message = await nokos_service.confirm_online_payment(
+            context.bot, db, order_id, "DOKU Checkout"
+        )
+        await helpers.safe_answer(update.callback_query, message, True)
+    else:
+        await helpers.safe_answer(
+            update.callback_query,
+            f"Status DOKU: {status or 'PENDING'}. Belum lunas.",
+            True,
+        )
+    await _show_order_detail(update, context, order_id)
+
+
+# ------------------------------------------------------------------ riwayat
+def _detail_text(order: Mapping[str, Any]) -> str:
+    status_lines = [
+        f"Invoice: <code>{esc(order['invoice'])}</code>",
+        f"Layanan: {esc(order['product_text'])} — {esc(order['country_text'])}",
+        f"Status: <b>{nokos_service.order_label(order['order_status'])}</b>",
+    ]
+    if order.get("phone"):
+        status_lines.append(f"Nomor: <code>{esc(order['phone'])}</code>")
+    lines = [
+        "📱 <b>Detail Pesanan Nokos</b>",
+        "",
+        "<blockquote>" + "\n".join(status_lines) + "</blockquote>",
+        "",
+        f"Operator: {esc(order['operator'])}",
+        f"Total Pembayaran: <b>{format_rupiah(order['total_price'])}</b>",
+        f"Status Pembayaran: <b>{nokos_service.payment_label(order['payment_status'])}</b>",
+        f"Tanggal Transaksi: {fmt_dt(order['created_at'])}",
+    ]
+    if order.get("payment_deadline") and order["payment_status"] == "pending_payment":
+        lines.append(f"Batas Bayar: {fmt_dt(order['payment_deadline'])}")
+    if order.get("expires_at"):
+        lines.append(f"Nomor Aktif Sampai: {fmt_dt(order['expires_at'])}")
+    if order.get("sms_code"):
+        lines.append(f"Kode SMS: <b>{esc(order['sms_code'])}</b>")
+    if order.get("sms_text"):
+        lines.append(f"Pesan: {helpers.clip_html(order['sms_text'], 300)}")
+    if order.get("provider_order_id"):
+        lines.append(f"ID 5SIM: <code>{esc(order['provider_order_id'])}</code>")
+    if order.get("admin_note"):
+        lines.append(f"Catatan Admin: {helpers.clip_html(order['admin_note'], 200)}")
+    return "\n".join(lines)
+
+
+async def _show_order_detail(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    order_id: int,
+    note: str = "",
+) -> None:
+    db = get_db(context)
+    order = await db.fetchone(
+        "SELECT * FROM nokos_orders WHERE id = ? AND user_telegram_id = ?",
+        (order_id, int(update.effective_user.id)),
+    )
+    if not order:
+        await _render(
+            update,
+            "Pesanan nokos tidak ditemukan.",
+            nokos_kb.back_home("🏠 Menu Utama", "m:home"),
+        )
+        return
+    can_refresh = bool(order.get("provider_order_id")) and not nokos_service.is_final_status(
+        order["order_status"]
+    )
+    can_finish = can_refresh
+    can_pay = order["payment_status"] == "pending_payment"
+    text = _detail_text(order)
+    if note:
+        text = f"{esc(note)}\n\n{text}"
+    await _render(
+        update,
+        text,
+        nokos_kb.order_detail(
+            int(order["id"]), can_refresh, can_finish, can_pay
+        ),
+    )
+
+
+async def _show_history(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, page: int = 0
+) -> None:
+    db = get_db(context)
+    rows = await db.fetchall(
+        "SELECT * FROM nokos_orders WHERE user_telegram_id = ? "
+        "ORDER BY created_at DESC",
+        (int(update.effective_user.id),),
+    )
+    if not rows:
+        await _render(
+            update,
+            "🧾 <b>Riwayat Nokos</b>\n\n"
+            "Belum ada pesanan nokos. Mulai dari menu Nokos.",
+            nokos_kb.back_home("📱 Nokos Baru"),
+        )
+        return
+
+    page_rows, safe_page, pages, total = paginate(rows, page, HISTORY_PER_PAGE)
+    spent = sum(
+        int(row["total_price"]) for row in rows if row["payment_status"] == "paid"
+    )
+    lines = [
+        "🧾 <b>Riwayat Nokos</b>",
+        "",
+        f"Total pesanan: <b>{total}</b>",
+        f"Total pembayaran terverifikasi: <b>{format_rupiah(spent)}</b>",
+        "",
+        "Pilih invoice untuk melihat detail.",
+    ]
+    data = [
+        {
+            "id": row["id"],
+            "invoice": row["invoice"],
+            "headline": (
+                f"{format_rupiah(row['total_price'])} • "
+                f"{nokos_service.order_label(row['order_status'])[:18]}"
+            ),
+        }
+        for row in page_rows
+    ]
+    await _render(
+        update, "\n".join(lines), nokos_kb.history(data, safe_page, pages)
+    )
+
+
+# ----------------------------------------------------------------- callbacks
+async def cb_nokos(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    await helpers.safe_answer(query)
+    db = get_db(context)
+    user = await upsert_user(db, update.effective_user)
+    settings = await db.get_settings()
+
+    if _is_blocked(user):
+        await _render(
+            update,
+            "🚫 Akun kamu diblokir. Hubungi admin untuk informasi lebih lanjut.",
+            nokos_kb.back_home("🏠 Menu Utama", "m:home"),
+        )
+        return
+    if not nokos_service.is_enabled(settings):
+        await _render(
+            update,
+            "📱 <b>Nokos</b>\n\nLayanan nomor virtual sedang dinonaktifkan admin.",
+            nokos_kb.back_home("🏠 Menu Utama", "m:home"),
+        )
+        return
+    if not nokos_service.is_configured(settings):
+        await _render(
+            update,
+            "📱 <b>Nokos</b>\n\n"
+            "Layanan belum siap: admin belum mengatur API key 5SIM.",
+            nokos_kb.back_home("🏠 Menu Utama", "m:home"),
+        )
+        return
+
+    parts = query.data.split(":")
+    action = parts[1] if len(parts) > 1 else "home"
+
+    if action == "home":
+        context.user_data.pop("nokos", None)
+        context.user_data["state"] = None
+        await _show_home(update, context, settings, 0)
+        return
+
+    if action == "cp":
+        page = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
+        await _show_home(update, context, settings, page)
+        return
+
+    if action == "cs" and len(parts) > 2 and parts[2].isdigit():
+        await _select_country(update, context, settings, int(parts[2]))
+        return
+
+    if action == "pp":
+        page = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
+        await _show_products(update, context, settings, page)
+        return
+
+    if action == "ps" and len(parts) > 2 and parts[2].isdigit():
+        await _select_product(update, context, settings, int(parts[2]))
+        return
+
+    if action == "f":
+        context.user_data["state"] = "nokos_search"
+        await _render(
+            update,
+            "🔍 <b>Cari Produk Nokos</b>\n\n"
+            "Kirim nama layanan yang ingin dicari.\n"
+            "Contoh: <code>whatsapp</code>, <code>telegram</code>, <code>shopee</code>",
+            nokos_kb.back_home("⬅️ Batal", "nks:home"),
+        )
+        return
+
+    if action == "o":
+        await _show_operators(update, context, settings)
+        return
+
+    if action == "os" and len(parts) > 2 and parts[2].isdigit():
+        await _select_operator(update, context, settings, int(parts[2]))
+        return
+
+    if action == "mk":
+        await helpers.safe_answer(query, "Membuat invoice…")
+        await _create_order(update, context, settings)
+        return
+
+    if action == "pay" and len(parts) > 2 and parts[2].isdigit():
+        await _show_nokos_pay(update, context, int(parts[2]))
+        return
+
+    if action == "dpay" and len(parts) > 2 and parts[2].isdigit():
+        await _start_doku_payment(update, context, int(parts[2]))
+        return
+
+    if action == "dpayck" and len(parts) > 2 and parts[2].isdigit():
+        await _check_doku_payment(update, context, int(parts[2]))
+        return
+
+    if action == "pm" and len(parts) > 3 and parts[2].isdigit() and parts[3].isdigit():
+        await _payment_method_detail(
+            update, context, int(parts[2]), int(parts[3])
+        )
+        return
+
+    if action == "od" and len(parts) > 2 and parts[2].isdigit():
+        await _show_order_detail(update, context, int(parts[2]))
+        return
+
+    if action == "ck" and len(parts) > 2 and parts[2].isdigit():
+        order_id = int(parts[2])
+        ok, message = await nokos_service.refresh_order(
+            context.bot, db, order_id
+        )
+        await helpers.safe_answer(query, message, show_alert=not ok)
+        await _show_order_detail(update, context, order_id)
+        return
+
+    if action == "fin" and len(parts) > 2 and parts[2].isdigit():
+        order_id = int(parts[2])
+        ok, message = await nokos_service.finish_order(context.bot, db, order_id)
+        await helpers.safe_answer(query, message, show_alert=not ok)
+        await _show_order_detail(update, context, order_id)
+        return
+
+    if action == "hist":
+        page = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
+        await _show_history(update, context, page)
+        return
+
+    await _show_home(update, context, settings, 0)
+
+
+async def _show_nokos_pay(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, order_id: int
+) -> None:
+    db = get_db(context)
+    order = await db.fetchone(
+        "SELECT * FROM nokos_orders WHERE id = ? AND user_telegram_id = ?",
+        (order_id, int(update.effective_user.id)),
+    )
+    if not order:
+        await _render(
+            update,
+            "Pesanan nokos tidak ditemukan.",
+            nokos_kb.back_home("🏠 Menu Utama", "m:home"),
+        )
+        return
+    if order["payment_status"] != "pending_payment":
+        await _render(
+            update,
+            "Status pembayaran: "
+            f"<b>{nokos_service.payment_label(order['payment_status'])}</b>.",
+            nokos_kb.back_home("⬅️ Detail", f"nks:od:{order_id}"),
+        )
+        return
+    await _show_payment_methods(update, context, order)
+
+
+async def handle_search_text(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    db = get_db(context)
+    settings = await db.get_settings()
+    data = _flow(context)
+    products = data.get("products") or {}
+    query_text = (update.effective_message.text or "").strip().lower()
+    if len(query_text) < 2:
+        await update.effective_message.reply_text(
+            "Kata kunci minimal 2 karakter. Coba lagi:",
+            reply_markup=nokos_kb.back_home("⬅️ Batal", "nks:home"),
+        )
+        return
+
+    matches = sorted(name for name in products if query_text in name.lower())[:60]
+    if not matches:
+        await _render(
+            update,
+            "🔍 <b>Hasil Pencarian</b>\n\n"
+            f"Tidak ada produk yang cocok dengan <b>{esc(query_text)}</b> di "
+            f"{esc((data.get('country') or {}).get('label') or 'negara ini')}.\n"
+            "Coba kata kunci lain (contoh: whatsapp, telegram, google).",
+            nokos_kb.back_home("⬅️ Ganti Negara", "nks:home"),
+        )
+        return
+
+    context.user_data["state"] = None
+    data["product_view"] = matches
+    await _show_products(
+        update, context, settings, 0, heading="🔍 Hasil pencarian —"
+    )
+
+
+# -------------------------------------------------------------- bukti bayar
+async def handle_proof_photo(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> bool:
+    """Tangani foto bukti untuk invoice nokos. True bila sudah diproses."""
+
+    order_id = context.user_data.get("nokos_proof_order_id")
+    if not order_id:
+        return False
+
+    db = get_db(context)
+    message = update.effective_message
+    user = await upsert_user(db, update.effective_user)
+    if _is_blocked(user):
+        return True
+
+    order = await db.fetchone(
+        "SELECT * FROM nokos_orders WHERE id = ? AND user_telegram_id = ?",
+        (int(order_id), int(user["telegram_id"])),
+    )
+    if order is None:
+        context.user_data.pop("nokos_proof_order_id", None)
+        await message.reply_text(
+            "Invoice nokos tidak ditemukan. Silakan buat pesanan baru.",
+            reply_markup=nokos_kb.back_home("📱 Nokos Baru"),
+        )
+        return True
+
+    method = None
+    method_id = context.user_data.get("nokos_method_id")
+    if method_id:
+        method = await db.fetchone(
+            "SELECT * FROM payment_methods WHERE id = ?", (int(method_id),)
+        )
+    if method is None:
+        method = await db.fetchone(
+            "SELECT * FROM payment_methods WHERE is_active = 1 "
+            "ORDER BY sort_order, id LIMIT 1"
+        )
+
+    if message.photo:
+        file_id = message.photo[-1].file_id
+        proof_type = "photo"
+    elif message.document:
+        file_id = message.document.file_id
+        proof_type = "document"
+    else:
+        file_id = None
+        proof_type = "none"
+
+    ok, note, updated = await nokos_service.attach_proof(
+        db,
+        int(order["id"]),
+        method,
+        file_id,
+        message.chat_id,
+        message.message_id,
+        proof_type,
+    )
+    if not ok or updated is None:
+        await message.reply_text(
+            f"❌ {note}",
+            reply_markup=nokos_kb.back_home("🏠 Menu Utama", "m:home"),
+        )
+        return True
+
+    summary = (
+        "💳 <b>Bukti Pembayaran Nokos Baru</b>\n\n"
+        f"Invoice: <code>{esc(updated['invoice'])}</code>\n"
+        f"Pelanggan: {esc(user.get('full_name') or '-')} "
+        f"(<code>{user['telegram_id']}</code>)\n"
+        f"Layanan: {esc(updated['product_text'])} — {esc(updated['country_text'])}\n"
+        f"Total: <b>{format_rupiah(updated['total_price'])}</b>\n"
+        f"Metode: {esc(method['label']) if method else 'Transfer Manual'}\n"
+        f"Waktu: {fmt_dt(updated['updated_at'])}\n\n"
+        "Periksa mutasi rekening, lalu pilih Verifikasi atau Tolak."
+    )
+    for admin_id in ADMIN_IDS:
+        try:
+            await context.bot.forward_message(
+                chat_id=admin_id,
+                from_chat_id=message.chat_id,
+                message_id=message.message_id,
+            )
+            await context.bot.send_message(
+                chat_id=admin_id,
+                text=summary,
+                reply_markup=admin_kb.nokos_payment_review(int(updated["id"])),
+                parse_mode=ParseMode.HTML,
+            )
+        except Exception:  # noqa: BLE001 - satu admin gagal tidak menghentikan
+            logger.warning("Gagal meneruskan bukti nokos ke admin %s", admin_id)
+
+    context.user_data.pop("nokos_proof_order_id", None)
+    context.user_data.pop("nokos_method_id", None)
+    context.user_data["state"] = None
+    await message.reply_text(
+        "📨 <b>Bukti pembayaran diterima</b>\n\n"
+        f"Invoice: <code>{esc(updated['invoice'])}</code>\n"
+        f"Total: {format_rupiah(updated['total_price'])}\n"
+        "Status: Menunggu Verifikasi Admin\n\n"
+        "Nomor virtual dibeli otomatis setelah admin memverifikasi pembayaran.",
+        reply_markup=nokos_kb.back_home("🏠 Menu Utama", "m:home"),
+        parse_mode=ParseMode.HTML,
+    )
+    return True
+
+
+async def nokos_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Perintah /nokos — buka katalog nomor virtual."""
+
+    db = get_db(context)
+    user = await upsert_user(db, update.effective_user)
+    settings = await db.get_settings()
+    if _is_blocked(user):
+        await update.effective_message.reply_text(
+            "🚫 Akun kamu diblokir. Hubungi admin untuk informasi lebih lanjut."
+        )
+        return
+    if not nokos_service.is_enabled(settings):
+        await _render(
+            update,
+            "📱 <b>Nokos</b>\n\nLayanan nomor virtual sedang dinonaktifkan admin.",
+            nokos_kb.back_home("🏠 Menu Utama", "m:home"),
+        )
+        return
+    if not nokos_service.is_configured(settings):
+        await _render(
+            update,
+            "📱 <b>Nokos</b>\n\n"
+            "Layanan belum siap: admin belum mengatur API key 5SIM.",
+            nokos_kb.back_home("🏠 Menu Utama", "m:home"),
+        )
+        return
+    context.user_data["state"] = None
+    await _show_home(update, context, settings, 0)

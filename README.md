@@ -27,6 +27,8 @@ Bot Telegram profesional untuk berjualan layanan **SMM Panel** (followers, likes
 17. [Keamanan](#17-keamanan)
 18. [Pengujian](#18-pengujian)
 19. [Troubleshooting](#19-troubleshooting)
+20. [Layanan Nokos (Nomor Virtual 5SIM)](#20-layanan-nokos-nomor-virtual-5sim)
+21. [Pembayaran Online DOKU Checkout](#21-pembayaran-online-doku-checkout-opsional)
 
 ---
 
@@ -40,6 +42,7 @@ Bot Telegram profesional untuk berjualan layanan **SMM Panel** (followers, likes
 | Pencarian | Tombol 🔍 Cari Layanan + command `/search` |
 | Harga | Markup global %, markup nominal, markup per kategori, markup per layanan, harga manual per layanan, semua memakai `Decimal` |
 | Pembelian | Kategori → layanan → detail → link target → jumlah → validasi → ringkasan → konfirmasi → invoice |
+| Nokos | Nomor virtual via API 5SIM: negara → layanan → operator → invoice → verifikasi admin → nomor dibeli otomatis → kode SMS dipantau (lihat [bagian 20](#20-layanan-nokos-nomor-virtual-5sim)) |
 | Pembayaran | Manual: transfer bank, QRIS (dengan gambar), e-wallet, lainnya. Tanpa deposit/saldo |
 | Verifikasi | Bukti foto diteruskan ke admin, admin pilih **Verifikasi** / **Tolak** |
 | Pengiriman | Otomatis ke API provider **hanya setelah** verifikasi; idempoten (tidak mungkin dobel) |
@@ -668,3 +671,97 @@ Selain itu sudah diverifikasi: seluruh file berhasil dikompilasi, semua modul da
 - Untuk menambah format provider baru, tambahkan kelas adapter di `services/smm_api.py` dan daftarkan di `ADAPTERS`.
 
 **PENELSSMSTORE** — siap dijalankan di Termux maupun VPS, dengan alur pembayaran manual yang aman dan pengiriman pesanan yang tidak mungkin dobel.
+
+## 20. Layanan Nokos (Nomor Virtual 5SIM)
+
+Bot juga menjual **nomor virtual (nokos)** untuk menerima kode SMS verifikasi
+melalui API [5SIM.NET](https://5sim.net/docs). Alurnya mengikuti aturan yang sama
+dengan layanan SMM: pembayaran manual dan nomor hanya dibeli **setelah** admin
+memverifikasi pembayaran.
+
+1. Pelanggan membuka **📱 Nokos / Nomor Virtual** di menu utama (atau `/nokos`).
+2. Pilih **negara → layanan → operator**; tersedia tombol 🔍 Cari Produk.
+3. Harga dihitung otomatis: `harga 5SIM (USD) × kurs × (1 + markup)`.
+4. Pelanggan membuat invoice, membayar manual, lalu mengirim foto bukti transfer.
+5. Admin memverifikasi melalui **Panel Admin → 📱 Pesanan Nokos**.
+6. Setelah verifikasi, bot membeli nomor dari 5SIM dan mengirim nomornya ke pelanggan.
+7. Pelanggan menekan **🔄 Cek SMS** (bot juga memantau SMS otomatis tiap 60 detik),
+   lalu **✅ Selesai** setelah kode diterima.
+
+### Pengaturan
+
+| Pengaturan | Default | Keterangan |
+|---|---|---|
+| `nokos_enabled` | `1` | Aktif/nonaktif layanan (tombol di panel admin) |
+| `nokos_api_key` | kosong | Token API 5SIM (Profil → API), bisa juga lewat `.env` `FIVESIM_API_KEY` |
+| `nokos_kurs` | `16000` | Kurs rupiah per 1 USD |
+| `nokos_markup_percent` | `35` | Markup jual di atas modal |
+
+Semua pengaturan di atas dapat diubah dari **Panel Admin → Pengaturan Bot →
+📱 Nokos (5SIM)**. Tombol **🧪 Tes Koneksi 5SIM** menampilkan saldo akun 5SIM.
+
+> Pastikan saldo akun 5SIM mencukupi. Jika saldo habis atau nomor sedang kosong,
+> pembelian gagal dan admin dapat mencoba ulang dari detail pesanan nokos.
+
+## 21. Pembayaran Online DOKU Checkout (Opsional)
+
+Selain transfer manual, bot bisa menerima pembayaran otomatis lewat
+[DOKU Checkout](https://docs.doku.com/accept-payments/integration-tools/doku-checkout)
+(QRIS, Virtual Account, e-Wallet, dan kanal lain yang aktif di akun merchant).
+Alur manual tetap tersedia sebagai cadangan.
+
+### Cara mengaktifkan
+
+1. Buat akun **DOKU Sandbox** di <https://sandbox.doku.com/bo/sandbox-registration>
+   (instan, tanpa verifikasi bisnis) atau akun produksi di
+   <https://dashboard.doku.com/bo/register>.
+2. Buka **Settings → Account → API Keys**, klik **Reveal Key**, masukkan OTP email,
+   lalu salin **Client ID** dan **Secret Key** (Secret hanya tampil 30 detik).
+3. Di bot: **Panel Admin → ⚙️ Pengaturan Bot**:
+   - **🆔 Client ID DOKU** — tempel Client ID (`BRN-…`).
+   - **🔑 Secret DOKU** — tempel Secret Key.
+   - **🧪 Mode DOKU** — `0` untuk sandbox, `1` untuk produksi.
+   - **⚡ DOKU Aktif/Nonaktif** — `1` untuk mengaktifkan.
+4. Buka invoice mana pun; tombol **⚡ Bayar Online (QRIS/VA/E-Wallet)** muncul di
+   halaman pembayaran SMM maupun nokos.
+
+### Cara kerja
+
+1. Pelanggan menekan **⚡ Bayar Online** → bot memanggil
+   `POST /checkout/v1/payment` dan menampilkan tombol **🔗 Bayar Sekarang**.
+2. Pelanggan membayar di halaman DOKU, lalu kembali ke bot.
+3. Bot memeriksa status lewat `GET /orders/v1/status/{invoice}`:
+   - otomatis setiap **60 detik** untuk invoice online yang belum lunas, dan
+   - saat pelanggan menekan **🔄 Cek Status**.
+4. Status `SUCCESS` → pembayaran ditandai `paid`, lalu pesanan langsung dikirim ke
+   provider SMM / nomor dibeli dari 5SIM. Nominal transaksi dicocokkan dengan total
+   invoice; jika berbeda, pesanan tidak diproses dan admin diberi catatan audit.
+
+**Tidak perlu webhook, domain publik, atau port terbuka.** Status diambil dengan
+polling, jadi fitur ini tetap jalan di Termux maupun Pterodactyl di balik NAT.
+DOKU menyarankan cek status minimal 60 detik setelah pembayaran; job bot memakai
+interval yang sama.
+
+### Pengaturan
+
+| Pengaturan | Default | Keterangan |
+|---|---|---|
+| `doku_enabled` | `0` | Aktif/nonaktif pembayaran online |
+| `doku_production` | `0` | `0` = sandbox (`api-sandbox.doku.com`), `1` = produksi (`api.doku.com`) |
+| `doku_client_id` | kosong | Client ID dari Dashboard DOKU |
+| `doku_secret_key` | kosong | Secret Key dari Dashboard DOKU |
+
+Invoice yang dikirim ke DOKU adalah nomor invoice tanpa tanda hubung (mis.
+`INV-20261207-0001` → `INV202612070001`), karena DOKU membatasi 64 karakter dan
+melarang simbol untuk kanal Kartu Kredit Indonesia.
+
+### Catatan biaya
+
+Biaya DOKU (MDR/biaya per kanal) ditanggung merchant dan **tidak boleh** dibebankan
+ke pelanggan sebagai surcharge, khususnya QRIS. Per Desember 2026: QRIS 0,7% untuk
+transaksi di atas Rp100.000 (0% + biaya proses Rp1.000 + PPN untuk transaksi
+≤ Rp100.000 pada merchant baru), Virtual Account Rp4.000 (BCA Rp4.500), e-wallet
+1,5%–4%, semuanya belum termasuk PPN. Pastikan markup layanan menutup biaya ini.
+
+> Uji dulu di sandbox dengan kredensial sandbox. Jangan mencampur Client ID/Secret
+> sandbox dengan mode produksi (atau sebaliknya) karena DOKU akan menolak permintaan.

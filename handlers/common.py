@@ -10,8 +10,8 @@ from telegram.ext import ContextTypes
 
 from admin import handle_admin_photo, handle_admin_text
 from config import is_admin
-from handlers import user as user_handlers
-from keyboards import admin_kb, menus
+from handlers import nokos as nokos_handlers, user as user_handlers
+from keyboards import admin_kb, menus, nokos_kb
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +33,15 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await user_handlers.handle_link_text(update, context)
     elif state == "await_qty":
         await user_handlers.handle_qty_text(update, context)
+    elif state == "nokos_search":
+        await nokos_handlers.handle_search_text(update, context)
+    elif state == "nokos_await_proof":
+        await message.reply_text(
+            "📸 Silakan kirim <b>FOTO</b> bukti transfer (bukan teks) untuk "
+            "invoice nokos yang sedang menunggu pembayaran.",
+            reply_markup=nokos_kb.back_home("❌ Batalkan", "nks:home"),
+            parse_mode=ParseMode.HTML,
+        )
     else:
         await user_handlers.fallback_text(update, context)
 
@@ -44,6 +53,9 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if pending.get("kind") in ("pm_image", "menu_banner"):
             if await handle_admin_photo(update, context):
                 return
+    if context.user_data.get("nokos_proof_order_id"):
+        if await nokos_handlers.handle_proof_photo(update, context):
+            return
     await user_handlers.handle_proof_photo(update, context)
 
 

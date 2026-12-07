@@ -83,6 +83,11 @@ DEFAULT_MARKUP_FIXED: str = _clean(os.getenv("DEFAULT_MARKUP_FIXED"), "0")
 # Kosong = otomatis memakai assets/banner.jpg bila file-nya ada.
 MENU_BANNER: str = _clean(os.getenv("MENU_BANNER"))
 
+# Layanan Nokos (nomor virtual) memakai API 5SIM.NET.
+# API key bisa juga diisi dari Panel Admin; nilai di .env menjadi cadangan.
+FIVESIM_API_KEY: str = _clean(os.getenv("FIVESIM_API_KEY"))
+FIVESIM_BASE_URL: str = _clean(os.getenv("FIVESIM_BASE_URL"), "https://5sim.net/v1")
+
 PAYMENT_TIMEOUT_MINUTES: int = _env_int("PAYMENT_TIMEOUT_MINUTES", 120)
 STATUS_SYNC_INTERVAL: int = _env_int("STATUS_SYNC_INTERVAL", 300)
 BACKUP_INTERVAL_HOURS: int = _env_int("BACKUP_INTERVAL_HOURS", 24)

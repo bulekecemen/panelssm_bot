@@ -9,8 +9,18 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from utils.helpers import format_price
 
 
-def btn(text: str, data: str) -> InlineKeyboardButton:
-    return InlineKeyboardButton(text[:60], callback_data=data[:64])
+# Bot API 9.4+: warna tombol hanya boleh salah satu dari tiga gaya ini.
+BUTTON_STYLES = {"success", "primary", "danger"}
+
+
+def btn(text: str, data: str, style: str | None = None) -> InlineKeyboardButton:
+    """Tombol callback; ``style`` = success (hijau), primary (biru), danger (merah)."""
+
+    kwargs: dict[str, Any] = {}
+    if style in BUTTON_STYLES:
+        # PTB 21.6 belum punya parameter ``style``; api_kwargs ikut dikirim apa adanya.
+        kwargs["api_kwargs"] = {"style": style}
+    return InlineKeyboardButton(text[:60], callback_data=data[:64], **kwargs)
 
 
 def kb(rows: Iterable[Sequence[InlineKeyboardButton]]) -> InlineKeyboardMarkup:
@@ -23,12 +33,19 @@ def _grid(buttons: Sequence[InlineKeyboardButton], per_row: int = 2) -> list[lis
 
 def main_menu(is_admin_user: bool = False) -> InlineKeyboardMarkup:
     rows = [
-        [btn("🛒 Menu Layanan", "m:buy"), btn("🔎 Cek Pesanan", "m:check")],
-        [btn("🧾 Riwayat Transaksi", "m:hist"), btn("📖 Panduan Pembelian", "m:guide")],
-        [btn("📞 Hubungi Admin", "m:contact")],
+        [
+            btn("🛒 Menu Layanan", "m:buy", style="success"),
+            btn("🔎 Cek Pesanan", "m:check", style="success"),
+        ],
+        [btn("📱 Nokos / Nomor Virtual", "nks:home", style="success")],
+        [
+            btn("🧾 Riwayat Transaksi", "m:hist", style="primary"),
+            btn("📖 Panduan Pembelian", "m:guide", style="primary"),
+        ],
+        [btn("📞 Hubungi Admin", "m:contact", style="danger")],
     ]
     if is_admin_user:
-        rows.append([btn("🛠️ Panel Admin", "adm:home")])
+        rows.append([btn("🛠️ Panel Admin", "adm:home", style="primary")])
     return kb(rows)
 
 
@@ -98,11 +115,24 @@ def confirm_order(service_id: int) -> InlineKeyboardMarkup:
     )
 
 
-def payment_methods(order_id: int, methods: Sequence[Mapping[str, Any]]) -> InlineKeyboardMarkup:
-    rows = [
-        [btn(f"💳 {row['label']}", f"pm:{order_id}:{row['id']}")] for row in methods
-    ]
-    if not rows:
+def payment_methods(
+    order_id: int, methods: Sequence[Mapping[str, Any]], online: bool = False
+) -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
+    if online:
+        rows.append(
+            [
+                btn(
+                    "⚡ Bayar Online (QRIS/VA/E-Wallet)",
+                    f"dpay:{order_id}",
+                    style="success",
+                )
+            ]
+        )
+    rows.extend(
+        [[btn(f"💳 {row['label']}", f"pm:{order_id}:{row['id']}")] for row in methods]
+    )
+    if not methods:
         rows.append([btn("📞 Hubungi Admin", "m:contact")])
     rows.append([btn("🔎 Cek Pesanan", f"od:{order_id}"), btn("🏠 Menu", "m:home")])
     return kb(rows)

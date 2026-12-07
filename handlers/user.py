@@ -6,14 +6,14 @@ import logging
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from telegram import Update
+from telegram import InlineKeyboardButton, Update
 from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
 from config import ADMIN_IDS, BASE_DIR, MENU_BANNER, is_admin
 from database import Database
 from keyboards import admin_kb, menus
-from services import catalog, notify, orders as order_service, pricing
+from services import catalog, doku, notify, orders as order_service, pricing
 from services.orders import is_final_status, order_label, payment_label
 from utils import helpers, validators
 from utils.helpers import esc, fmt_dt, format_price, format_rupiah, paginate, utc_iso
@@ -71,32 +71,56 @@ def _enrich_prices(
     return enriched
 
 
+_BOT_STARTED = helpers.now_utc()
+
+
+def _runtime_text() -> str:
+    """Lama bot hidup sejak proses dijalankan (format seperti 0h 24m 54s)."""
+
+    seconds = max(0, int((helpers.now_utc() - _BOT_STARTED).total_seconds()))
+    hours, rest = divmod(seconds, 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours}h {minutes}m {secs}s"
+
+
 def _main_text(
     settings: Mapping[str, Any],
     user: "Mapping[str, Any] | None" = None,
     total_orders: int = 0,
     total_paid: int = 0,
+    bot_paid: int = 0,
+    total_members: int = 0,
 ) -> str:
-    name = settings.get("bot_name") or "PENELSSMSTORE"
+    name = str(settings.get("bot_name") or "PENELSSMSTORE").strip().upper()
     info = str(settings.get("store_info") or "").strip()
     tagline = str(
         settings.get("menu_tagline") or "⭐ Trusted & High Quality Product"
     ).strip()
     lines = [
         f"<b>{esc(name)}</b>",
+        f"👤 AUTO ORDER {esc(name)}",
         esc(tagline),
         "",
     ]
     if user is not None:
         username = str(user.get("username") or "").strip()
-        lines.append("<blockquote expandable>")
-        lines.append(f"👤 Member: {'@' + username if username else '-'}")
-        lines.append(f"🆔 User ID: <code>{int(user['telegram_id'])}</code>")
-        lines.append(f"🧾 Total Pesanan: {total_orders}")
-        lines.append(f"💰 Total Transaksi: {format_rupiah(total_paid)}")
-        lines.append(f"📅 Bergabung: {fmt_dt(user.get('created_at'), '%d/%m/%Y')}")
-        lines.append("</blockquote>")
-        lines.append("")
+        lines.extend(
+            [
+                "<blockquote expandable>",
+                "<b>📊 Info Member (tap buat detail)</b>",
+                "",
+                f"👤 Member: {'@' + esc(username) if username else '-'}",
+                f"🆔 User ID: <code>{int(user['telegram_id'])}</code>",
+                f"🧾 Total Pesanan: {total_orders}",
+                f"💸 Total Transaksi: {format_rupiah(total_paid)}",
+                f"📅 Bergabung: {fmt_dt(user.get('created_at'), '%d/%m/%Y')}",
+                f"💰 Total Pendapatan Bot: {format_rupiah(bot_paid)}",
+                f"👥 Total Member: {total_members}",
+                f"⏱ Runtime: {_runtime_text()}",
+                "</blockquote>",
+                "",
+            ]
+        )
     lines.append(info or "Selamat datang! Silakan pilih menu di bawah ini 👇")
     return "\n".join(lines)
 
@@ -119,16 +143,27 @@ def _menu_banner(settings: "Mapping[str, Any] | None" = None) -> "Any":
     return default if default.is_file() else None
 
 
-async def _user_stats(db: Database, telegram_id: int) -> "tuple[int, int]":
+async def _menu_stats(db: Database, telegram_id: int) -> "tuple[int, int, int, int]":
+    """(pesanan user, transaksi user, pendapatan bot, total member)."""
+
     row = await db.fetchone(
-        "SELECT COUNT(*) AS total, "
-        "COALESCE(SUM(CASE WHEN payment_status = 'paid' THEN total_price ELSE 0 END), 0) AS paid "
-        "FROM orders WHERE user_telegram_id = ?",
-        (telegram_id,),
+        "SELECT "
+        "(SELECT COUNT(*) FROM orders WHERE user_telegram_id = ?) AS user_orders, "
+        "(SELECT COALESCE(SUM(total_price), 0) FROM orders "
+        " WHERE user_telegram_id = ? AND payment_status = 'paid') AS user_paid, "
+        "(SELECT COALESCE(SUM(total_price), 0) FROM orders "
+        " WHERE payment_status = 'paid') AS bot_paid, "
+        "(SELECT COUNT(*) FROM users) AS total_members",
+        (telegram_id, telegram_id),
     )
     if not row:
-        return 0, 0
-    return int(row["total"] or 0), int(row["paid"] or 0)
+        return 0, 0, 0, 0
+    return (
+        int(row["user_orders"] or 0),
+        int(row["user_paid"] or 0),
+        int(row["bot_paid"] or 0),
+        int(row["total_members"] or 0),
+    )
 
 
 async def show_main(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -138,9 +173,15 @@ async def show_main(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = await upsert_user(db, tg_user) if tg_user else None
     total_orders = 0
     total_paid = 0
+    bot_paid = 0
+    total_members = 0
     if user is not None:
-        total_orders, total_paid = await _user_stats(db, int(user["telegram_id"]))
-    text = _main_text(settings, user, total_orders, total_paid)
+        total_orders, total_paid, bot_paid, total_members = await _menu_stats(
+            db, int(user["telegram_id"])
+        )
+    text = _main_text(
+        settings, user, total_orders, total_paid, bot_paid, total_members
+    )
     kb = menus.main_menu(is_admin(tg_user.id if tg_user else None))
     banner = _menu_banner(settings)
 
@@ -507,6 +548,8 @@ async def _show_payment_methods(
     methods = await db.fetchall(
         "SELECT * FROM payment_methods WHERE is_active = 1 ORDER BY sort_order ASC, id ASC"
     )
+    settings = await db.get_settings()
+    online = doku.is_enabled(settings)
     lines = [
         "💳 <b>Pembayaran Invoice</b>",
         "",
@@ -516,6 +559,12 @@ async def _show_payment_methods(
         f"Batas Bayar: {fmt_dt(order.get('payment_deadline'))}",
         "",
     ]
+    if online:
+        lines.append(
+            "⚡ <b>Bayar Online</b> tersedia (QRIS, Virtual Account, e-Wallet). "
+            "Pembayaran diverifikasi otomatis."
+        )
+        lines.append("")
     if methods:
         lines.append("Pilih metode pembayaran di bawah ini untuk melihat detail:")
         lines.append("\n".join(f"• {esc(m['label'])}" for m in methods))
@@ -524,12 +573,12 @@ async def _show_payment_methods(
             "Setelah melakukan pembayaran, kirim <b>FOTO bukti transfer</b> "
             "ke chat ini. Pesanan diproses setelah admin memverifikasi pembayaran."
         )
-    else:
+    elif not online:
         lines.append(
             "⚠️ Metode pembayaran belum diatur oleh admin. "
             "Silakan hubungi admin untuk menyelesaikan pembayaran."
         )
-    kb = menus.payment_methods(int(order["id"]), methods)
+    kb = menus.payment_methods(int(order["id"]), methods, online=online)
     if update.callback_query:
         await helpers.render(update.callback_query, "\n".join(lines), kb)
     else:
@@ -644,6 +693,103 @@ async def _payment_method_detail(
     await helpers.render(
         update.callback_query, text, kb, photo=method.get("image_file_id")
     )
+
+
+async def _start_doku_payment(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, order_id: int
+) -> None:
+    """Buat sesi DOKU Checkout dan tampilkan tombol bayar."""
+
+    query = update.callback_query
+    db = get_db(context)
+    order = await db.fetchone(
+        "SELECT * FROM orders WHERE id = ? AND user_telegram_id = ?",
+        (order_id, int(update.effective_user.id)),
+    )
+    if not order:
+        await helpers.safe_answer(query, "Pesanan tidak ditemukan.", True)
+        return
+    if order["payment_status"] != "pending_payment":
+        await helpers.safe_answer(
+            query,
+            f"Status pembayaran: {payment_label(order['payment_status'])}.",
+            True,
+        )
+        return
+
+    try:
+        result = await doku.create_payment_for(db, "orders", order)
+    except doku.DokuError as exc:
+        await helpers.render(
+            query,
+            "❌ <b>Pembayaran online belum bisa dibuat</b>\n\n"
+            f"{esc(str(exc))}\n\n"
+            "Kamu masih bisa memakai transfer manual lewat tombol di bawah.",
+            menus.back_menu("⬅️ Metode Lain", f"pay:{order_id}"),
+        )
+        return
+
+    expires_at = result.get("expires_at") or order.get("payment_deadline")
+    text = (
+        "⚡ <b>Pembayaran Online — DOKU</b>\n\n"
+        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+        f"Total: <b>{format_rupiah(order['total_price'])}</b>\n"
+        f"Berlaku Sampai: {fmt_dt(expires_at)}",
+        "",
+        "Tekan <b>Bayar Sekarang</b>, pilih QRIS / Virtual Account / e-Wallet, "
+        "lalu selesaikan pembayaran di halaman DOKU.",
+        "",
+        "Setelah membayar, kembali ke bot lalu tekan <b>Cek Status</b>. "
+        "Bot juga memeriksa status otomatis setiap menit.",
+    )
+    keyboard = menus.kb(
+        [
+            [InlineKeyboardButton("🔗 Bayar Sekarang", url=result["url"])],
+            [menus.btn("🔄 Cek Status", f"dpayck:{order_id}")],
+            [menus.btn("⬅️ Metode Lain", f"pay:{order_id}")],
+        ]
+    )
+    await helpers.render(query, "\n".join(text), keyboard)
+
+
+async def _check_doku_payment(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, order_id: int
+) -> None:
+    """Cek status DOKU saat pelanggan menekan tombol Cek Status."""
+
+    query = update.callback_query
+    db = get_db(context)
+    order = await db.fetchone(
+        "SELECT * FROM orders WHERE id = ? AND user_telegram_id = ?",
+        (order_id, int(update.effective_user.id)),
+    )
+    if not order:
+        await helpers.safe_answer(query, "Pesanan tidak ditemukan.", True)
+        return
+
+    try:
+        result = await doku.check_payment(db, order)
+    except doku.DokuError as exc:
+        await helpers.safe_answer(query, str(exc), True)
+        return
+
+    status = str(result.get("status") or "UNKNOWN")
+    if status in doku.PAID_STATUSES:
+        paid_amount = result.get("amount")
+        if paid_amount is not None and int(paid_amount) != int(order["total_price"]):
+            await helpers.safe_answer(
+                query, "Nominal pembayaran tidak sesuai. Hubungi admin.", True
+            )
+            return
+        ok, message = await order_service.confirm_online_payment(
+            context.bot, db, order_id, "DOKU Checkout"
+        )
+        await helpers.safe_answer(query, message, True)
+        await _show_order_detail(update, context, order_id)
+        return
+
+    await helpers.safe_answer(query, f"Status DOKU: {status or 'PENDING'}. Belum lunas.", True)
+    await _show_order_detail(update, context, order_id)
 
 
 async def handle_proof_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -985,6 +1131,16 @@ async def cb_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if action == "co" and len(parts) >= 2 and parts[1].isdigit():
         await helpers.safe_answer(query, "Membuat invoice…")
         await _confirm_order(update, context, int(parts[1]))
+        return
+
+    if action == "dpay" and len(parts) >= 2 and parts[1].isdigit():
+        await helpers.safe_answer(query, "Menyiapkan pembayaran…")
+        await _start_doku_payment(update, context, int(parts[1]))
+        return
+
+    if action == "dpayck" and len(parts) >= 2 and parts[1].isdigit():
+        await helpers.safe_answer(query, "Memeriksa pembayaran…")
+        await _check_doku_payment(update, context, int(parts[1]))
         return
 
     await helpers.safe_answer(query)

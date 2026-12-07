@@ -52,6 +52,10 @@ SETTING_HINTS = {
     "guide_text": "Kirim teks panduan pembelian (boleh beberapa baris).",
     "payment_timeout_minutes": "Kirim batas waktu pembayaran dalam menit (5 - 10080).",
     "status_sync_interval": "Kirim interval sinkronisasi status dalam detik (60 - 86400).",
+    "doku_enabled": "Kirim 1 untuk mengaktifkan pembayaran online DOKU, 0 untuk menonaktifkan.",
+    "doku_production": "Kirim 1 untuk mode produksi (api.doku.com), 0 untuk sandbox.",
+    "doku_client_id": "Kirim Client ID DOKU (contoh: BRN-0239-1736742088036).",
+    "doku_secret_key": "Kirim Secret Key DOKU dari Dashboard → Settings → API Keys.",
 }
 
 KIND_LABELS = {
@@ -999,6 +1003,15 @@ async def _show_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     settings = await db.get_settings()
     banner = str(settings.get("menu_banner") or "").strip()
     banner_status = "Tersimpan ✅" if banner else "Bawaan proyek (assets/banner.jpg)"
+    doku_ready = (
+        str(settings.get("doku_enabled") or "0") == "1"
+        and bool(str(settings.get("doku_client_id") or "").strip())
+        and bool(str(settings.get("doku_secret_key") or "").strip())
+    )
+    doku_status = "Aktif ✅" if doku_ready else "Nonaktif"
+    doku_mode = (
+        "Produksi" if str(settings.get("doku_production") or "0") == "1" else "Sandbox"
+    )
     text = (
         "⚙️ <b>Pengaturan Bot</b>\n\n"
         f"🏷️ Nama Toko: <b>{esc(settings.get('bot_name'))}</b>\n"
@@ -1006,7 +1019,8 @@ async def _show_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         f"🖼️ Banner Menu: <b>{banner_status}</b>\n"
         f"📞 Kontak Admin: <b>{esc(settings.get('contact_admin'))}</b>\n"
         f"⏰ Batas Bayar: <b>{esc(settings.get('payment_timeout_minutes'))} menit</b>\n"
-        f"🔄 Interval Sinkron Status: <b>{esc(settings.get('status_sync_interval'))} detik</b>\n\n"
+        f"🔄 Interval Sinkron Status: <b>{esc(settings.get('status_sync_interval'))} detik</b>\n"
+        f"⚡ DOKU Checkout: <b>{doku_status}</b> ({doku_mode})\n\n"
         f"📝 Info Toko:\n<pre>{esc(helpers.clip(settings.get('store_info'), 400))}</pre>\n\n"
         f"📖 Panduan:\n<pre>{esc(helpers.clip(settings.get('guide_text'), 500))}</pre>"
     )
@@ -1045,6 +1059,12 @@ async def _route(
 ) -> None:
     db = get_db(context)
     uid = int(update.effective_user.id)
+
+    if section == "nks":
+        from admin import nokos_panel
+
+        await nokos_panel.route(update, context, args)
+        return
 
     if section == "home":
         await _show_dashboard(update, context)
@@ -1611,6 +1631,12 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     async def fail(message: str, kb=None) -> None:
         await _reply(update, f"❌ {message}", kb or admin_kb.back_admin())
 
+    # Input khusus layanan nokos (API key, kurs, markup, alasan).
+    from admin import nokos_panel
+
+    if await nokos_panel.handle_text(update, context):
+        return True
+
     # ------------------------------------------------------------- markup
     if kind == "global_percent":
         value = validators.parse_percent(text)
@@ -1945,7 +1971,13 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         if key not in SETTING_HINTS:
             await fail("Pengaturan tidak dikenal.")
             return True
-        if key == "payment_timeout_minutes":
+        if key in ("doku_enabled", "doku_production"):
+            if text not in ("0", "1"):
+                await fail("Kirim 1 untuk aktif atau 0 untuk nonaktif.")
+                return True
+            await db.set_setting(key, text)
+            await db.audit(uid, f"setting_{key}", text)
+        elif key == "payment_timeout_minutes":
             value = validators.parse_positive_int(text, 5, 10080)
             if value is None:
                 await fail("Batas waktu harus angka 5 - 10080 menit.")

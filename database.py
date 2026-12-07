@@ -131,6 +131,9 @@ CREATE TABLE IF NOT EXISTS orders (
     payment_deadline     TEXT,
     paid_at              TEXT,
     submitted_at         TEXT,
+    payment_url          TEXT,
+    payment_ref          TEXT,
+    payment_expires_at   TEXT,
     updated_at           TEXT NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id),
     FOREIGN KEY (service_id) REFERENCES services(id)
@@ -154,6 +157,45 @@ CREATE TABLE IF NOT EXISTS payments (
     FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS nokos_orders (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    invoice            TEXT NOT NULL UNIQUE,
+    user_id            INTEGER NOT NULL,
+    user_telegram_id   INTEGER NOT NULL,
+    country            TEXT NOT NULL,
+    country_text       TEXT NOT NULL,
+    operator           TEXT NOT NULL,
+    product            TEXT NOT NULL,
+    product_text       TEXT NOT NULL,
+    provider_price     TEXT NOT NULL,
+    provider_cost      INTEGER NOT NULL DEFAULT 0,
+    total_price        INTEGER NOT NULL,
+    payment_status     TEXT NOT NULL,
+    order_status       TEXT NOT NULL,
+    provider_order_id  TEXT,
+    phone              TEXT,
+    sms_code           TEXT,
+    sms_text           TEXT,
+    expires_at         TEXT,
+    provider_message   TEXT,
+    admin_note         TEXT,
+    method_id          INTEGER,
+    method_label       TEXT,
+    proof_file_id      TEXT,
+    proof_chat_id      INTEGER,
+    proof_message_id   INTEGER,
+    proof_type         TEXT,
+    created_at         TEXT NOT NULL,
+    payment_deadline   TEXT,
+    paid_at            TEXT,
+    submitted_at       TEXT,
+    payment_url        TEXT,
+    payment_ref        TEXT,
+    payment_expires_at TEXT,
+    updated_at         TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id)
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key    TEXT PRIMARY KEY,
     value  TEXT NOT NULL
@@ -175,6 +217,9 @@ CREATE INDEX IF NOT EXISTS idx_services_category  ON services(category_id, is_ac
 CREATE INDEX IF NOT EXISTS idx_services_active    ON services(is_active);
 CREATE INDEX IF NOT EXISTS idx_payments_order     ON payments(order_id);
 CREATE INDEX IF NOT EXISTS idx_users_telegram     ON users(telegram_id);
+CREATE INDEX IF NOT EXISTS idx_nokos_user         ON nokos_orders(user_telegram_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_nokos_payment      ON nokos_orders(payment_status);
+CREATE INDEX IF NOT EXISTS idx_nokos_status       ON nokos_orders(order_status);
 """
 
 DEFAULT_SETTINGS = {
@@ -199,10 +244,19 @@ DEFAULT_SETTINGS = {
     ),
     "menu_tagline": "⭐ Trusted & High Quality Product",
     "menu_banner": "",
+    "nokos_enabled": "1",
+    "nokos_api_key": "",
+    "nokos_kurs": "16000",
+    "nokos_markup_percent": "35",
     "markup_percent": DEFAULT_MARKUP_PERCENT,
     "markup_fixed": DEFAULT_MARKUP_FIXED,
     "payment_timeout_minutes": PAYMENT_TIMEOUT_MINUTES,
     "status_sync_interval": STATUS_SYNC_INTERVAL,
+    # Pembayaran online DOKU Checkout (opsional, diisi dari panel admin).
+    "doku_enabled": "0",
+    "doku_production": "0",
+    "doku_client_id": "",
+    "doku_secret_key": "",
 }
 
 
@@ -251,6 +305,22 @@ class Database:
             await self.conn.execute("ALTER TABLE providers ADD COLUMN api_secret TEXT")
             await self.conn.commit()
             logger.info("Migrasi database: kolom providers.api_secret ditambahkan.")
+
+        # Kolom pembayaran online DOKU untuk pesanan SMM & nokos.
+        for table in ("orders", "nokos_orders"):
+            cursor = await self.conn.execute(f"PRAGMA table_info({table})")
+            columns = {row["name"] for row in await cursor.fetchall()}
+            await cursor.close()
+            for column in ("payment_url", "payment_ref", "payment_expires_at"):
+                if column in columns:
+                    continue
+                await self.conn.execute(
+                    f"ALTER TABLE {table} ADD COLUMN {column} TEXT"
+                )
+                await self.conn.commit()
+                logger.info(
+                    "Migrasi database: kolom %s.%s ditambahkan.", table, column
+                )
 
     async def _seed_settings(self) -> None:
         now = utc_iso()

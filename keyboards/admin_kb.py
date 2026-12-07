@@ -24,6 +24,7 @@ def admin_home() -> InlineKeyboardMarkup:
         [
             [btn("📊 Dashboard", "adm:home"), btn("📈 Statistik", "adm:stats")],
             [btn("🧾 Daftar Pesanan", "adm:orders:all:0")],
+            [btn("📱 Pesanan Nokos", "adm:nks:0")],
             [btn("💳 Verifikasi Pembayaran", "adm:pay")],
             [btn("🛍️ Kelola Layanan", "adm:svc:0:all"), btn("📂 Kelola Kategori", "adm:cats:0")],
             [btn("🏷️ Harga & Markup", "adm:price"), btn("🔌 API Provider", "adm:prov")],
@@ -354,10 +355,106 @@ def settings_menu() -> InlineKeyboardMarkup:
             [btn("🖼️ Banner Menu", "adm:set:banner"), btn("♻️ Reset Banner", "adm:set:banner_reset")],
             [btn("📞 Kontak Admin", "adm:set:k:contact_admin")],
             [btn("📖 Panduan Pembelian", "adm:set:k:guide_text")],
+            [btn("📱 Nokos (5SIM)", "adm:nks:set")],
+            [btn("⚡ DOKU Aktif/Nonaktif", "adm:set:k:doku_enabled")],
+            [
+                btn("🆔 Client ID DOKU", "adm:set:k:doku_client_id"),
+                btn("🔑 Secret DOKU", "adm:set:k:doku_secret_key"),
+            ],
+            [btn("🧪 Mode DOKU (Sandbox/Produksi)", "adm:set:k:doku_production")],
             [
                 btn("⏰ Batas Bayar", "adm:set:k:payment_timeout_minutes"),
                 btn("🔄 Interval Status", "adm:set:k:status_sync_interval"),
             ],
             [btn("⬅️ Panel Admin", "adm:home")],
+        ]
+    )
+
+
+# ------------------------------------------------------------------- nokos
+NOKOS_FINAL_STATUSES = {
+    "completed",
+    "canceled",
+    "expired",
+    "failed",
+    "payment_expired",
+}
+
+
+def nokos_menu(
+    rows_data: Sequence[Mapping[str, Any]], page: int, pages: int
+) -> InlineKeyboardMarkup:
+    rows = [
+        [btn(f"{row['invoice']} • {row['headline']}", f"adm:nks:d:{row['id']}")]
+        for row in rows_data
+    ]
+    nav: list[InlineKeyboardButton] = []
+    if page > 0:
+        nav.append(btn("⬅️", f"adm:nks:{page - 1}"))
+    if page < pages - 1:
+        nav.append(btn("➡️", f"adm:nks:{page + 1}"))
+    if nav:
+        rows.append(nav)
+    rows.append(
+        [
+            btn("⚙️ Pengaturan 5SIM", "adm:nks:set"),
+            btn("⬅️ Panel Admin", "adm:home"),
+        ]
+    )
+    return kb(rows)
+
+
+def nokos_actions(order: Mapping[str, Any]) -> InlineKeyboardMarkup:
+    order_id = order["id"]
+    rows: list[list[InlineKeyboardButton]] = []
+    if order["payment_status"] == "awaiting_verification":
+        rows.append(
+            [
+                btn("✅ Verifikasi", f"adm:nks:ok:{order_id}"),
+                btn("❌ Tolak", f"adm:nks:no:{order_id}"),
+            ]
+        )
+    if order["payment_status"] == "paid" and order["order_status"] in (
+        "queued",
+        "submission_failed",
+    ):
+        rows.append([btn("🚀 Beli Nomor", f"adm:nks:retry:{order_id}")])
+    if order.get("provider_order_id"):
+        rows.append([btn("🔄 Cek SMS", f"adm:nks:sync:{order_id}")])
+        if order["order_status"] not in NOKOS_FINAL_STATUSES:
+            rows.append([btn("✅ Selesaikan", f"adm:nks:fin:{order_id}")])
+    if order["order_status"] not in NOKOS_FINAL_STATUSES:
+        rows.append([btn("⛔ Batalkan Pesanan", f"adm:nks:cnl:{order_id}")])
+    rows.append([btn("⬅️ Daftar Nokos", "adm:nks:0")])
+    return kb(rows)
+
+
+def nokos_payment_review(order_id: int) -> InlineKeyboardMarkup:
+    return kb(
+        [
+            [
+                btn("✅ Verifikasi", f"adm:nks:ok:{order_id}"),
+                btn("❌ Tolak", f"adm:nks:no:{order_id}"),
+            ],
+            [btn("🔍 Detail Pesanan", f"adm:nks:d:{order_id}")],
+        ]
+    )
+
+
+def nokos_settings(enabled: bool) -> InlineKeyboardMarkup:
+    toggle = "⏻ Nonaktifkan Layanan" if enabled else "⏻ Aktifkan Layanan"
+    return kb(
+        [
+            [btn("🔑 Ubah API Key 5SIM", "adm:nks:set:k:nokos_api_key")],
+            [
+                btn("💱 Ubah Kurs", "adm:nks:set:k:nokos_kurs"),
+                btn("％ Ubah Markup", "adm:nks:set:k:nokos_markup"),
+            ],
+            [btn(toggle, "adm:nks:set:toggle")],
+            [btn("🧪 Tes Koneksi 5SIM", "adm:nks:set:test")],
+            [
+                btn("⬅️ Pesanan Nokos", "adm:nks:0"),
+                btn("⬅️ Panel Admin", "adm:home"),
+            ],
         ]
     )

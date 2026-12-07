@@ -7,7 +7,7 @@ import logging
 from telegram.ext import ContextTypes
 
 from config import BACKUP_INTERVAL_HOURS
-from services import orders
+from services import doku, nokos as nokos_service, orders
 from utils.helpers import utc_iso
 
 logger = logging.getLogger(__name__)
@@ -20,6 +20,7 @@ async def expire_invoices_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     db = context.application.bot_data["db"]
     try:
         count = await orders.expire_overdue_invoices(context.bot, db)
+        count += await nokos_service.expire_overdue_invoices(context.bot, db)
         if count:
             logger.info("%s invoice ditandai kedaluwarsa.", count)
     except Exception:  # noqa: BLE001 - job tidak boleh mematikan bot
@@ -43,6 +44,80 @@ async def status_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
                 logger.exception("Sinkronisasi status pesanan %s gagal.", row["id"])
     except Exception:  # noqa: BLE001
         logger.exception("Job sinkronisasi status gagal.")
+
+
+async def nokos_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Pantau kode SMS nokos yang masih aktif."""
+
+    db = context.application.bot_data["db"]
+    try:
+        rows = await db.fetchall(
+            "SELECT id FROM nokos_orders WHERE provider_order_id IS NOT NULL "
+            "AND order_status IN ('pending','received') "
+            "ORDER BY updated_at ASC LIMIT 10"
+        )
+        for row in rows:
+            try:
+                await nokos_service.refresh_order(context.bot, db, row["id"])
+            except Exception:  # noqa: BLE001 - satu pesanan gagal, lanjut sisanya
+                logger.exception("Sinkronisasi nokos %s gagal.", row["id"])
+    except Exception:  # noqa: BLE001
+        logger.exception("Job sinkronisasi nokos gagal.")
+
+
+async def doku_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Cek status invoice yang dibayar lewat DOKU Checkout.
+
+    Tanpa webhook: status ditanyakan berkala ke Check Status API. Invoice yang
+    sudah SUCCESS langsung ditandai lunas lalu diteruskan ke provider/5SIM.
+    """
+
+    db = context.application.bot_data["db"]
+    try:
+        settings = await db.get_settings()
+        if not doku.is_enabled(settings):
+            return
+        for table, service in (
+            ("orders", orders),
+            ("nokos_orders", nokos_service),
+        ):
+            rows = await db.fetchall(
+                f"SELECT * FROM {table} WHERE payment_status = 'pending_payment' "
+                "AND payment_url IS NOT NULL AND payment_url <> '' "
+                "ORDER BY updated_at ASC LIMIT 10"
+            )
+            for row in rows:
+                try:
+                    result = await doku.check_payment(db, row)
+                    if result["status"] not in doku.PAID_STATUSES:
+                        continue
+                    paid_amount = result.get("amount")
+                    if paid_amount is not None and int(paid_amount) != int(
+                        row["total_price"]
+                    ):
+                        logger.warning(
+                            "Nominal DOKU %s tidak cocok: %s != %s",
+                            row["invoice"],
+                            paid_amount,
+                            row["total_price"],
+                        )
+                        await db.audit(
+                            None,
+                            "doku_amount_mismatch",
+                            f"{row['invoice']} doku={paid_amount} order={row['total_price']}",
+                        )
+                        continue
+                    await service.confirm_online_payment(
+                        context.bot, db, int(row["id"]), "DOKU Checkout"
+                    )
+                except doku.DokuError as exc:
+                    logger.info("Cek status DOKU %s: %s", row["invoice"], exc)
+                except Exception:  # noqa: BLE001 - satu invoice gagal, lanjut
+                    logger.exception(
+                        "Sinkronisasi pembayaran DOKU %s gagal.", row["invoice"]
+                    )
+    except Exception:  # noqa: BLE001
+        logger.exception("Job sinkronisasi DOKU gagal.")
 
 
 async def backup_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -84,6 +159,12 @@ def setup_jobs(application, sync_interval: int = 300) -> None:
         interval=max(60, int(sync_interval)),
         first=45,
         name="status_sync",
+    )
+    job_queue.run_repeating(
+        nokos_sync_job, interval=60, first=75, name="nokos_sync"
+    )
+    job_queue.run_repeating(
+        doku_sync_job, interval=60, first=30, name="doku_sync"
     )
     job_queue.run_repeating(
         backup_job,
