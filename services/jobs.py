@@ -7,7 +7,7 @@ import logging
 from telegram.ext import ContextTypes
 
 from config import BACKUP_INTERVAL_HOURS
-from services import chatlog, doku, nokos as nokos_service, orders, receipts
+from services import chatlog, doku, nokos as nokos_service, orders, receipts, reconciliation
 from utils.helpers import utc_iso
 
 logger = logging.getLogger(__name__)
@@ -165,6 +165,20 @@ async def cleanup_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         logger.exception("Job pembersihan riwayat chat gagal.")
 
 
+async def doku_reconcile_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Rekonsiliasi status pembayaran DOKU vs. data internal."""
+
+    db = context.application.bot_data["db"]
+    try:
+        summary = await reconciliation.reconcile_doku(db, context.bot)
+        if summary.get("confirmed") or summary.get("amount_mismatch") or summary.get(
+            "status_mismatch"
+        ):
+            logger.info("Rekonsiliasi DOKU: %s", summary)
+    except Exception:  # noqa: BLE001
+        logger.exception("Job rekonsiliasi DOKU gagal.")
+
+
 async def backup_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     db = context.application.bot_data["db"]
     try:
@@ -222,5 +236,8 @@ def setup_jobs(application, sync_interval: int = 300) -> None:
         interval=max(1, int(BACKUP_INTERVAL_HOURS)) * 3600,
         first=600,
         name="auto_backup",
+    )
+    job_queue.run_repeating(
+        doku_reconcile_job, interval=6 * 3600, first=300, name="doku_reconcile"
     )
     logger.info("Job berkala terdaftar.")

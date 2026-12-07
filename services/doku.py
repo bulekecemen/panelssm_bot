@@ -530,17 +530,20 @@ async def create_payment_for(
     settings = await db.get_settings()
     client = client_from_settings(settings)
     reference = payment_reference(str(order["invoice"]))
+    # Kunci idempotensi per pembuatan sesi pembayaran (untuk audit/retry).
+    idempotency_key = str(uuid.uuid4())
     result = await client.create_payment(
         reference, int(order["total_price"]), _remaining_minutes(order)
     )
     await db.execute(
         f"UPDATE {table} SET payment_url = ?, payment_ref = ?, "
-        "payment_expires_at = ?, updated_at = ? "
+        "payment_expires_at = ?, idempotency_key = ?, updated_at = ? "
         "WHERE id = ? AND payment_status = 'pending_payment'",
         (
             result["url"],
             reference,
             result.get("expires_at"),
+            idempotency_key,
             utc_iso(),
             int(order["id"]),
         ),

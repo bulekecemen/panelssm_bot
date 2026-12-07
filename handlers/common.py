@@ -3,18 +3,39 @@
 from __future__ import annotations
 
 import logging
+import time
+from collections import defaultdict, deque
 
 from telegram import Update
 from telegram.constants import ParseMode
 from telegram.ext import ApplicationHandlerStop, ContextTypes
 
 from admin import handle_admin_photo, handle_admin_text
-from config import is_admin
+from config import INBOUND_RATE_LIMIT_PER_MINUTE, SESSION_PERSIST_ENABLED, is_admin
 from handlers import nokos as nokos_handlers, user as user_handlers
+from services import sessions as session_service
 from keyboards import admin_kb, menus, nokos_kb
 from services import chatlog
 
 logger = logging.getLogger(__name__)
+
+
+ # Batas pesan masuk per pengguna (in-memory, per proses).
+_INBOUND_TIMESTAMPS: "dict[int, deque[float]]" = defaultdict(deque)
+
+
+def _rate_limited(user_id: "int | None") -> bool:
+    if not user_id or INBOUND_RATE_LIMIT_PER_MINUTE <= 0:
+        return False
+    now = time.monotonic()
+    window = 60.0
+    bucket = _INBOUND_TIMESTAMPS[int(user_id)]
+    while bucket and now - bucket[0] > window:
+        bucket.popleft()
+    if len(bucket) >= INBOUND_RATE_LIMIT_PER_MINUTE:
+        return True
+    bucket.append(now)
+    return False
 
 
 async def dedup_update(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -23,7 +44,20 @@ async def dedup_update(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     Dijalankan di grup -1 dan bertahan setelah restart karena dicatat di
     database. Update yang sama (retry Telegram, polling ganda, atau dua
     instance pada periode pendek) dihentikan sebelum handler mana pun.
+    Juga menerapkan batas laju pesan masuk per pengguna.
     """
+
+    user = getattr(update, "effective_user", None)
+    user_id = getattr(user, "id", None)
+    if user_id and _rate_limited(user_id):
+        try:
+            if update.effective_message:
+                await update.effective_message.reply_text(
+                    "⚠️ Kamu mengirim pesan terlalu cepat. Tunggu sebentar lalu coba lagi."
+                )
+        except Exception:  # noqa: BLE001
+            pass
+        raise ApplicationHandlerStop
 
     db = context.application.bot_data.get("db")
     if db is None:
@@ -132,6 +166,43 @@ async def unknown_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     )
 
 
+async def load_session(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Muat sesi pengguna dari DB ke context.user_data (group -2)."""
+
+    if not SESSION_PERSIST_ENABLED:
+        return
+    db = context.application.bot_data.get("db")
+    user = getattr(update, "effective_user", None)
+    if db is None or user is None:
+        return
+    try:
+        data = await session_service.load(db, int(user.id))
+    except Exception:  # noqa: BLE001
+        return
+    if not data:
+        return
+    try:
+        context.user_data.clear()
+        context.user_data.update(data)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+async def save_session(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Simpan snapshot context.user_data ke DB (group 99)."""
+
+    if not SESSION_PERSIST_ENABLED:
+        return
+    db = context.application.bot_data.get("db")
+    user = getattr(update, "effective_user", None)
+    if db is None or user is None:
+        return
+    try:
+        await session_service.save(db, int(user.id), dict(context.user_data or {}))
+    except Exception:  # noqa: BLE001
+        pass
+
+
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     logger.error("Update menyebabkan error: %s", context.error, exc_info=context.error)
     try:
@@ -142,3 +213,20 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
             )
     except Exception:  # noqa: BLE001 - jangan sampai error handler melempar lagi
         logger.debug("Gagal mengirim pesan error ke pengguna.")
+    # Beri tahu admin (throttled via claim_event bila DB tersedia) agar error
+    # berulang tidak spam.
+    try:
+        db = context.application.bot_data.get("db")
+        if db is not None:
+            key = f"err:{type(context.error).__name__}:{str(context.error)[:80]}"
+            if await db.claim_event(key):
+                from services import notify as notify_service
+
+                await notify_service.notify_admins(
+                    context.bot,
+                    "⚠️ <b>Error bot</b>\n\n"
+                    f"<code>{type(context.error).__name__}</code>: "
+                    f"{str(context.error)[:300]}",
+                )
+    except Exception:  # noqa: BLE001
+        logger.debug("Gagal mengirim alert error ke admin.")

@@ -83,8 +83,12 @@ async def post_shutdown(application: Application) -> None:
 
 
 def register_handlers(application: Application) -> None:
+    # Grup -2: muat sesi pengguna dari DB sebelum handler lain.
+    application.add_handler(TypeHandler(Update, common.load_session), group=-2)
     # Grup -1: saring update ganda SEBELUM handler lain berjalan.
     application.add_handler(TypeHandler(Update, common.dedup_update), group=-1)
+    # Grup 99: simpan sesi pengguna setelah handler selesai.
+    application.add_handler(TypeHandler(Update, common.save_session), group=99)
 
     application.add_handler(CommandHandler("start", user_handlers.start))
     application.add_handler(CommandHandler("menu", user_handlers.start))
@@ -210,11 +214,26 @@ def main() -> None:
     _acquire_instance_lock()
     application = build_application()
     _prepare_event_loop()
-    logger.info("Memulai polling Telegram…")
-    application.run_polling(
-        allowed_updates=Update.ALL_TYPES,
-        drop_pending_updates=False,
-    )
+
+    from config import WEBHOOK_URL, WEBHOOK_LISTEN, WEBHOOK_PORT, WEBHOOK_PATH, WEBHOOK_SECRET
+
+    if WEBHOOK_URL:
+        logger.info("Memulai webhook Telegram di %s…", WEBHOOK_URL)
+        application.run_webhook(
+            listen=WEBHOOK_LISTEN,
+            port=WEBHOOK_PORT,
+            url_path=WEBHOOK_PATH,
+            webhook_url=f"{WEBHOOK_URL.rstrip('/')}/{WEBHOOK_PATH.lstrip('/')}",
+            secret_token=WEBHOOK_SECRET or None,
+            allowed_updates=Update.ALL_TYPES,
+            drop_pending_updates=False,
+        )
+    else:
+        logger.info("Memulai polling Telegram…")
+        application.run_polling(
+            allowed_updates=Update.ALL_TYPES,
+            drop_pending_updates=False,
+        )
 
 
 if __name__ == "__main__":

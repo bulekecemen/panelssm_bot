@@ -89,6 +89,20 @@ FIVESIM_API_KEY: str = _clean(os.getenv("FIVESIM_API_KEY"))
 FIVESIM_BASE_URL: str = _clean(os.getenv("FIVESIM_BASE_URL"), "https://5sim.net/v1")
 
 PAYMENT_TIMEOUT_MINUTES: int = _env_int("PAYMENT_TIMEOUT_MINUTES", 120)
+
+# Mode webhook (opsional). Isi WEBHOOK_URL agar bot menerima update lewat HTTPS
+# (produksi). Kosong = polling (bawaan, aman untuk Pterodactyl/Termux).
+WEBHOOK_URL: str = _clean(os.getenv("WEBHOOK_URL"))
+WEBHOOK_LISTEN: str = _clean(os.getenv("WEBHOOK_LISTEN"), "0.0.0.0")
+WEBHOOK_PORT: int = _env_int("WEBHOOK_PORT", 8443)
+WEBHOOK_PATH: str = _clean(os.getenv("WEBHOOK_PATH"), "webhook")
+WEBHOOK_SECRET: str = _clean(os.getenv("WEBHOOK_SECRET"))
+
+# Batas pesan masuk per pengguna per menit (anti-flood). 0 = nonaktif.
+INBOUND_RATE_LIMIT_PER_MINUTE: int = _env_int("INBOUND_RATE_LIMIT_PER_MINUTE", 30)
+
+# Persistensi session user ke database (bertahan setelah restart).
+SESSION_PERSIST_ENABLED: bool = _clean(os.getenv("SESSION_PERSIST_ENABLED"), "1") == "1"
 STATUS_SYNC_INTERVAL: int = _env_int("STATUS_SYNC_INTERVAL", 300)
 BACKUP_INTERVAL_HOURS: int = _env_int("BACKUP_INTERVAL_HOURS", 24)
 

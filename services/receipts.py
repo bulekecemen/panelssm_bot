@@ -23,7 +23,7 @@ from telegram.error import Forbidden, TelegramError
 
 from config import TIMEZONE
 from database import Database
-from services import channel
+from services import channel, notify as notify_service
 from utils.helpers import (
     clip_html_text,
     esc,
@@ -671,6 +671,33 @@ async def _store_error(
     )
 
 
+async def _dead_letter_alert(
+    bot, db: Database, receipt_id: int, receipt_no: str, target: str
+) -> None:
+    """Beri tahu admin jika struk gagal final (attempts >= MAX)."""
+
+    try:
+        row = await db.fetchone(
+            "SELECT attempts FROM receipts WHERE id = ?", (int(receipt_id),)
+        )
+        attempts = int((row or {}).get("attempts") or 0)
+        if attempts < MAX_ATTEMPTS:
+            return
+        key = f"receipt:deadletter:{int(receipt_id)}:{target}"
+        if not await db.claim_event(key):
+            return
+        await notify_service.notify_admins(
+            bot,
+            "⚠️ <b>Struk gagal dikirim (final)</b>\n\n"
+            f"No. Struk: <code>{receipt_no}</code>\n"
+            f"Tujuan: {target}\n"
+            f"Percobaan: {attempts}/{MAX_ATTEMPTS}\n\n"
+            "Buka Panel Admin → Struk untuk retry manual.",
+        )
+    except Exception:  # noqa: BLE001
+        logger.debug("Gagal mengirim dead-letter alert.", exc_info=True)
+
+
 async def deliver(bot, db: Database, receipt_id: int) -> bool:
     """Kirim struk yang belum terkirim. Aman dipanggil berulang."""
 
@@ -717,6 +744,14 @@ async def deliver(bot, db: Database, receipt_id: int) -> bool:
                 (utc_iso(), int(row["id"])),
             )
             await db.audit(None, "receipt_image_failed", str(row["receipt_no"]))
+            if need_buyer:
+                await _dead_letter_alert(
+                    bot, db, int(row["id"]), str(row["receipt_no"]), "pembeli"
+                )
+            if need_channel:
+                await _dead_letter_alert(
+                    bot, db, int(row["id"]), str(row["receipt_no"]), "channel"
+                )
             return False
 
     buyer_ok = str(row["buyer_status"]) == "sent"
@@ -760,11 +795,20 @@ async def deliver(bot, db: Database, receipt_id: int) -> bool:
                 await _store_error(
                     db, int(row["id"]), "buyer_status", "Pembeli memblokir bot."
                 )
+                await _dead_letter_alert(
+                    bot, db, int(row["id"]), str(row["receipt_no"]), "pembeli"
+                )
             except TelegramError as exc:
                 await _store_error(db, int(row["id"]), "buyer_status", str(exc))
+                await _dead_letter_alert(
+                    bot, db, int(row["id"]), str(row["receipt_no"]), "pembeli"
+                )
             except Exception as exc:  # noqa: BLE001
                 logger.exception("Gagal kirim struk ke pembeli %s", row["receipt_no"])
                 await _store_error(db, int(row["id"]), "buyer_status", str(exc))
+                await _dead_letter_alert(
+                    bot, db, int(row["id"]), str(row["receipt_no"]), "pembeli"
+                )
 
     # ----------------------------------------------------------------- channel
     if need_channel and int(row["attempts"] or 0) < MAX_ATTEMPTS:
@@ -791,6 +835,9 @@ async def deliver(bot, db: Database, receipt_id: int) -> bool:
                 channel_ok = True
             else:
                 await _store_error(db, int(row["id"]), "channel_status", error)
+                await _dead_letter_alert(
+                    bot, db, int(row["id"]), str(row["receipt_no"]), "channel"
+                )
     elif _claimable(row["channel_status"]) and not channel.is_ready(settings):
         await db.execute(
             "UPDATE receipts SET channel_status = 'skipped', updated_at = ? "

@@ -382,8 +382,8 @@ async def confirm_online_payment(
             """
             INSERT INTO payments(
                 order_id, method_id, method_label, amount, proof_type,
-                status, submitted_at, reviewed_at, note
-            ) VALUES(?, NULL, ?, ?, 'online', 'verified', ?, ?, ?)
+                status, submitted_at, reviewed_at, note, idempotency_key
+            ) VALUES(?, NULL, ?, ?, 'online', 'verified', ?, ?, ?, ?)
             """,
             (
                 order_id,
@@ -392,6 +392,7 @@ async def confirm_online_payment(
                 now,
                 now,
                 f"Dibayar otomatis via {label}",
+                order.get("idempotency_key"),
             ),
         )
         await conn.execute(

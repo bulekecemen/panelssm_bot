@@ -267,6 +267,14 @@ CREATE TABLE IF NOT EXISTS processed_events (
     created_at         TEXT NOT NULL
 );
 
+-- Sesi pengguna yang dipersist (state, draft, dsb.) agar tidak hilang
+-- saat bot restart. Disimpan sebagai JSON.
+CREATE TABLE IF NOT EXISTS user_sessions (
+    telegram_id        INTEGER PRIMARY KEY,
+    data               TEXT NOT NULL DEFAULT '{}',
+    updated_at         TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_orders_user        ON orders(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_orders_payment     ON orders(payment_status);
 CREATE INDEX IF NOT EXISTS idx_orders_status      ON orders(order_status);
@@ -381,6 +389,31 @@ class Database:
             await self.conn.execute("ALTER TABLE providers ADD COLUMN api_secret TEXT")
             await self.conn.commit()
             logger.info("Migrasi database: kolom providers.api_secret ditambahkan.")
+
+        # Kunci idempotensi pembayaran online (DOKU) per pesanan.
+        for table in ("orders", "nokos_orders"):
+            cursor = await self.conn.execute(f"PRAGMA table_info({table})")
+            columns = {row["name"] for row in await cursor.fetchall()}
+            await cursor.close()
+            if "idempotency_key" not in columns:
+                await self.conn.execute(
+                    f"ALTER TABLE {table} ADD COLUMN idempotency_key TEXT"
+                )
+                await self.conn.commit()
+                logger.info(
+                    "Migrasi database: kolom %s.idempotency_key ditambahkan.", table
+                )
+
+        # Kunci idempotensi pada tabel payments (pembayaran online/manual).
+        cursor = await self.conn.execute("PRAGMA table_info(payments)")
+        columns = {row["name"] for row in await cursor.fetchall()}
+        await cursor.close()
+        if "idempotency_key" not in columns:
+            await self.conn.execute(
+                "ALTER TABLE payments ADD COLUMN idempotency_key TEXT"
+            )
+            await self.conn.commit()
+            logger.info("Migrasi database: kolom payments.idempotency_key ditambahkan.")
 
         # Kolom pembayaran online DOKU untuk pesanan SMM & nokos.
         for table in ("orders", "nokos_orders"):
