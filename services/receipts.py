@@ -1,8 +1,8 @@
 """Struk pembelian otomatis (gambar PNG) + pengiriman idempoten.
 
 Aturan:
-- Struk hanya dibuat untuk pesanan yang pembayarannya sudah ``paid`` dan
-  status pesanannya sudah ``completed`` (atau ``partial``).
+- Struk dibuat untuk pesanan yang pembayarannya sudah ``paid`` (status pesanan
+  boleh masih diproses), tetapi tidak untuk pesanan batal/gagal/kedaluwarsa.
 - Satu transaksi hanya punya satu baris ``receipts`` (UNIQUE order_kind+order_id)
   sehingga nomor struk tidak pernah ganda meski fungsi ini dipanggil berkali-kali.
 - Pengiriman ke pembeli dan ke channel diklaim lewat UPDATE bersyarat
@@ -14,21 +14,22 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from io import BytesIO
+from pathlib import Path
 from typing import Any, Mapping
 
 import aiosqlite
 from telegram.constants import ParseMode
 from telegram.error import Forbidden, TelegramError
 
-from config import TIMEZONE
+from config import ACCENT_COLOR, BASE_DIR, RECEIPT_FONT, STORE_NAME
 from database import Database
 from services import channel, notify as notify_service
 from utils.helpers import (
     clip_html_text,
     esc,
     fmt_dt,
-    format_price,
     format_rupiah,
     now_utc,
     utc_iso,
@@ -46,22 +47,29 @@ logger = logging.getLogger(__name__)
 MAX_ATTEMPTS = 8
 STALE_SENDING_MINUTES = 15
 
+# Palet struk: kertas putih bersih, aksen ungu, badge LUNAS hijau.
 PALETTE = {
-    "bg": "#F4F1EA",
-    "bg_dot": "#E7E0D2",
-    "card": "#FFFFFF",
+    "paper": "#FFFFFF",
     "ink": "#101828",
     "muted": "#667085",
     "line": "#E4E7EC",
-    "green": "#0B3B2E",
-    "green_soft": "#E7F6EE",
-    "green_text": "#067647",
-    "accent": "#12B76A",
-    "gold_soft": "#FEF0C7",
-    "gold_text": "#B54708",
-    "red_soft": "#FEE4E2",
-    "red_text": "#B42318",
+    "green": "#34D399",
+    "green_text": "#064E3B",
+    "purple": "#7C5CFC",
 }
+
+_ACCENT_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+# Pesan Telegram yang berarti pembeli belum pernah memulai percakapan dengan
+# bot: struk disimpan di antrean dan dikirim saat pembeli menekan /start.
+_NOT_STARTED_HINTS = (
+    "can't initiate conversation",
+    "can not initiate conversation",
+    "chat not found",
+    "bot can't initiate",
+)
+
+_FONT_CACHE: "dict[tuple[str, int], Any]" = {}
 
 
 class ReceiptError(RuntimeError):
@@ -86,11 +94,84 @@ def _qty(value: Any) -> str:
         return str(value or "-")
 
 
-def _font(size: int):
-    try:
-        return ImageFont.load_default(size=size)
-    except TypeError:  # Pillow < 10.1
-        return ImageFont.load_default()
+def _font_candidates(bold: bool) -> "list[str]":
+    """Daftar kandidat file font: RECEIPT_FONT lalu font sistem."""
+
+    names: "list[str]" = []
+    font = str(RECEIPT_FONT or "").strip()
+    if font:
+        path = Path(font).expanduser()
+        if not path.is_absolute():
+            path = BASE_DIR / path
+        if bold:
+            names.append(str(path).replace(".ttf", "-Bold.ttf"))
+        names.append(str(path))
+    bases = [
+        Path("/usr/share/fonts/truetype/dejavu"),
+        Path("/usr/share/fonts/truetype/liberation"),
+        Path("/usr/share/fonts"),
+        Path("/system/fonts"),
+        Path("/Library/Fonts"),
+    ]
+    for base in bases:
+        if bold:
+            names.extend(
+                [
+                    str(base / "DejaVuSans-Bold.ttf"),
+                    str(base / "LiberationSans-Bold.ttf"),
+                ]
+            )
+        names.extend(
+            [
+                str(base / "DejaVuSans.ttf"),
+                str(base / "LiberationSans-Regular.ttf"),
+            ]
+        )
+    return names
+
+
+def _font(size: int, bold: bool = False):
+    key = ("bold" if bold else "regular", int(size))
+    cached = _FONT_CACHE.get(key)
+    if cached is not None:
+        return cached
+    chosen = None
+    for candidate in _font_candidates(bold):
+        try:
+            chosen = ImageFont.truetype(candidate, int(size))
+            break
+        except Exception:  # noqa: BLE001 - font berikutnya dicoba
+            continue
+    if chosen is None:
+        try:
+            chosen = ImageFont.load_default(size=int(size))
+        except TypeError:  # Pillow < 10.1
+            chosen = ImageFont.load_default()
+    _FONT_CACHE[key] = chosen
+    return chosen
+
+
+def _fit_font(text: str, max_width: int, start: int, minimum: int, bold: bool = False):
+    """Perkecil ukuran font sampai teks muat dalam lebar tertentu."""
+
+    size = int(start)
+    while size > minimum:
+        font = _font(size, bold=bold)
+        if font.getlength(str(text)) <= max_width:
+            return font
+        size -= 2
+    return _font(minimum, bold=bold)
+
+
+def _accent() -> str:
+    value = str(ACCENT_COLOR or "").strip()
+    return value if _ACCENT_RE.match(value) else PALETTE["purple"]
+
+
+def _rp(value: Any) -> str:
+    """Harga Rupiah tanpa spasi setelah Rp: Rp15.000."""
+
+    return format_rupiah(value).replace("Rp ", "Rp")
 
 
 def _wrap(font, text: Any, max_width: int) -> "list[str]":
@@ -128,220 +209,243 @@ def _dashed(draw, y: int, x1: int, x2: int, color: str = PALETTE["line"]) -> Non
 
 # ---------------------------------------------------------------- gambar PNG
 def build_receipt_png(data: Mapping[str, Any]) -> bytes:
-    """Gambar struk Canva-inspired (minimalis, kartu putih, header hijau)."""
+    """Gambar struk kasir modern di atas kertas putih (gaya Canva).
+
+    Semua teks berasal dari data pesanan di database: nama toko, nomor struk,
+    tanggal konfirmasi, pembeli, rincian item, total, metode, dan status.
+    Ukuran lebar 760 px dengan tinggi mengikuti isi (potret).
+    """
 
     if not PILLOW_AVAILABLE:
-        raise ReceiptError(
-            "Pillow belum terpasang. Jalankan: pip install pillow"
+        raise ReceiptError("Pillow belum terpasang. Jalankan: pip install pillow")
+
+    width = 760
+    margin = 52
+    inner = width - margin * 2
+    accent = _accent()
+
+    store = str(data.get("store_name") or STORE_NAME or "PENELSSMSTORE").strip()
+    subtitle = str(data.get("store_subtitle") or "Toko Layanan Digital")
+
+    f_brand = _fit_font(store.upper(), inner - 82, 30, 18, bold=True)
+    f_sub = _font(15)
+    f_label = _font(14)
+    f_value = _font(16, bold=True)
+    f_meta = _font(16)
+    f_section = _font(13, bold=True)
+    f_item = _font(19, bold=True)
+    f_small = _font(14)
+    f_total_label = _font(17, bold=True)
+    f_total = _fit_font(str(data.get("total") or "-"), int(inner * 0.55), 36, 20, bold=True)
+    f_chip = _font(13, bold=True)
+    f_foot = _font(12)
+    f_foot_bold = _font(13, bold=True)
+
+    items = list(data.get("items") or [])
+    if not items:  # kompatibilitas format lama: daftar (label, nilai)
+        for label, value in data.get("rows") or []:
+            items.append({"name": str(label), "detail": "", "amount": str(value)})
+
+    meta: "list[tuple[str, str]]" = [
+        ("No. Struk", str(data.get("receipt_no") or "-")),
+        ("Tanggal", str(data.get("date") or "-")),
+        ("Pembeli", str(data.get("buyer") or "-")),
+    ]
+    if data.get("wa"):
+        meta.append(("No. WA", str(data["wa"])))
+
+    meta_layout: "list[tuple[str, list[str], int]]" = []
+    meta_h = 0
+    for label, value in meta:
+        lines = _wrap(f_meta, value, inner - 170)
+        row_h = max(30, len(lines) * 22 + 8)
+        meta_layout.append((label, lines, row_h))
+        meta_h += row_h
+
+    item_layout: "list[tuple[list[str], list[str], str, int]]" = []
+    items_h = 0
+    for item in items:
+        name_lines = _wrap(f_item, item.get("name") or "-", inner - 170)
+        detail = str(item.get("detail") or "")
+        detail_lines = _wrap(f_small, detail, inner - 170) if detail else []
+        row_h = len(name_lines) * 26 + len(detail_lines) * 20 + 18
+        item_layout.append(
+            (name_lines, detail_lines, str(item.get("amount") or ""), row_h)
         )
+        items_h += row_h
 
-    width = 900
-    card_x, card_w = 44, 812
-    inner_x = card_x + 44
-    inner_right = card_x + card_w - 44
-    header_h = 148
-
-    label_font = _font(21)
-    value_font = _font(24)
-    title_font = _font(31)
-    chip_font = _font(18)
-    value_width = inner_right - inner_x - 210
-
-    rows = list(data["rows"])
-    layout: "list[tuple[str, list[str], int]]" = []
-    rows_height = 0
-    for label, value in rows:
-        lines = _wrap(value_font, value, value_width)
-        row_height = max(34, len(lines) * 31)
-        layout.append((str(label), lines, row_height))
-        rows_height += row_height + 12
-
-    card_top = 40
-    # Tinggi kartu dihitung persis dari alur gambar di bawah supaya sudut
-    # membulat di bagian bawah tidak tertutup latar belakang.
-    card_bottom = card_top + header_h + 122 + rows_height + 242 + 40
-    total_h = card_bottom + 44
-    image = Image.new("RGB", (width, total_h), PALETTE["bg"])
+    header_h = 72
+    content_h = (
+        header_h
+        + 22 + 2 + 20
+        + meta_h
+        + 20 + 26 + 10
+        + items_h
+        + 16 + 2 + 22
+        + 62
+        + 14 + 2 + 22
+        + 58
+        + 34
+        + 24 + 50 + 18 + 44
+    )
+    total_h = max(52 + content_h + 44, 920)
+    image = Image.new("RGB", (width, total_h), PALETTE["paper"])
     draw = ImageDraw.Draw(image)
 
-    # Dekorasi lembut di latar belakang.
-    draw.ellipse([-120, -160, 260, 220], fill=PALETTE["bg_dot"])
-    draw.ellipse([width - 210, total_h - 260, width + 90, total_h + 40], fill=PALETTE["bg_dot"])
-    draw.ellipse([width - 150, 90, width - 40, 200], outline=PALETTE["accent"], width=3)
-
-    # Kartu putih dengan bayangan tipis.
+    y = 52
+    # ---------------------------------------------------------------- header
+    logo = 56
     draw.rounded_rectangle(
-        [card_x + 4, card_top + 10, card_x + card_w + 4, card_bottom + 6],
-        radius=38,
-        fill=PALETTE["bg_dot"],
+        [margin, y, margin + logo, y + logo], radius=16, fill=accent
     )
-    draw.rounded_rectangle(
-        [card_x, card_top, card_x + card_w, card_bottom],
-        radius=38,
-        fill=PALETTE["card"],
-    )
-
-    # Header hijau.
-    draw.rounded_rectangle(
-        [card_x, card_top, card_x + card_w, card_top + header_h],
-        radius=38,
-        fill=PALETTE["green"],
-    )
-    draw.rectangle(
-        [card_x, card_top + header_h - 38, card_x + card_w, card_top + header_h],
-        fill=PALETTE["green"],
-    )
-
-    # Logo huruf P + nama toko.
-    draw.rounded_rectangle(
-        [inner_x, card_top + 40, inner_x + 68, card_top + 108],
-        radius=18,
-        fill=PALETTE["accent"],
-    )
+    initial = next((ch for ch in store if ch.isalnum()), "P").upper()
     draw.text(
-        (inner_x + 34, card_top + 72),
-        "P",
-        font=_font(42),
+        (margin + logo / 2, y + logo / 2),
+        initial,
+        font=_font(26, bold=True),
         fill="#FFFFFF",
         anchor="mm",
     )
-    brand_x = inner_x + 88
+    draw.text((margin + logo + 18, y + 6), store.upper(), font=f_brand, fill=PALETTE["ink"], anchor="la")
     draw.text(
-        (brand_x, card_top + 48),
-        "PENELSSMSTORE",
-        font=_font(31),
-        fill="#FFFFFF",
-        anchor="la",
-        stroke_width=1,
-        stroke_fill="#FFFFFF",
-    )
-    draw.text(
-        (brand_x, card_top + 88),
-        "SMM PANEL  |  STRUK DIGITAL",
-        font=_font(17),
-        fill="#A7D9C4",
+        (margin + logo + 18, y + 46),
+        subtitle,
+        font=f_sub,
+        fill=PALETTE["muted"],
         anchor="la",
     )
+    y += header_h
 
-    # Judul + chip status.
-    y = card_top + header_h + 34
-    draw.text(
-        (inner_x, y),
-        "STRUK PEMBELIAN",
-        font=title_font,
-        fill=PALETTE["ink"],
-        anchor="la",
-        stroke_width=1,
-        stroke_fill=PALETTE["ink"],
-    )
-    chip_text = str(data.get("chip") or "SELESAI").upper()
-    chip_bg = PALETTE["green_soft"]
-    chip_fg = PALETTE["green_text"]
-    if data.get("chip_tone") == "gold":
-        chip_bg, chip_fg = PALETTE["gold_soft"], PALETTE["gold_text"]
-    elif data.get("chip_tone") == "red":
-        chip_bg, chip_fg = PALETTE["red_soft"], PALETTE["red_text"]
-    chip_w = int(chip_font.getlength(chip_text)) + 44
-    draw.rounded_rectangle(
-        [inner_right - chip_w, y + 2, inner_right, y + 40],
-        radius=19,
-        fill=chip_bg,
-    )
-    draw.text(
-        (inner_right - chip_w / 2, y + 21),
-        chip_text,
-        font=chip_font,
-        fill=chip_fg,
-        anchor="mm",
-    )
+    # ------------------------------------------------------------ garis atas
+    y += 22
+    _dashed(draw, y, margin, width - margin, PALETTE["line"])
+    y += 22
 
-    y += 62
-    _dashed(draw, y, inner_x, inner_right)
-    y += 26
-
-    # Baris informasi.
-    for label, lines, row_height in layout:
-        draw.text((inner_x, y), label, font=label_font, fill=PALETTE["muted"], anchor="la")
-        line_y = y
+    # -------------------------------------------------------------- metadata
+    for label, lines, row_h in meta_layout:
+        draw.text((margin, y + 6), label, font=f_label, fill=PALETTE["muted"], anchor="la")
+        line_y = y + 3
         for line in lines:
             draw.text(
-                (inner_right, line_y),
+                (width - margin, line_y),
                 line,
-                font=value_font,
+                font=f_meta,
                 fill=PALETTE["ink"],
                 anchor="ra",
             )
-            line_y += 31
-        y += row_height + 12
+            line_y += 22
+        y += row_h
 
-    # Kotak total.
-    y += 8
-    box_h = 112
+    # ------------------------------------------------------ rincian pesanan
+    y += 20
+    draw.text((margin, y), "RINCIAN PESANAN", font=f_section, fill=accent, anchor="la")
+    y += 26 + 10
+
+    for name_lines, detail_lines, amount, row_h in item_layout:
+        line_y = y
+        for line in name_lines:
+            draw.text(
+                (margin, line_y), line, font=f_item, fill=PALETTE["ink"], anchor="la"
+            )
+            line_y += 26
+        for line in detail_lines:
+            draw.text(
+                (margin, line_y), line, font=f_small, fill=PALETTE["muted"], anchor="la"
+            )
+            line_y += 20
+        draw.text(
+            (width - margin, y),
+            amount,
+            font=f_value,
+            fill=PALETTE["ink"],
+            anchor="ra",
+        )
+        y += row_h
+
+    # ------------------------------------------------------------------ total
+    y += 16
+    _dashed(draw, y, margin, width - margin, PALETTE["line"])
+    y += 22
+    draw.text((margin, y + 12), "TOTAL", font=f_total_label, fill=PALETTE["muted"], anchor="la")
+    draw.text(
+        (width - margin, y),
+        str(data.get("total") or "-"),
+        font=f_total,
+        fill=accent,
+        anchor="ra",
+    )
+    y += 62
+
+    # -------------------------------------------------------------- pembayaran
+    y += 14
+    _dashed(draw, y, margin, width - margin, PALETTE["line"])
+    y += 22
+    draw.text((margin, y + 2), "Pembayaran", font=f_label, fill=PALETTE["muted"], anchor="la")
+    draw.text(
+        (margin, y + 22),
+        str(data.get("method") or "Transfer Manual"),
+        font=f_value,
+        fill=PALETTE["ink"],
+        anchor="la",
+    )
+    badge_text = "LUNAS"
+    badge_w = int(f_chip.getlength(badge_text)) + 38
     draw.rounded_rectangle(
-        [inner_x, y, inner_right, y + box_h], radius=24, fill=PALETTE["green"]
+        [width - margin - badge_w, y + 8, width - margin, y + 42],
+        radius=17,
+        fill=PALETTE["green"],
     )
     draw.text(
-        (inner_x + 30, y + 30),
-        "TOTAL PEMBAYARAN",
-        font=_font(18),
-        fill="#B9E3CE",
-        anchor="la",
-    )
-    draw.text(
-        (inner_x + 30, y + 56),
-        "Pembayaran terverifikasi",
-        font=_font(17),
-        fill="#8CC7AC",
-        anchor="la",
-    )
-    amount = str(data.get("total") or "-")
-    amount_font = _font(40)
-    while amount_font.getlength(amount) > (inner_right - inner_x) / 2 - 40:
-        size = getattr(amount_font, "size", 40)
-        if size <= 20:
-            break
-        amount_font = _font(size - 4)
-    draw.text(
-        (inner_right - 30, y + box_h / 2),
-        amount,
-        font=amount_font,
-        fill="#FFFFFF",
-        anchor="rm",
-        stroke_width=1,
-        stroke_fill="#FFFFFF",
-    )
-
-    # Catatan + footer.
-    y += box_h + 34
-    _dashed(draw, y, inner_x, inner_right)
-    y += 26
-    note = str(data.get("note") or "Pesanan selesai dan pembayaran telah diverifikasi.")
-    draw.text((inner_x, y), note, font=_font(21), fill=PALETTE["ink"], anchor="la")
-    y += 34
-    draw.text(
-        (inner_x, y),
-        "Terima kasih telah berbelanja di PENELSSMSTORE",
-        font=_font(19),
-        fill=PALETTE["muted"],
-        anchor="la",
-    )
-    y += 28
-    draw.text(
-        (inner_x, y),
-        "Struk ini dibuat otomatis oleh bot. Simpan sebagai bukti pembelian.",
-        font=_font(17),
-        fill=PALETTE["muted"],
-        anchor="la",
-    )
-
-    image = image.crop((0, 0, width, card_bottom + 44))
-    draw = ImageDraw.Draw(image)
-    draw.text(
-        (width / 2, card_bottom + 22),
-        "PENELSSMSTORE  |  Struk Pembelian Digital",
-        font=_font(17),
-        fill=PALETTE["muted"],
+        (width - margin - badge_w / 2, y + 25),
+        badge_text,
+        font=f_chip,
+        fill=PALETTE["green_text"],
         anchor="mm",
+    )
+    y += 58
+
+    # ------------------------------------------------------------ ID pesanan
+    draw.text((margin, y + 8), "ID Pesanan", font=f_label, fill=PALETTE["muted"], anchor="la")
+    draw.text(
+        (width - margin, y + 5),
+        str(data.get("order_id") or "-"),
+        font=f_value,
+        fill=PALETTE["ink"],
+        anchor="ra",
+    )
+    y += 34
+
+    # ------------------------------------------------- barcode dekoratif/footer
+    # Barcode & footer ditempel di dasar kertas agar hasilnya rapi seperti struk.
+    y = total_h - 84 - 18 - 50
+    seed = str(data.get("receipt_no") or data.get("invoice") or "struk")
+    checksum = sum((index + 1) * ord(ch) for index, ch in enumerate(seed))
+    x = margin
+    index = 0
+    while x < width - margin:
+        bar_h = 18 + ((checksum + index * 37) % 30)
+        bar_w = 1 + ((checksum + index * 11) % 3)
+        draw.rectangle(
+            [x, y + (50 - bar_h), min(x + bar_w, width - margin), y + 50],
+            fill=PALETTE["ink"],
+        )
+        x += bar_w + 3
+        index += 1
+    y += 50 + 18
+
+    draw.text(
+        (width / 2, y),
+        "Terima kasih telah berbelanja!",
+        font=f_foot_bold,
+        fill=PALETTE["ink"],
+        anchor="ma",
+    )
+    draw.text(
+        (width / 2, y + 22),
+        "Pesanan diproses otomatis setelah pembayaran terkonfirmasi",
+        font=f_foot,
+        fill=PALETTE["muted"],
+        anchor="ma",
     )
 
     buffer = BytesIO()
@@ -392,13 +496,10 @@ async def _buyer_name(db: Database, telegram_id: Any) -> str:
     return name or (f"@{username}" if username else f"ID {telegram_id}")
 
 
-def _status_text(kind: str, order: Mapping[str, Any]) -> "tuple[str, str]":
-    status = str(order.get("order_status") or "")
-    if status == "completed":
-        return "SELESAI", "green"
-    if status == "partial":
-        return "SEBAGIAN SELESAI", "gold"
-    return "DIPROSES", "gold"
+def _order_date(order: Mapping[str, Any]) -> str:
+    """Tanggal konfirmasi pembayaran (atau tanggal pesanan bila belum ada)."""
+
+    return fmt_dt(order.get("paid_at") or order.get("created_at"), "%d/%m/%Y %H:%M")
 
 
 async def _build_data(
@@ -409,64 +510,100 @@ async def _build_data(
 ) -> "dict[str, Any]":
     buyer = await _buyer_name(db, order.get("user_telegram_id"))
     method = await _method_label(db, kind, order)
-    chip, tone = _status_text(kind, order)
+    settings = await db.get_settings()
+    store = str(settings.get("bot_name") or STORE_NAME or "PENELSSMSTORE").strip()
+    total = _rp(order.get("total_price"))
     if kind == "nokos":
         service = str(order.get("product_text") or "-")
-        category = str(order.get("country_text") or "-")
-        target = str(order.get("phone") or order.get("country_text") or "-")
         quantity = "1 nomor"
-        unit = format_rupiah(order.get("total_price"))
+        items = [
+            {
+                "name": service,
+                "detail": f"1 nomor - {order.get('country_text') or '-'}",
+                "amount": total,
+            }
+        ]
     else:
         service = str(order.get("service_name") or "-")
-        category = str(order.get("category_name") or "-")
-        target = str(order.get("target") or "-")
-        quantity = _qty(order.get("quantity"))
-        unit = f"{format_price(order.get('unit_price'))} / 1.000"
-    rows = [
-        ("No. Struk", receipt_no),
-        ("Nomor Transaksi", str(order.get("invoice") or "-")),
-        ("ID Pesanan", f"#{order.get('id')}"),
-        ("Nama Pembeli", buyer),
-        ("Nama Layanan", service),
-        ("Kategori Layanan", category),
-        ("Target / Nomor Tujuan", target),
-        ("Jumlah Pesanan", quantity),
-        ("Harga Satuan", unit),
-        ("Metode Pembayaran", method),
-        ("Status Pembayaran", "Lunas (Terverifikasi)"),
-        ("Status Pesanan", "Selesai" if chip == "SELESAI" else chip.title()),
-        (
-            "Tanggal & Waktu",
-            f"{fmt_dt(order.get('created_at'), '%d/%m/%Y %H:%M')} ({TIMEZONE})",
-        ),
-    ]
+        quantity = f"{_qty(order.get('quantity'))} pcs"
+        items = [
+            {
+                "name": service,
+                "detail": f"{_qty(order.get('quantity'))} x {_rp(order.get('unit_price'))} / 1.000",
+                "amount": total,
+            }
+        ]
+    order_status = str(order.get("order_status") or "")
+    note = (
+        "Pesanan telah selesai diproses."
+        if order_status in ("completed", "partial")
+        else "Pesanan sedang diproses otomatis."
+    )
     return {
-        "rows": rows,
-        "total": format_rupiah(order.get("total_price")),
-        "chip": chip,
-        "chip_tone": tone,
-        "note": (
-            "Pembayaran terverifikasi dan pesanan telah diselesaikan."
-            if chip == "SELESAI"
-            else "Pembayaran terverifikasi; sebagian pesanan sudah diproses."
-        ),
-        "invoice": str(order.get("invoice") or "-"),
+        "store_name": store,
+        "store_subtitle": "Toko Layanan Digital",
         "receipt_no": receipt_no,
+        "invoice": str(order.get("invoice") or "-"),
+        "order_id": f"#{order.get('id')}",
         "buyer": buyer,
+        # Kolom No. WA hanya tampil bila datanya benar-benar tersedia.
+        "wa": str(order.get("buyer_wa") or ""),
         "service": service,
-        "date": fmt_dt(order.get("created_at")),
+        "qty": quantity,
+        "items": items,
+        "method": method,
+        "status": "LUNAS",
+        "total": total,
+        "date": _order_date(order),
+        "note": note,
     }
 
 
 def _buyer_caption(data: Mapping[str, Any]) -> str:
     return (
         "🧾 <b>Struk Pembelian</b>\n\n"
-        f"No. Struk: <code>{esc(data['receipt_no'])}</code>\n"
-        f"Invoice: <code>{esc(data['invoice'])}</code>\n"
+        f"Layanan: {esc(data['service'])}\n"
         f"Total: <b>{esc(data['total'])}</b>\n"
-        "Status: ✅ Selesai\n\n"
-        "Terima kasih telah berbelanja di PENELSSMSTORE."
+        "Status: ✅ <b>LUNAS</b>\n\n"
+        f"No. Struk: <code>{esc(data['receipt_no'])}</code>\n"
+        "Pesanan diproses otomatis setelah pembayaran terkonfirmasi."
     )
+
+
+def render_text_receipt(data: Mapping[str, Any]) -> str:
+    """Struk teks monospace sebagai cadangan bila gambar gagal dibuat."""
+
+    width = 38
+    lines = [
+        str(data.get("store_name") or STORE_NAME or "PENELSSMSTORE").upper(),
+        "Toko Layanan Digital",
+        "=" * width,
+        f"{'No. Struk':<12}: {data['receipt_no']}",
+        f"{'Tanggal':<12}: {data['date']}",
+        f"{'Pembeli':<12}: {data['buyer']}",
+        f"{'ID Pesanan':<12}: {data['order_id']}",
+        "-" * width,
+        "RINCIAN PESANAN",
+    ]
+    for item in data.get("items") or []:
+        lines.append(str(item.get("name") or "-"))
+        if item.get("detail"):
+            lines.append(f"  {item['detail']}")
+        lines.append(f"{str(item.get('amount') or ''):>{width}}")
+    lines.extend(
+        [
+            "-" * width,
+            f"{'TOTAL':<20}{data['total']:>{width - 20}}",
+            "-" * width,
+            f"{'Pembayaran':<12}: {data['method']}",
+            f"{'Status':<12}: LUNAS",
+            "-" * width,
+            "Terima kasih telah berbelanja!",
+            "Pesanan diproses otomatis setelah",
+            "pembayaran terkonfirmasi.",
+        ]
+    )
+    return "<pre>" + esc("\n".join(lines)) + "</pre>"
 
 
 # --------------------------------------------------------------- pembuatan
@@ -479,6 +616,9 @@ async def issue(
 ) -> "dict[str, Any] | None":
     """Buat struk sekali (idempoten) lalu kirim ke pembeli & channel.
 
+    Dipanggil begitu pembayaran lunas dan dicek ulang saat pesanan selesai;
+    baris ``receipts`` yang sudah ada tidak pernah dibuat dua kali.
+
     ``notify=False`` hanya membuat baris ``receipts`` tanpa mengirim apa pun
     (dipakai untuk membuat struk transaksi lama). Status pengiriman disimpan
     sebagai ``skipped`` supaya job retry tidak mengirimnya menyusul; pembeli
@@ -490,7 +630,15 @@ async def issue(
         return None
     if str(order.get("payment_status") or "") != "paid":
         return None
-    if str(order.get("order_status") or "") != "completed":
+    # Struk dibuat begitu pembayaran lunas (status pesanan boleh masih queued /
+    # diproses) dan tidak dibuat untuk pesanan yang batal/gagal.
+    if str(order.get("order_status") or "") in (
+        "canceled",
+        "failed",
+        "expired",
+        "payment_expired",
+        "payment_rejected",
+    ):
         return None
 
     row = await db.fetchone(
@@ -499,27 +647,10 @@ async def issue(
     )
     if row is None:
         receipt_no = receipt_number(kind, int(order_id), order.get("created_at"))
-        buyer = await _buyer_name(db, order.get("user_telegram_id"))
-        data = {
-            "receipt_no": receipt_no,
-            "invoice": str(order.get("invoice") or "-"),
-            "buyer": buyer,
-            "service": str(
-                order.get("service_name") or order.get("product_text") or "-"
-            ),
-            "total": format_rupiah(order.get("total_price")),
-            "date": fmt_dt(order.get("created_at")),
-            "status": "Selesai",
-        }
+        data = await _build_data(db, kind, order, receipt_no)
         settings = await db.get_settings()
         caption = channel.render_caption(settings, data)
-        buyer_caption = _buyer_caption(
-            {
-                "receipt_no": receipt_no,
-                "invoice": data["invoice"],
-                "total": data["total"],
-            }
-        )
+        buyer_caption = _buyer_caption(data)
         now = utc_iso()
         initial_status = "pending" if notify else "skipped"
         initial_error = (
@@ -661,6 +792,24 @@ def _claimable(status: Any) -> bool:
     return str(status or "") in ("pending", "failed")
 
 
+def _not_started_error(exc: Exception) -> bool:
+    """True bila error berarti pembeli belum pernah memulai bot."""
+
+    text = str(exc).lower()
+    return any(hint in text for hint in _NOT_STARTED_HINTS)
+
+
+async def _queue_buyer(db: Database, receipt_id: int, message: str) -> None:
+    """Tahan struk di antrean sampai pembeli menekan /start."""
+
+    await db.execute(
+        "UPDATE receipts SET buyer_status = 'waiting', attempts = "
+        "CASE WHEN attempts > 0 THEN attempts - 1 ELSE 0 END, "
+        "last_error = ?, updated_at = ? WHERE id = ?",
+        (f"Menunggu pembeli /start: {message}"[:400], utc_iso(), int(receipt_id)),
+    )
+
+
 async def _store_error(
     db: Database, receipt_id: int, column: str, message: str
 ) -> None:
@@ -733,26 +882,12 @@ async def deliver(bot, db: Database, receipt_id: int) -> bool:
                 )
                 await asyncio.sleep(0.4 * (attempt + 1))
         if png is None:
-            message = "Gagal membuat gambar struk (Pillow belum siap)."
-            if need_buyer:
-                await _store_error(db, int(row["id"]), "buyer_status", message)
-            if need_channel:
-                await _store_error(db, int(row["id"]), "channel_status", message)
-            await db.execute(
-                "UPDATE receipts SET attempts = attempts + 1, updated_at = ? "
-                "WHERE id = ?",
-                (utc_iso(), int(row["id"])),
-            )
+            # Jangan biarkan order lunas tanpa catatan: kirim struk teks.
             await db.audit(None, "receipt_image_failed", str(row["receipt_no"]))
-            if need_buyer:
-                await _dead_letter_alert(
-                    bot, db, int(row["id"]), str(row["receipt_no"]), "pembeli"
-                )
-            if need_channel:
-                await _dead_letter_alert(
-                    bot, db, int(row["id"]), str(row["receipt_no"]), "channel"
-                )
-            return False
+            logger.warning(
+                "Gambar struk %s gagal dibuat; memakai struk teks.",
+                row["receipt_no"],
+            )
 
     buyer_ok = str(row["buyer_status"]) == "sent"
     channel_ok = str(row["channel_status"]) in ("sent", "skipped")
@@ -767,13 +902,21 @@ async def deliver(bot, db: Database, receipt_id: int) -> bool:
         if claimed == 1:
             buyer_caption = str(row.get("buyer_caption") or _buyer_caption(data))
             try:
-                message = await bot.send_photo(
-                    chat_id=int(row["user_telegram_id"]),
-                    photo=BytesIO(png or b""),
-                    filename=f"struk-{data['invoice']}.png",
-                    caption=clip_html_text(buyer_caption, 1000),
-                    parse_mode=ParseMode.HTML,
-                )
+                if png:
+                    message = await bot.send_photo(
+                        chat_id=int(row["user_telegram_id"]),
+                        photo=BytesIO(png),
+                        filename=f"struk-{data['invoice']}.png",
+                        caption=clip_html_text(buyer_caption, 1000),
+                        parse_mode=ParseMode.HTML,
+                    )
+                else:
+                    message = await bot.send_message(
+                        chat_id=int(row["user_telegram_id"]),
+                        text=clip_html_text(render_text_receipt(data), 3800),
+                        parse_mode=ParseMode.HTML,
+                        disable_web_page_preview=True,
+                    )
                 file_id = None
                 photos = getattr(message, "photo", None)
                 if photos:
@@ -791,18 +934,32 @@ async def deliver(bot, db: Database, receipt_id: int) -> bool:
                     ),
                 )
                 buyer_ok = True
-            except Forbidden:
-                await _store_error(
-                    db, int(row["id"]), "buyer_status", "Pembeli memblokir bot."
-                )
-                await _dead_letter_alert(
-                    bot, db, int(row["id"]), str(row["receipt_no"]), "pembeli"
-                )
+            except Forbidden as exc:
+                if _not_started_error(exc):
+                    await _queue_buyer(db, int(row["id"]), str(exc))
+                    logger.info(
+                        "Struk %s disimpan di antrean: pembeli belum memulai bot.",
+                        row["receipt_no"],
+                    )
+                else:
+                    await _store_error(
+                        db, int(row["id"]), "buyer_status", "Pembeli memblokir bot."
+                    )
+                    await _dead_letter_alert(
+                        bot, db, int(row["id"]), str(row["receipt_no"]), "pembeli"
+                    )
             except TelegramError as exc:
-                await _store_error(db, int(row["id"]), "buyer_status", str(exc))
-                await _dead_letter_alert(
-                    bot, db, int(row["id"]), str(row["receipt_no"]), "pembeli"
-                )
+                if _not_started_error(exc):
+                    await _queue_buyer(db, int(row["id"]), str(exc))
+                    logger.info(
+                        "Struk %s disimpan di antrean: pembeli belum memulai bot.",
+                        row["receipt_no"],
+                    )
+                else:
+                    await _store_error(db, int(row["id"]), "buyer_status", str(exc))
+                    await _dead_letter_alert(
+                        bot, db, int(row["id"]), str(row["receipt_no"]), "pembeli"
+                    )
             except Exception as exc:  # noqa: BLE001
                 logger.exception("Gagal kirim struk ke pembeli %s", row["receipt_no"])
                 await _store_error(db, int(row["id"]), "buyer_status", str(exc))
@@ -822,9 +979,17 @@ async def deliver(bot, db: Database, receipt_id: int) -> bool:
             caption = str(row.get("caption") or "") or channel.render_caption(
                 settings, data
             )
-            ok, chat_id, message_id, error = await channel.send_receipt_photo(
-                bot, db, png or b"", caption
-            )
+            if png:
+                ok, chat_id, message_id, error = await channel.send_receipt_photo(
+                    bot, db, png, caption
+                )
+            else:
+                chat_id = channel.channel_ref(settings)
+                message_id = None
+                ok = await channel.send_text(
+                    bot, db, caption + "\n\n" + render_text_receipt(data)
+                )
+                error = "" if ok else "Gagal mengirim struk teks ke channel."
             if ok:
                 await db.execute(
                     "UPDATE receipts SET channel_status = 'sent', channel_chat_id = ?, "
@@ -893,6 +1058,41 @@ async def deliver_pending(bot, db: Database, limit: int = 3) -> int:
     return sent
 
 
+async def deliver_waiting_for_user(
+    bot, db: Database, telegram_id: int, limit: int = 5
+) -> int:
+    """Kirim struk yang tertahan karena pembeli belum memulai bot.
+
+    Dipanggil dari handler ``/start``: antrean diubah kembali menjadi
+    ``pending`` lalu ``deliver`` mengirim gambarnya seperti biasa.
+    """
+
+    rows = await db.fetchall(
+        "SELECT id FROM receipts WHERE user_telegram_id = ? "
+        "AND buyer_status = 'waiting' ORDER BY id ASC LIMIT ?",
+        (int(telegram_id), int(limit)),
+    )
+    sent = 0
+    for row in rows:
+        await db.execute(
+            "UPDATE receipts SET buyer_status = 'pending', updated_at = ? "
+            "WHERE id = ? AND buyer_status = 'waiting'",
+            (utc_iso(), int(row["id"])),
+        )
+        try:
+            if await deliver(bot, db, int(row["id"])):
+                sent += 1
+        except Exception:  # noqa: BLE001 - satu struk gagal, lanjut
+            logger.exception("Kirim struk antrean %s gagal.", row["id"])
+    if rows:
+        await db.audit(
+            None,
+            "receipt_queue_delivered",
+            f"user={telegram_id} sent={sent}/{len(rows)}",
+        )
+    return sent
+
+
 async def resend_to_user(
     bot, db: Database, kind: str, order_id: int, chat_id: int
 ) -> "tuple[bool, str]":
@@ -903,7 +1103,7 @@ async def resend_to_user(
         (kind, int(order_id)),
     )
     if row is None:
-        return False, "Struk belum tersedia. Struk dibuat setelah pesanan selesai."
+        return False, "Struk belum tersedia. Struk dibuat setelah pembayaran lunas."
     caption = clip_html_text(str(row.get("buyer_caption") or ""), 1000)
     try:
         if row.get("file_id"):

@@ -15,6 +15,7 @@ from typing import Any, Mapping
 from telegram.constants import ParseMode
 from telegram.error import TelegramError
 
+from config import CHANNEL_ID
 from database import Database
 from utils.helpers import clip_html_text, esc, fmt_dt, utc_iso
 
@@ -37,10 +38,26 @@ DEFAULT_CAPTION = (
     "🧾 <b>STRUK PEMBELIAN</b>\n"
     "No. Struk: <code>{receipt_no}</code>\n"
     "Invoice: <code>{invoice}</code>\n"
+    "ID Pesanan: {order_id}\n"
+    "Pembeli: {buyer}\n"
+    "Layanan: {service}\n"
+    "Jumlah: {qty}\n"
+    "Total: <b>{total}</b>\n"
+    "Metode: {method}\n"
+    "Status: ✅ LUNAS\n"
+    "Waktu: {date}"
+)
+
+# Caption bawaan versi lama: bila admin belum pernah menggantinya, caption
+# otomatis memakai format baru yang memuat pembeli, jumlah, dan metode.
+LEGACY_CAPTIONS = (
+    "🧾 <b>STRUK PEMBELIAN</b>\n"
+    "No. Struk: <code>{receipt_no}</code>\n"
+    "Invoice: <code>{invoice}</code>\n"
     "Layanan: {service}\n"
     "Total: <b>{total}</b>\n"
     "Status: ✅ Selesai\n"
-    "Tanggal: {date}"
+    "Tanggal: {date}",
 )
 
 MAX_CAPTION = 1000
@@ -78,7 +95,12 @@ def parse_ref(text: "str | None") -> "str | None":
 
 
 def channel_ref(settings: Mapping[str, Any]) -> str:
-    return str(settings.get(CHANNEL_KEY) or "").strip()
+    """Channel aktif: pengaturan panel admin, lalu cadangan CHANNEL_ID env."""
+
+    ref = str(settings.get(CHANNEL_KEY) or "").strip()
+    if ref:
+        return ref
+    return parse_ref(CHANNEL_ID) or ""
 
 
 def group_enabled(settings: Mapping[str, Any], group: str) -> bool:
@@ -94,7 +116,9 @@ def is_ready(settings: Mapping[str, Any]) -> bool:
 
 def caption_template(settings: Mapping[str, Any]) -> str:
     template = str(settings.get(CAPTION_KEY) or "").strip()
-    return template or DEFAULT_CAPTION
+    if not template or template in LEGACY_CAPTIONS:
+        return DEFAULT_CAPTION
+    return template
 
 
 def render_caption(settings: Mapping[str, Any], values: Mapping[str, Any]) -> str:

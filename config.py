@@ -41,6 +41,16 @@ TIMEZONE: str = _clean(os.getenv("TIMEZONE"), "Asia/Jakarta")
 LOG_LEVEL: str = _clean(os.getenv("LOG_LEVEL"), "INFO").upper()
 CURRENCY: str = _clean(os.getenv("CURRENCY"), "IDR")
 
+# Identitas struk pembelian. Bila STORE_NAME kosong, nama toko diambil dari
+# pengaturan bot (Panel Admin) lalu BOT_NAME.
+STORE_NAME: str = _clean(os.getenv("STORE_NAME"))
+ACCENT_COLOR: str = _clean(os.getenv("ACCENT_COLOR"), "#7C5CFC")
+RECEIPT_FONT: str = _clean(os.getenv("RECEIPT_FONT"), "DejaVuSans.ttf")
+
+# Channel arsip order. Bila diisi, dipakai sebagai cadangan ketika channel
+# belum diatur dari Panel Admin → Pengaturan Channel Telegram.
+CHANNEL_ID: str = _clean(os.getenv("CHANNEL_ID"))
+
 def _resolve_path(raw: "str | None", default: str) -> Path:
     path = Path(_clean(raw, default)).expanduser()
     if not path.is_absolute():
@@ -75,6 +85,7 @@ def _env_float(name: str, default: float) -> float:
 DB_PATH: str = str(_resolve_path(os.getenv("DB_PATH"), "data/penelssmstore.db"))
 LOG_DIR: Path = _resolve_path(os.getenv("LOG_DIR"), "logs")
 BACKUP_DIR: Path = _resolve_path(os.getenv("BACKUP_DIR"), "backups")
+RECEIPT_DIR: Path = _resolve_path(os.getenv("RECEIPT_DIR"), "receipts")
 
 HTTP_TIMEOUT: float = _env_float("HTTP_TIMEOUT", 30.0)
 DEFAULT_MARKUP_PERCENT: str = _clean(os.getenv("DEFAULT_MARKUP_PERCENT"), "20")
@@ -122,3 +133,4 @@ def ensure_directories() -> None:
     Path(DB_PATH).expanduser().parent.mkdir(parents=True, exist_ok=True)
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    RECEIPT_DIR.mkdir(parents=True, exist_ok=True)

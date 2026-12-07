@@ -317,6 +317,15 @@ async def attach_proof(
     return True, "Bukti pembayaran diterima.", order
 
 
+async def _issue_receipt_safe(bot, db: Database, order_id: int) -> None:
+    """Kirim struk setelah pembayaran nokos lunas tanpa mengganggu alur."""
+
+    try:
+        await receipts.issue(bot, db, "nokos", order_id)
+    except Exception:  # noqa: BLE001
+        logger.exception("Gagal membuat struk nokos lunas %s", order_id)
+
+
 # ---------------------------------------------------------------- verifikasi
 async def approve_payment(
     bot: Bot, db: Database, order_id: int, admin_id: int
@@ -384,6 +393,8 @@ async def approve_payment(
         f"Total: <b>{format_rupiah(order['total_price'])}</b>",
         event_key=f"chan:nks-paid:{order['invoice']}",
     )
+
+    await _issue_receipt_safe(bot, db, order_id)
 
     ok, message = await buy_number(bot, db, order_id)
     if not ok:
@@ -479,6 +490,8 @@ async def confirm_online_payment(
         f"Metode: {esc(label)}",
         event_key=f"chan:nks-online:{order['invoice']}",
     )
+
+    await _issue_receipt_safe(bot, db, order_id)
 
     ok, message = await buy_number(bot, db, order_id)
     if not ok:

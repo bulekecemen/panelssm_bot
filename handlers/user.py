@@ -228,6 +228,18 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             "🚫 Akun kamu diblokir. Hubungi admin untuk informasi lebih lanjut."
         )
         return
+    # Struk yang sebelumnya gagal terkirim karena pembeli belum memulai bot
+    # dikirim sekarang tanpa menahan tampilan menu utama.
+    try:
+        context.application.create_task(
+            receipts.deliver_waiting_for_user(
+                context.bot, db, int(update.effective_user.id)
+            ),
+            update=update,
+            name=f"receipt-wait:{update.effective_user.id}",
+        )
+    except Exception:  # noqa: BLE001 - antrean struk tidak boleh menggagalkan /start
+        logger.debug("Gagal menjadwalkan pengiriman struk antrean.", exc_info=True)
     await show_main(update, context)
 
 

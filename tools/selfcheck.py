@@ -43,7 +43,7 @@ from services import (  # noqa: E402
     smm_api,
 )
 from keyboards import admin_kb  # noqa: E402
-from telegram.error import TelegramError  # noqa: E402
+from telegram.error import Forbidden, TelegramError  # noqa: E402
 from utils import flags, helpers, throttle, validators  # noqa: E402
 from utils.helpers import utc_iso  # noqa: E402
 
@@ -1281,6 +1281,13 @@ async def run() -> None:
         check(paid_ready is not None, "ada pesanan lunas yang siap diselesaikan")
         await db.set_setting("channel_id", "@penelssmstore")
         bot.photos = []
+        # Struk pesanan ini sudah dibuat saat pembayaran diverifikasi di bagian
+        # [3]; hapus dulu agar jalur "selesai" diuji dari awal.
+        if paid_ready is not None:
+            await db.execute(
+                "DELETE FROM receipts WHERE order_kind = 'smm' AND order_id = ?",
+                (int(paid_ready["id"]),),
+            )
         if paid_ready is not None:
             await order_service.set_order_status(
                 bot, db, int(paid_ready["id"]), "completed", 1
@@ -2242,6 +2249,112 @@ async def run() -> None:
             "create_task" in admin_text_source
             and "notify.broadcast" in admin_text_source,
             "panel admin menjalankan broadcast di latar belakang",
+        )
+
+        # ------------------------------------------ struk otomatis saat lunas
+        print("\n[20] Struk otomatis saat pembayaran lunas & antrean /start")
+        await db.set_setting("channel_id", "@penelssmstore")
+        await db.set_setting("channel_receipts_enabled", "1")
+        hook_order = await order_service.create_order(
+            db, user, service, 1000, "https://x.com/struk-lunas", settings
+        )
+        hook_id = int(hook_order["id"])
+        await order_service.attach_proof(
+            db, hook_id, method, "file-hook", int(user["telegram_id"]), 70, "photo"
+        )
+        bot.photos = []
+        approved, _ = await order_service.approve_payment(bot, db, hook_id, 999)
+        hook_receipt = await db.fetchone(
+            "SELECT * FROM receipts WHERE order_kind = 'smm' AND order_id = ?",
+            (hook_id,),
+        )
+        check(
+            approved
+            and hook_receipt is not None
+            and str(hook_receipt["buyer_status"]) == "sent",
+            "verifikasi pembayaran langsung membuat & mengirim struk",
+        )
+        check(
+            hook_receipt is not None
+            and str(hook_receipt["channel_status"]) == "sent",
+            "struk pesanan lunas juga masuk ke channel admin",
+        )
+
+        # Pembeli belum /start: foto gagal, struk harus masuk antrean.
+        queue_order = await order_service.create_order(
+            db, user, service, 1000, "https://x.com/struk-antre", settings
+        )
+        queue_id = int(queue_order["id"])
+        await db.execute(
+            "UPDATE orders SET payment_status = 'paid', order_status = 'queued', "
+            "paid_at = ? WHERE id = ?",
+            (utc_iso(), queue_id),
+        )
+        original_send_photo = bot.send_photo
+
+        async def _reject_buyer_photo(**kwargs):
+            if kwargs.get("chat_id") == int(user["telegram_id"]):
+                raise Forbidden(
+                    "Forbidden: bot can't initiate conversation with a user"
+                )
+            return await original_send_photo(**kwargs)
+
+        bot.send_photo = _reject_buyer_photo  # type: ignore[method-assign]
+        try:
+            queued_receipt = await receipts.issue(bot, db, "smm", queue_id)
+        finally:
+            bot.send_photo = original_send_photo  # type: ignore[method-assign]
+        check(
+            queued_receipt is not None
+            and str(queued_receipt["buyer_status"]) == "waiting",
+            "pembeli belum /start: struk disimpan di antrean",
+        )
+        bot.photos = []
+        delivered = await receipts.deliver_waiting_for_user(
+            bot, db, int(user["telegram_id"])
+        )
+        queued_after = await db.fetchone(
+            "SELECT * FROM receipts WHERE order_kind = 'smm' AND order_id = ?",
+            (queue_id,),
+        )
+        check(
+            delivered >= 1
+            and queued_after is not None
+            and str(queued_after["buyer_status"]) == "sent"
+            and len(bot.photos) >= 1,
+            "saat /start antrean struk terkirim otomatis",
+        )
+
+        # Gambar gagal dibuat: pembeli & channel tetap menerima struk teks.
+        text_order = await order_service.create_order(
+            db, user, service, 1000, "https://x.com/struk-teks", settings
+        )
+        text_id = int(text_order["id"])
+        await db.execute(
+            "UPDATE orders SET payment_status = 'paid', order_status = 'queued', "
+            "paid_at = ? WHERE id = ?",
+            (utc_iso(), text_id),
+        )
+        original_build = receipts.build_receipt_png
+
+        def _broken_receipt(_data):
+            raise receipts.ReceiptError("uji gambar gagal")
+
+        receipts.build_receipt_png = _broken_receipt  # type: ignore[assignment]
+        bot.sent = []
+        try:
+            text_receipt = await receipts.issue(bot, db, "smm", text_id)
+        finally:
+            receipts.build_receipt_png = original_build  # type: ignore[assignment]
+        check(
+            text_receipt is not None
+            and str(text_receipt["buyer_status"]) == "sent"
+            and str(text_receipt["channel_status"]) == "sent",
+            "gambar gagal: struk teks tetap dikirim ke pembeli & channel",
+        )
+        check(
+            any("LUNAS" in str(item.get("text") or "") for item in bot.sent),
+            "struk teks cadangan memuat status LUNAS",
         )
 
         await db.close()

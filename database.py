@@ -339,10 +339,14 @@ DEFAULT_SETTINGS = {
         "🧾 <b>STRUK PEMBELIAN</b>\n"
         "No. Struk: <code>{receipt_no}</code>\n"
         "Invoice: <code>{invoice}</code>\n"
+        "ID Pesanan: {order_id}\n"
+        "Pembeli: {buyer}\n"
         "Layanan: {service}\n"
+        "Jumlah: {qty}\n"
         "Total: <b>{total}</b>\n"
-        "Status: ✅ Selesai\n"
-        "Tanggal: {date}"
+        "Metode: {method}\n"
+        "Status: ✅ LUNAS\n"
+        "Waktu: {date}"
     ),
 }
 

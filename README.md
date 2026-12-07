@@ -1018,15 +1018,31 @@ Pelanggan dapat membuka lagi bukti yang pernah dikirim lewat **detail pesanan �
 
 ### 22.2 Struk pembelian PNG
 
-Struk dibuat otomatis **hanya** ketika `payment_status = paid` dan `order_status = completed`:
+Struk dibuat otomatis begitu pembayaran berstatus **lunas** (`payment_status = paid`) — tepat setelah verifikasi admin maupun konfirmasi pembayaran online (DOKU) — dan tetap dicek ulang saat pesanan selesai. Struk **tidak** dibuat untuk pesanan `pending_payment`, `canceled`, `failed`, atau kedaluwarsa.
 
-- gambar PNG 900 px (Pillow) dengan header hijau, logo PENELSSMSTORE, chip status, kartu putih, dan kotak total — nyaman dibaca di Telegram Android;
-- memuat nomor struk unik (`RCPT-YYYYMMDD-S0001` / `N0001` untuk nokos), nomor transaksi, ID pesanan, nama/username pembeli, layanan, kategori, target, jumlah, harga satuan, total, metode, status pembayaran, status pesanan, tanggal & waktu, dan keterangan selesai;
+- gambar PNG potret (Pillow, lebar 760 px) di atas kertas putih bersih: logo huruf berwarna aksen ungu `#7C5CFC`, nama toko & subjudul “Toko Layanan Digital”, garis pemisah putus-putus abu-abu muda, rincian pesanan (nama layanan, jumlah, harga satuan, nominal di kanan), baris `TOTAL` tebal berwarna ungu, metode pembayaran, badge hijau `#34D399` **LUNAS**, ID pesanan, barcode dekoratif, dan footer terima kasih;
+- semua teks diambil dari database: nomor struk unik (`RCPT-YYYYMMDD-S0001` / `N0001` untuk nokos), tanggal & jam konfirmasi, nama/username pembeli, layanan, jumlah, harga, total, metode, dan status;
+- harga memakai format `Rp15.000`; total dihitung ulang dari data pesanan di database, bukan dari input pengguna;
+- font memakai `RECEIPT_FONT` (bawaan `DejaVuSans.ttf`) dan otomatis mencari font sistem bila file tidak ada;
 - tidak memuat token, API key, secret, atau data sensitif lain;
 - satu transaksi hanya punya satu baris `receipts` (`UNIQUE(order_kind, order_id)`), jadi nomor struk dan pengiriman tidak pernah ganda;
-- jika pembuatan gambar gagal, tidak ada transaksi/struk baru yang dibuat; job `receipt_retry` mencoba lagi setiap 2 menit (maksimal 8 percobaan).
+- bila gambar gagal dibuat, bot mengirim **struk teks monospace** ke pembeli dan channel agar order lunas tetap punya catatan; job `receipt_retry` mencoba lagi setiap 2 menit (maksimal 8 percobaan).
 
-Struk dikirim ke **pembeli** dan, bila diaktifkan, ke **channel**. Pelanggan bisa membuka ulang struk dari **Riwayat Transaksi → detail → 🧾 Lihat Struk** (SMM) atau **Riwayat Nokos → detail → 🧾 Lihat Struk**.
+Struk dikirim ke **pembeli** dan, bila diaktifkan, ke **channel**. Caption pembeli memuat layanan, total, status LUNAS, dan nomor struk; caption channel memuat nomor struk, invoice, ID pesanan, pembeli, layanan, jumlah, total, metode, status, dan waktu. Pelanggan bisa membuka ulang struk dari **Riwayat Transaksi → detail → 🧾 Lihat Struk** (SMM) atau **Riwayat Nokos → detail → 🧾 Lihat Struk**.
+
+Jika pembeli **belum pernah menekan `/start`**, foto struk tidak bisa dikirim Telegram. Struk disimpan dengan status `buyer_status = waiting` (log mencatat “pembeli belum memulai bot”), lalu dikirim otomatis begitu pembeli membuka bot. Struk yang gagal karena jaringan tetap dicoba ulang oleh job retry.
+
+### 22.2a Konfigurasi struk di `.env`
+
+```
+STORE_NAME=PENELSSMSTORE      # nama pada struk (kosong = nama bot di panel admin)
+ACCENT_COLOR=#7C5CFC          # warna aksen struk
+RECEIPT_FONT=DejaVuSans.ttf   # font TrueType
+RECEIPT_DIR=receipts/         # folder sementara gambar struk
+CHANNEL_ID=-100xxxxxxxxxx     # cadangan channel bila belum diatur dari panel
+```
+
+Folder `receipts/` dibuat otomatis saat bot mulai dan isinya diabaikan Git. Gambar struk dikirim sebagai byte di memori sehingga tidak menumpuk di disk.
 
 #### Membuat struk untuk transaksi lama
 
@@ -1057,23 +1073,28 @@ Panel Admin → **📢 Pengaturan Channel Telegram**:
 
 Langkah menyiapkan channel:
 
-1. Tambahkan bot ke channel sebagai **admin** dan aktifkan izin **Post Messages**.
-2. Di panel, tekan ➕ lalu kirim `@namachannel` atau ID `-100…`.
+1. Buka channel → **Administrators → Add Admin**, cari bot, lalu aktifkan izin **Post Messages**.
+2. Di panel, tekan ➕ lalu kirim `@namachannel` atau ID `-100…` (ID channel bisa dilihat dengan meneruskan pesan channel ke `@username_to_id_bot`).
 3. Bot langsung memeriksa hak akses dan menampilkan hasilnya.
 4. Tekan 🧪 Tes Koneksi untuk memastikan bot bisa mengirim pesan.
+5. Alternatif: isi `CHANNEL_ID` di `.env`; nilai ini dipakai hanya bila channel belum diatur dari panel.
 
 Semua pengaturan disimpan di tabel `settings` (`channel_id`, `channel_receipts_enabled`, `channel_orders_enabled`, `channel_payments_enabled`, `channel_caption`) sehingga mengganti channel **tidak** perlu mengubah source code dan langsung berlaku untuk transaksi berikutnya.
 
-Placeholder caption: `{receipt_no}`, `{invoice}`, `{buyer}`, `{service}`, `{total}`, `{date}`. Contoh format bawaan:
+Placeholder caption: `{receipt_no}`, `{invoice}`, `{order_id}`, `{buyer}`, `{service}`, `{qty}`, `{total}`, `{method}`, `{status}`, `{date}`. Contoh format bawaan:
 
 ```
 🧾 <b>STRUK PEMBELIAN</b>
 No. Struk: <code>{receipt_no}</code>
 Invoice: <code>{invoice}</code>
+ID Pesanan: {order_id}
+Pembeli: {buyer}
 Layanan: {service}
+Jumlah: {qty}
 Total: <b>{total}</b>
-Status: ✅ Selesai
-Tanggal: {date}
+Metode: {method}
+Status: ✅ LUNAS
+Waktu: {date}
 ```
 
 ### 22.4 Notifikasi channel

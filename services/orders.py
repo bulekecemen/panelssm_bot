@@ -324,6 +324,15 @@ async def attach_proof(
     return True, "Bukti pembayaran diterima.", order
 
 
+async def _issue_receipt_safe(bot, db: Database, order_id: int) -> None:
+    """Kirim struk setelah pembayaran lunas; kegagalan tidak membatalkan order."""
+
+    try:
+        await receipts.issue(bot, db, "smm", order_id)
+    except Exception:  # noqa: BLE001 - struk tidak boleh menghentikan alur order
+        logger.exception("Gagal membuat struk lunas untuk order %s", order_id)
+
+
 # --------------------------------------------------------------- verifikasi
 async def approve_payment(bot: Bot, db: Database, order_id: int, admin_id: int) -> "tuple[bool, str]":
     """Verifikasi pembayaran lalu kirim pesanan ke provider (idempoten)."""
@@ -389,6 +398,8 @@ async def approve_payment(bot: Bot, db: Database, order_id: int, admin_id: int) 
         "Metode: Transfer Manual (bukti diperiksa admin)",
         event_key=f"chan:paid:{order['invoice']}",
     )
+
+    await _issue_receipt_safe(bot, db, order_id)
 
     ok, message = await submit_to_provider(bot, db, order_id)
     if not ok:
@@ -507,6 +518,8 @@ async def confirm_online_payment(
         f"Metode: {esc(label)}",
         event_key=f"chan:online:{order['invoice']}",
     )
+
+    await _issue_receipt_safe(bot, db, order_id)
 
     ok, message = await submit_to_provider(bot, db, order_id)
     if not ok:

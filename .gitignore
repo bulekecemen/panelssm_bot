@@ -5,6 +5,8 @@
 data/
 logs/*.log*
 backups/*.db
+receipts/*
+!receipts/.gitkeep
 *.db
 *.db-wal
 *.db-shm
