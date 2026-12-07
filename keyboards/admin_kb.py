@@ -387,6 +387,7 @@ def settings_menu() -> InlineKeyboardMarkup:
             [btn("🆔 Client ID DOKU", "adm:set:k:doku_client_id")],
             [btn("🗝️ Secret Key DOKU", "adm:set:k:doku_secret_key")],
             [btn("🧪 Mode DOKU (Sandbox/Produksi)", "adm:set:k:doku_production")],
+            [btn("✅ Tes Kredensial DOKU", "adm:set:dokutest")],
             [
                 btn("⏰ Batas Bayar", "adm:set:k:payment_timeout_minutes"),
                 btn("🔄 Interval Status", "adm:set:k:status_sync_interval"),

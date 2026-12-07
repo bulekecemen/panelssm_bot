@@ -226,6 +226,48 @@ class DokuClient:
             "expires_at": _parse_expired(payment.get("expired_date")),
         }
 
+    async def check_credentials(self) -> "dict[str, Any]":
+        """Uji Client ID + Secret Key tanpa membuat transaksi.
+
+        Check Status API dipanggil dengan nomor invoice acak: signature yang
+        salah ditolak dengan HTTP 401/403, sedangkan kredensial yang benar
+        berujung pada 404 "not found" karena invoice tersebut tidak ada.
+        Pesan DOKU dikembalikan apa adanya agar bisa ditampilkan di panel.
+        """
+
+        reference = "CREDTEST" + datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+        target = STATUS_PATH.format(reference=reference)
+        request_id = str(uuid.uuid4())
+        timestamp = _timestamp()
+        headers = self._headers(request_id, timestamp, target)
+
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                response = await client.get(self.base_url + target, headers=headers)
+        except httpx.HTTPError as exc:
+            logger.warning("Gagal menghubungi DOKU saat tes kredensial: %s", exc)
+            raise DokuError(
+                "Tidak dapat menghubungi DOKU. Periksa koneksi server lalu coba lagi."
+            ) from exc
+
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = {}
+
+        code = int(response.status_code)
+        message = _error_message(payload, f"DOKU membalas HTTP {code} tanpa pesan.")
+        lowered = message.lower()
+        # 2xx/404 = signature diterima (404 hanya berarti invoice uji tidak ada).
+        # 400 "Invalid Client-Id" dan 401 "Invalid Signature" berarti gagal.
+        ok = code < 300 or code == 404 or "not found" in lowered
+        return {
+            "ok": ok,
+            "status_code": code,
+            "message": message,
+            "base_url": self.base_url,
+        }
+
     async def check_status(self, reference: str) -> "dict[str, Any]":
         """Ambil status transaksi berdasarkan nomor invoice DOKU."""
 

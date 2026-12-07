@@ -773,6 +773,12 @@ kredensial harus berasal dari akun sandbox yang sama.
       **🧪 Mode DOKU** = `0`, lalu **⚡ DOKU Aktif/Nonaktif** = `1`. Layar
       pengaturan harus menampilkan `⚡ DOKU Checkout: Aktif ✅ (Sandbox)`,
       `🆔 Client ID DOKU: Tersimpan ✅`, dan `🗝️ Secret Key DOKU: Tersimpan ✅`.
+- [ ] **1b. Tes kredensial.** Tekan **✅ Tes Kredensial DOKU**. Bot memanggil
+      Check Status API dengan nomor invoice acak, jadi tidak ada transaksi yang
+      dibuat. Hasil **valid** berarti signature diterima (DOKU membalas 404/
+      not found karena invoice uji tidak ada). Jika ditolak, pesan asli DOKU
+      ditampilkan apa adanya (mis. `Invalid Client-Id` / `Invalid Signature`).
+      Pastikan **🧪 Mode DOKU** cocok dengan akun asal kunci.
 - [ ] **2. Data layanan.** Pastikan minimal satu layanan aktif punya harga jual
       dan ID layanan provider. Untuk nokos, cek **🧪 Tes Koneksi 5SIM** dan saldo
       akun 5SIM.

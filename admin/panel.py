@@ -17,7 +17,14 @@ from telegram.ext import ContextTypes
 from config import BACKUP_DIR, is_admin
 from database import Database
 from keyboards import admin_kb
-from services import catalog, jobs as jobs_service, notify, orders as order_service, pricing
+from services import (
+    catalog,
+    doku as doku_service,
+    jobs as jobs_service,
+    notify,
+    orders as order_service,
+    pricing,
+)
 from services.smm_api import ProviderError, get_adapter, mask_key
 from utils import helpers, validators
 from utils.helpers import (
@@ -1084,6 +1091,79 @@ async def _show_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     await helpers.render(update.callback_query, text, admin_kb.settings_menu())
 
 
+async def _test_doku_credentials(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """Uji Client ID + Secret Key ke DOKU tanpa membuat transaksi."""
+
+    db = get_db(context)
+    uid = int(update.effective_user.id)
+    settings = await db.get_settings()
+    client_id = str(settings.get("doku_client_id") or "").strip()
+    secret_key = str(settings.get("doku_secret_key") or "").strip()
+    production = doku_service.is_production(settings)
+    mode = "Produksi" if production else "Sandbox"
+    back = admin_kb.back_admin("adm:set", "⬅️ Pengaturan")
+
+    if not client_id or not secret_key:
+        await helpers.render(
+            update.callback_query,
+            "🧪 <b>Tes Kredensial DOKU</b>\n\n"
+            "Isi dulu <b>🆔 Client ID DOKU</b> dan <b>🗝️ Secret Key DOKU</b> "
+            "sebelum mengetes.",
+            back,
+        )
+        return
+
+    client = doku_service.DokuClient(
+        client_id, secret_key, production=production
+    )
+    try:
+        result = await client.check_credentials()
+    except doku_service.DokuError as exc:
+        await db.audit(uid, "doku_credential_test", f"{mode}: koneksi gagal")
+        await helpers.render(
+            update.callback_query,
+            "🧪 <b>Tes Kredensial DOKU</b>\n\n"
+            f"Mode: <b>{mode}</b>\n"
+            f"Endpoint: <code>{esc(client.base_url)}</code>\n\n"
+            f"❌ Gagal menghubungi DOKU:\n<pre>{esc(str(exc))}</pre>",
+            back,
+        )
+        return
+
+    code = result["status_code"]
+    message = esc(helpers.clip(result["message"], 400))
+    await db.audit(
+        uid,
+        "doku_credential_test",
+        f"{mode}: {'ok' if result['ok'] else 'ditolak'} (HTTP {code})",
+    )
+    if result["ok"]:
+        text = (
+            "🧪 <b>Tes Kredensial DOKU</b>\n\n"
+            f"Mode: <b>{mode}</b>\n"
+            f"Endpoint: <code>{esc(client.base_url)}</code>\n\n"
+            "✅ <b>Client ID dan Secret Key valid.</b>\n"
+            f"DOKU menerima signature dan membalas HTTP {code} karena nomor "
+            "invoice uji memang tidak ada:\n"
+            f"<pre>{message}</pre>\n"
+            "Silakan buat pesanan lalu coba ⚡ Bayar Online."
+        )
+    else:
+        text = (
+            "🧪 <b>Tes Kredensial DOKU</b>\n\n"
+            f"Mode: <b>{mode}</b>\n"
+            f"Endpoint: <code>{esc(client.base_url)}</code>\n"
+            f"HTTP: {code}\n\n"
+            "❌ <b>Kredensial ditolak DOKU.</b> Pesan dari DOKU:\n"
+            f"<pre>{message}</pre>\n"
+            "Periksa: mode (Sandbox/Produksi) harus cocok dengan akun kunci, "
+            "dan Client ID/Secret Key ditempel utuh tanpa spasi."
+        )
+    await helpers.render(update.callback_query, text, back)
+
+
 # ------------------------------------------------------------------- router
 async def cb_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
@@ -1323,6 +1403,9 @@ async def _route(
             await db.set_setting("menu_banner", "")
             await db.audit(uid, "menu_banner_reset")
             await _show_settings(update, context)
+            return
+        if args and args[0] == "dokutest":
+            await _test_doku_credentials(update, context)
             return
         if args and args[0] == "k" and len(args) >= 2:
             key = args[1]
