@@ -414,7 +414,11 @@ PusatPanel|https://pusatpanelsmm.com/api/json.php|API_KEY|SECRET_KEY|pusatpanel
 
 3. Buka provider → **🧪 Tes Koneksi** (adapter memanggil `action=profile` untuk saldo dan `action=services` untuk daftar layanan).
 4. Buka provider → **🔄 Sinkron Layanan**.
-5. Jika key berubah, gunakan **🔑 Ubah API Key** dan **🗝️ Ubah Secret Key**.
+5. Kunci bisa diisi lewat tombol, tanpa mengetik format: di daftar provider tekan
+   **🔑 Tambah API Key** atau **🗝️ Tambah Secret Key**, pilih provider, lalu kirim
+   nilainya. Bisa juga dari detail provider (**🔑 Tambah/Perbarui API Key**,
+   **🗝️ Tambah/Perbarui Secret Key**). Pesan yang berisi kunci langsung dihapus
+   bot setelah disimpan, jadi kunci tidak tertinggal di riwayat chat.
 
 Pemetaan aksi yang dipakai bot:
 
@@ -727,6 +731,11 @@ Alur manual tetap tersedia sebagai cadangan.
 > disimpan, dan nilainya tidak pernah ditampilkan lagi di layar pengaturan —
 > hanya status **Tersimpan ✅**. Kalau perlu mengganti secret, tekan tombol
 > **🔑 Secret DOKU** lagi dan tempel nilai baru.
+>
+> Aturan yang sama berlaku untuk **API Key/Secret Key provider** (tombol
+> **🔑 Tambah API Key** / **🗝️ Tambah Secret Key**) dan **API Key 5SIM**:
+> pesan berisi kunci dihapus otomatis setelah disimpan, dan konfirmasinya
+> dikirim sebagai pesan baru tanpa menampilkan nilainya.
 
 4. Buka invoice mana pun; tombol **⚡ Bayar Online (QRIS/VA/E-Wallet)** muncul di
    halaman pembayaran SMM maupun nokos.

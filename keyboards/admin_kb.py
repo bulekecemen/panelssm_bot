@@ -253,7 +253,33 @@ def providers_list(
         nav.append(btn("➡️", f"adm:prov:{page + 1}"))
     if nav:
         rows.append(nav)
+    rows.append(
+        [
+            btn("🔑 Tambah API Key", "adm:prov:pick:key"),
+            btn("🗝️ Tambah Secret Key", "adm:prov:pick:secret"),
+        ]
+    )
     rows.append([btn("➕ Tambah Provider", "adm:prov:add"), btn("⬅️ Panel", "adm:home")])
+    return kb(rows)
+
+
+def provider_key_picker(
+    rows_data: Sequence[Mapping[str, Any]], kind: str
+) -> InlineKeyboardMarkup:
+    """Pilih provider sebelum mengirim API/Secret Key lewat tombol."""
+
+    rows = [
+        [
+            btn(
+                f"{'🟢' if row['is_active'] else '🔴'} {row['name'][:36]}",
+                f"adm:prov:{kind}:{row['id']}",
+            )
+        ]
+        for row in rows_data
+    ]
+    if not rows:
+        rows.append([btn("➕ Tambah Provider", "adm:prov:add")])
+    rows.append([btn("⬅️ Daftar Provider", "adm:prov")])
     return kb(rows)
 
 
@@ -267,8 +293,9 @@ def provider_actions(provider: Mapping[str, Any]) -> InlineKeyboardMarkup:
                 btn("🔄 Sinkron Layanan", f"adm:prov:sync:{provider_id}"),
             ],
             [btn("💰 Cek Saldo", f"adm:prov:bal:{provider_id}")],
-            [btn("✏️ Ubah URL", f"adm:prov:url:{provider_id}"), btn("🔑 Ubah API Key", f"adm:prov:key:{provider_id}")],
-            [btn("🗝️ Ubah Secret Key", f"adm:prov:secret:{provider_id}")],
+            [btn("✏️ Ubah URL", f"adm:prov:url:{provider_id}")],
+            [btn("🔑 Tambah/Perbarui API Key", f"adm:prov:key:{provider_id}")],
+            [btn("🗝️ Tambah/Perbarui Secret Key", f"adm:prov:secret:{provider_id}")],
             [btn("🧩 Ubah Adapter/Config", f"adm:prov:cfg:{provider_id}")],
             [btn("⭐ Jadikan Default", f"adm:prov:def:{provider_id}"), btn(toggle, f"adm:prov:t:{provider_id}")],
             [btn("⬅️ Daftar Provider", "adm:prov")],
@@ -445,7 +472,7 @@ def nokos_settings(enabled: bool) -> InlineKeyboardMarkup:
     toggle = "⏻ Nonaktifkan Layanan" if enabled else "⏻ Aktifkan Layanan"
     return kb(
         [
-            [btn("🔑 Ubah API Key 5SIM", "adm:nks:set:k:nokos_api_key")],
+            [btn("🔑 Tambah/Perbarui API Key 5SIM", "adm:nks:set:k:nokos_api_key")],
             [
                 btn("💱 Ubah Kurs", "adm:nks:set:k:nokos_kurs"),
                 btn("％ Ubah Markup", "adm:nks:set:k:nokos_markup"),

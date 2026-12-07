@@ -335,6 +335,7 @@ async def route(
                 "nokos_api_key": (
                     "🔑 <b>API Key 5SIM</b>\n\n"
                     "Kirim token API dari 5sim.net (Profil → API).\n"
+                    "Pesan berisi key akan dihapus otomatis setelah disimpan.\n"
                     "Kirim <b>-</b> untuk mengosongkan."
                 ),
                 "nokos_kurs": (
@@ -409,7 +410,16 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> boo
             return True
         await db.set_setting("nokos_api_key", text)
         await db.audit(uid, "nokos_api_key_set", f"{text[:4]}***")
-        await done("API key 5SIM disimpan. Silakan jalankan Tes Koneksi.")
+        # Jangan biarkan API key tertinggal di riwayat chat: pesan berisi key
+        # dihapus, lalu konfirmasi dikirim sebagai pesan baru.
+        from admin.panel import _finish_secret_input
+
+        await _finish_secret_input(
+            update,
+            context,
+            "API key 5SIM",
+            admin_kb.back_admin("adm:nks:set", "⬅️ Pengaturan"),
+        )
         return True
 
     if kind == "nokos_kurs":

@@ -118,6 +118,36 @@ async def _delete_secret_input(update: Update) -> bool:
         return False
 
 
+async def _finish_secret_input(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    label: str,
+    kb=None,
+) -> None:
+    """Hapus pesan berisi kunci lalu kirim konfirmasi sebagai pesan baru.
+
+    Balasan dikirim lewat ``send_message`` (bukan reply) karena Telegram
+    menolak reply ke pesan yang sudah dihapus.
+    """
+
+    chat_id = update.effective_message.chat_id
+    removed = await _delete_secret_input(update)
+    context.user_data.pop("admin_input", None)
+    context.user_data.pop("state", None)
+    note = (
+        f"✅ {label} disimpan dan pesan berisi rahasia sudah dihapus."
+        if removed
+        else f"✅ {label} disimpan, tetapi pesan berisi rahasia gagal dihapus "
+        "otomatis. Hapus pesan itu manual sekarang."
+    )
+    await context.bot.send_message(
+        chat_id,
+        note,
+        parse_mode=ParseMode.HTML,
+        reply_markup=kb or admin_kb.back_admin(),
+    )
+
+
 # -------------------------------------------------------------------- masuk
 async def admin_entry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not is_admin(update.effective_user.id):
@@ -1439,6 +1469,28 @@ async def _route_categories(
     await _show_categories(update, context, 0)
 
 
+async def _show_key_picker(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, kind: str
+) -> None:
+    """Pilih provider yang API/Secret Key-nya mau diisi lewat tombol."""
+
+    db = get_db(context)
+    rows = await db.fetchall(
+        "SELECT * FROM providers ORDER BY is_default DESC, name ASC LIMIT 20"
+    )
+    label = "API Key" if kind == "key" else "Secret Key"
+    text = (
+        f"🔑 <b>Tambah/Perbarui {label}</b>\n\n"
+        "Pilih provider di bawah, lalu kirim nilainya sebagai pesan biasa. "
+        "Pesan berisi kunci akan dihapus otomatis setelah disimpan."
+    )
+    if not rows:
+        text += "\n\nBelum ada provider. Tambahkan provider dulu lewat tombol ➕ Tambah Provider."
+    await helpers.render(
+        update.callback_query, text, admin_kb.provider_key_picker(rows, kind)
+    )
+
+
 async def _route_providers(
     update: Update, context: ContextTypes.DEFAULT_TYPE, args: "list[str]"
 ) -> None:
@@ -1473,6 +1525,10 @@ async def _route_providers(
         )
         return
 
+    if args[0] == "pick" and len(args) >= 2 and args[1] in ("key", "secret"):
+        await _show_key_picker(update, context, args[1])
+        return
+
     if len(args) < 2 or not args[1].isdigit():
         await _show_providers(update, context, 0)
         return
@@ -1494,8 +1550,16 @@ async def _route_providers(
     if action in ("url", "key", "secret", "cfg"):
         kind_map = {
             "url": ("provider_url", "Kirim URL API provider (https://...)."),
-            "key": ("provider_key", "Kirim API Key provider yang baru."),
-            "secret": ("provider_secret", "Kirim SECRET KEY provider yang baru."),
+            "key": (
+                "provider_key",
+                "Kirim API Key provider yang baru. Pesan berisi kunci akan "
+                "dihapus otomatis setelah disimpan.",
+            ),
+            "secret": (
+                "provider_secret",
+                "Kirim SECRET KEY provider yang baru. Pesan berisi kunci akan "
+                "dihapus otomatis setelah disimpan.",
+            ),
             "cfg": (
                 "provider_config",
                 "Kirim nama adapter saja (<code>standard</code> / <code>pusatpanel</code>) "
@@ -1822,22 +1886,23 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                 "UPDATE providers SET api_url = ? WHERE id = ?", (text, provider_id)
             )
             message = "URL API diperbarui."
-        elif kind == "provider_key":
+        elif kind in ("provider_key", "provider_secret"):
+            column = "api_key" if kind == "provider_key" else "api_secret"
+            label = "API Key" if kind == "provider_key" else "Secret Key"
             if len(text) < 4:
-                await fail("API Key terlalu pendek.")
+                await fail(f"{label} terlalu pendek.")
                 return True
             await db.execute(
-                "UPDATE providers SET api_key = ? WHERE id = ?", (text, provider_id)
+                f"UPDATE providers SET {column} = ? WHERE id = ?", (text, provider_id)
             )
-            message = "API Key diperbarui."
-        elif kind == "provider_secret":
-            if len(text) < 4:
-                await fail("Secret Key terlalu pendek.")
-                return True
-            await db.execute(
-                "UPDATE providers SET api_secret = ? WHERE id = ?", (text, provider_id)
+            await db.audit(uid, f"{kind}_updated", f"provider:{provider_id}")
+            await _finish_secret_input(
+                update,
+                context,
+                f"{label} provider",
+                admin_kb.back_admin(f"adm:prov:d:{provider_id}", "⬅️ Detail Provider"),
             )
-            message = "Secret Key diperbarui."
+            return True
         else:
             adapter = text.strip().lower()
             config_text = None
@@ -2002,23 +2067,11 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                 return True
             await db.set_setting(key, text)
             await db.audit(uid, "setting_doku_secret_key", "diperbarui")
-            # Hapus dulu pesan berisi secret, lalu balas tanpa reply ke pesan itu
-            # (balasan ke pesan yang sudah dihapus akan ditolak Telegram).
-            chat_id = update.effective_message.chat_id
-            removed = await _delete_secret_input(update)
-            context.user_data.pop("admin_input", None)
-            context.user_data.pop("state", None)
-            note = (
-                "✅ Secret Key DOKU disimpan dan pesan berisi secret sudah dihapus."
-                if removed
-                else "✅ Secret Key DOKU disimpan, tetapi pesan berisi secret gagal "
-                "dihapus otomatis. Hapus pesan itu manual sekarang."
-            )
-            await context.bot.send_message(
-                chat_id,
-                note,
-                parse_mode=ParseMode.HTML,
-                reply_markup=admin_kb.back_admin("adm:set", "⬅️ Pengaturan"),
+            await _finish_secret_input(
+                update,
+                context,
+                "Secret Key DOKU",
+                admin_kb.back_admin("adm:set", "⬅️ Pengaturan"),
             )
             return True
         if key in ("doku_enabled", "doku_production"):
