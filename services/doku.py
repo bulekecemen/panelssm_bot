@@ -16,6 +16,7 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping
@@ -166,6 +167,77 @@ def credential_hint(message: str) -> str:
             "keduanya berasal dari akun dan mode DOKU yang sama."
         )
     return ""
+
+
+CLIENT_ID_RE = re.compile(r"^(?:BRN|MCH)-[0-9A-Za-z]+(?:-[0-9A-Za-z]+)*$")
+SECRET_KEY_RE = re.compile(r"^SK-[0-9A-Za-z_-]{8,}$")
+MASK_MARKERS = ("*", "…", "•", "...")
+
+
+def _looks_like_public_key(value: str) -> bool:
+    upper = value.upper()
+    return "PUBLIC KEY" in upper or "PRIVATE KEY" in upper
+
+
+def credential_mismatch(kind: str, value: str) -> "str | None":
+    """Pesan singkat bila nilai jelas bukan untuk kolom ``kind``.
+
+    ``kind`` bernilai ``"client_id"`` atau ``"secret_key"``. Pemeriksaan ini
+    sengaja longgar: tujuannya menangkap salah tempel yang jelas (Secret Key,
+    API Key, atau public key di kolom yang keliru, serta nilai tersamarkan),
+    bukan memvalidasi kredensial ke DOKU.
+    """
+
+    text = str(value or "").strip()
+    if kind == "client_id":
+        if _looks_like_public_key(text):
+            return (
+                "Itu public key DOKU, bukan Client ID, dan bot tidak memakainya. "
+                "Isi Client ID (BRN-…) lewat tombol 🆔 Client ID DOKU."
+            )
+        if text.lower().startswith("doku_key_"):
+            return (
+                "Itu API Key (doku_key_…) yang tidak dipakai DOKU Checkout. "
+                "Isi Client ID (BRN-…) lewat tombol 🆔 Client ID DOKU."
+            )
+        if text.upper().startswith("SK-"):
+            return (
+                "Itu Secret Key. Tempel lewat tombol 🗝️ Secret Key DOKU, lalu "
+                "isi Client ID (BRN-…) di tombol 🆔 Client ID DOKU."
+            )
+        if not CLIENT_ID_RE.match(text):
+            return (
+                "Client ID DOKU berbentuk BRN-… (mis. BRN-0239-1736742088036). "
+                "Tekan tombol 🆔 Client ID DOKU lalu tempel ulang."
+            )
+        return None
+
+    if _looks_like_public_key(text):
+        return (
+            "Itu public key DOKU, bukan Secret Key, dan bot tidak memakainya. "
+            "Isi Secret Key (SK-…) lewat tombol 🗝️ Secret Key DOKU."
+        )
+    if text.lower().startswith("doku_key_"):
+        return (
+            "Itu API Key (doku_key_…) yang tidak dipakai DOKU Checkout. Isi "
+            "Secret Key (SK-…) lewat tombol 🗝️ Secret Key DOKU."
+        )
+    if text.upper().startswith(("BRN-", "MCH-")):
+        return (
+            "Itu Client ID. Tempel lewat tombol 🆔 Client ID DOKU, lalu isi "
+            "Secret Key (SK-…) di tombol 🗝️ Secret Key DOKU."
+        )
+    if any(marker in text for marker in MASK_MARKERS):
+        return (
+            "Itu Secret Key versi tersamarkan, bukan nilai lengkapnya. Klik "
+            "Reveal Key + OTP, lalu Copy Secret Key dan tempel lagi."
+        )
+    if not SECRET_KEY_RE.match(text):
+        return (
+            "Secret Key DOKU diawali SK-… dan panjangnya puluhan karakter. "
+            "Tekan tombol 🗝️ Secret Key DOKU lalu tempel nilai lengkapnya."
+        )
+    return None
 
 
 def _error_message(payload: Any, fallback: str) -> str:

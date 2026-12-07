@@ -2162,14 +2162,27 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                 "doku_client_id": "Client ID DOKU",
                 "doku_secret_key": "Secret Key DOKU",
             }[key]
-            if len(text) < 4 or len(text) > 200 or any(ch.isspace() for ch in text):
+            # Tolak lebih awal nilai yang jelas milik kolom lain (mis. Secret
+            # Key atau API Key di kolom Client ID) supaya salah tempel tidak
+            # baru ketahuan saat pembayaran gagal.
+            problem = doku_service.credential_mismatch(
+                "client_id" if key == "doku_client_id" else "secret_key",
+                text,
+            )
+            if problem is None and (
+                len(text) < 4 or len(text) > 200 or any(ch.isspace() for ch in text)
+            ):
+                problem = (
+                    f"{label} tidak valid. Tempel nilainya dari Dashboard DOKU "
+                    "tanpa spasi, lalu tekan tombolnya lagi."
+                )
+            if problem:
                 await _delete_secret_input(update)
                 context.user_data.pop("admin_input", None)
                 context.user_data.pop("state", None)
                 await context.bot.send_message(
                     update.effective_message.chat_id,
-                    f"❌ {label} tidak valid. Tempel nilainya dari Dashboard DOKU "
-                    "tanpa spasi, lalu tekan tombolnya lagi.",
+                    f"❌ {problem}",
                     parse_mode=ParseMode.HTML,
                     reply_markup=admin_kb.back_admin("adm:set", "⬅️ Pengaturan"),
                 )

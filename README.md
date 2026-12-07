@@ -723,7 +723,7 @@ Alur manual tetap tersedia sebagai cadangan.
    lalu salin **Client ID** dan **Secret Key** (Secret hanya tampil 30 detik).
 3. Di bot: **Panel Admin → ⚙️ Pengaturan Bot**:
    - **🆔 Client ID DOKU** — tempel Client ID (`BRN-…`).
-   - **🗝️ Secret Key DOKU** — tempel Secret Key.
+   - **🗝️ Secret Key DOKU** — tempel Secret Key (`SK-…`).
    - **🧪 Mode DOKU** — `0` untuk sandbox, `1` untuk produksi.
    - **⚡ DOKU Aktif/Nonaktif** — `1` untuk mengaktifkan.
 
@@ -744,6 +744,11 @@ dua yang dipakai bot:
 
 Karena itu panel bot hanya punya dua kolom kredensial DOKU; nilai API Key dan
 public key tidak perlu disalin ke mana pun.
+
+Panel menolak nilai yang jelas milik kolom lain sebelum disimpan — misalnya
+`SK-…` atau `doku_key_…` di kolom Client ID, `BRN-…` di kolom Secret Key, public
+key, atau Secret Key yang masih tersamarkan. Pesan penolakannya menyebut tombol
+yang benar, dan pesan berisi nilai itu langsung dihapus dari chat.
 
 > Pesan yang berisi **Client ID** atau **Secret Key** langsung dihapus bot dari
 > riwayat chat setelah disimpan, dan nilainya tidak pernah ditampilkan lagi di
