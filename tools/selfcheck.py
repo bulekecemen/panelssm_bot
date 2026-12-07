@@ -1064,6 +1064,49 @@ async def run() -> None:
             and await chatlog.count_for_user(db, 555006) == 1,
             "hapus chat pengguna hanya menghapus riwayat pengguna tersebut",
         )
+        for telegram_id, message_id in (
+            (555007, 901),
+            (555007, 902),
+            (555008, 903),
+        ):
+            await chatlog.record(
+                db,
+                telegram_id,
+                "out",
+                "notif",
+                f"pesan bot {message_id}",
+                message_id=message_id,
+            )
+        await chatlog.record(db, 555008, "in", "text", "pesan baru")
+        await db.execute(
+            "UPDATE chat_logs SET created_at = '2000-01-01T00:00:00+00:00' "
+            "WHERE message_id IN (901, 902, 903)"
+        )
+        bot.rejected_message_ids = {902}
+        bot.deleted_messages = []
+        old_report = await chatlog.delete_bot_messages_older_than(bot, db, 7)
+        check(
+            old_report["attempted"] == 3
+            and old_report["deleted"] == 2
+            and old_report["failed"] == 1
+            and old_report["users"] == 2,
+            "bersihkan riwayat memakai delete_messages massal untuk pengguna terdampak",
+        )
+        check(
+            {message_id for _, message_id in bot.deleted_messages} == {901, 903},
+            "bersihkan riwayat tidak menyentuh pesan yang masih baru",
+        )
+        check(
+            old_report["errors"].get(chatlog.FAILED_BATCH_LABEL) == 1,
+            "kegagalan hapus saat bersihkan riwayat dilaporkan beserta alasannya",
+        )
+        old_rows = await chatlog.count_older_than(db, 7)
+        removed_old = await chatlog.delete_older_than(db, 7)
+        check(
+            removed_old == old_rows
+            and await chatlog.count_for_user(db, 555008) == 1,
+            "bersihkan riwayat hanya menghapus pesan lama pengguna terdampak",
+        )
         remaining = (await chatlog.stats(db))["total"]
         total_removed = await chatlog.delete_all(db)
         check(

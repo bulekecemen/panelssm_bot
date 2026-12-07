@@ -339,25 +339,50 @@ async def _route_chats(
             update,
             "🧹 <b>Konfirmasi Pembersihan</b>\n\n"
             f"Pesan lebih dari <b>{days} hari</b>: <b>{count}</b>\n\n"
-            "Data transaksi tidak ikut dihapus.",
+            "Bot juga akan mencoba menghapus pesan bot sendiri di Telegram "
+            "untuk pengguna terdampak (batas 48 jam / hak akses tetap berlaku "
+            "dan dilaporkan). Data transaksi tidak ikut dihapus.",
             channel_kb.chat_clean_confirm(days),
         )
         return
 
     if action == "clean_do" and len(args) >= 2 and args[1].isdigit():
         days = max(1, int(args[1]))
-        removed = await chatlog.delete_older_than(db, days)
-        await db.audit(uid, "chat_cleaned", f"{days} hari: {removed}")
-        await _show_chats(
-            update,
-            context,
-            note=(
-                f"✅ <b>Laporan Pembersihan</b>\n"
-                f"Rentang: lebih dari <b>{days} hari</b>\n"
-                f"Pesan dihapus: <b>{removed}</b>\n"
-                "Data transaksi tetap utuh."
-            ),
+        cutoff = chatlog.cutoff_iso(days)
+        report = await chatlog.delete_bot_messages_older_than(
+            context.bot, db, days, before=cutoff
         )
+        removed = await chatlog.delete_older_than(db, days, before=cutoff)
+        await db.audit(
+            uid,
+            "chat_cleaned",
+            f"{days} hari: {removed} pesan; telegram {report['deleted']}/"
+            f"{report['attempted']} gagal {report['failed']}",
+        )
+        lines = [
+            "✅ <b>Laporan Pembersihan</b>",
+            f"Rentang: lebih dari <b>{days} hari</b>",
+            f"Pesan dihapus dari database: <b>{removed}</b>",
+            f"Pesan bot dicoba hapus di Telegram: <b>{report['attempted']}</b> "
+            f"(berhasil {report['deleted']}, gagal {report['failed']})",
+        ]
+        if report["skipped"]:
+            lines.append(
+                f"⚠️ {report['skipped']} pesan tidak dicoba karena batas "
+                f"{chatlog.MAX_DELETE_MESSAGES} per proses."
+            )
+        for reason, total in sorted(
+            report["errors"].items(), key=lambda item: item[1], reverse=True
+        ):
+            lines.append(f"• {esc(reason)}: <b>{total}</b>")
+        lines.extend(
+            [
+                "Sisanya tidak bisa dihapus karena batas 48 jam / hak akses "
+                "Telegram atau karena dikirim sebelum pencatatan pesan aktif.",
+                "Data transaksi tetap utuh.",
+            ]
+        )
+        await _show_chats(update, context, note="\n".join(lines))
         return
 
     if action == "all":

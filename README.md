@@ -678,7 +678,7 @@ Tersedia pemeriksaan mandiri tanpa Telegram/internet:
 python tools/selfcheck.py
 ```
 
-Hasil pada build ini: **123 pemeriksaan lulus**, mencakup:
+Hasil pada build ini: **127 pemeriksaan lulus**, mencakup:
 
 - perhitungan markup, prioritas markup, harga manual, pembulatan ke atas;
 - validasi link & jumlah;
@@ -1028,13 +1028,13 @@ Notifikasi pembayaran memakai kunci idempoten (`processed_events`) sehingga tida
 Panel Admin → **🧹 Kelola Chat Bot** menampilkan jumlah pesan tersimpan, jumlah pengguna, dan rentang waktunya. Tersedia:
 
 - **🗑️ Hapus Chat Pengguna** — masukkan Telegram ID atau `@username`; bot menampilkan jumlah pesan yang akan dihapus, meminta konfirmasi, lalu menghapus pesan bot sendiri di Telegram secara **massal** (`delete_messages`, 100 pesan per panggilan) untuk pengguna itu sebelum mengosongkan riwayatnya di database, dan melaporkan berhasil/gagal beserta alasannya.
-- **🧹 Bersihkan Riwayat Chat** — pilih 7/30/90 hari; bot menampilkan jumlah pesan yang akan dihapus dan meminta konfirmasi sebelum menghapus.
+- **🧹 Bersihkan Riwayat Chat** — pilih 7/30/90 hari; bot menampilkan jumlah pesan yang akan dihapus dan meminta konfirmasi, lalu menghapus pesan bot yang lebih lama dari batas itu di Telegram secara **massal** (`delete_messages`, 100 pesan per panggilan) untuk pengguna terdampak sebelum mengosongkan baris lama di database, dan melaporkan berhasil/gagal beserta alasannya.
 - **🗑️ Hapus Semua Riwayat Chat** — dengan konfirmasi dan **backup database** otomatis lebih dulu; bot lalu mencoba menghapus pesan bot sendiri di Telegram untuk semua pengguna sebelum tabel `chat_logs` dikosongkan, dan melaporkan berhasil/gagal beserta alasannya.
 - **↩️ Kembali** dan **❌ Batalkan**.
 
 Yang dicatat adalah pesan masuk pengguna, layar/menu bot (dengan `message_id` bila tersedia), dan notifikasi bot. Yang dihapus hanya tabel `chat_logs`. Tabel `orders`, `payments`, `nokos_orders`, dan `receipts` **tidak pernah** disentuh.
 
-**Batasan Telegram (penting):** Bot API tidak mengizinkan bot menghapus seluruh riwayat chat pribadi pengguna. Untuk pesan bot yang tercatat (`chat_logs.message_id`), bot memakai `delete_messages` (massal, per pengguna, 100 pesan per panggilan) pada **Hapus Chat Pengguna** dan **Hapus Semua Riwayat Chat**; pesan yang lebih dari 48 jam, chat yang sudah tidak bisa diakses, atau bot yang diblokir akan gagal dan dihitung sebagai “tidak bisa dihapus” beserta alasannya di laporan. Paling banyak 3.000 pesan dicoba per proses; sisanya dilaporkan sebagai tidak dicoba. Bot tidak mengklaim riwayat Telegram pengguna sudah bersih total.
+**Batasan Telegram (penting):** Bot API tidak mengizinkan bot menghapus seluruh riwayat chat pribadi pengguna. Untuk pesan bot yang tercatat (`chat_logs.message_id`), bot memakai `delete_messages` (massal, per pengguna, 100 pesan per panggilan) pada **Hapus Chat Pengguna**, **Bersihkan Riwayat Chat**, dan **Hapus Semua Riwayat Chat**; pesan yang lebih dari 48 jam, chat yang sudah tidak bisa diakses, atau bot yang diblokir akan gagal dan dihitung sebagai “tidak bisa dihapus” beserta alasannya di laporan. Paling banyak 3.000 pesan dicoba per proses; sisanya dilaporkan sebagai tidak dicoba. Bot tidak mengklaim riwayat Telegram pengguna sudah bersih total.
 
 ### 22.6 Anti-duplikasi fitur baru
 
@@ -1058,13 +1058,14 @@ Yang dicatat adalah pesan masuk pengguna, layar/menu bot (dengan `message_id` bi
 6. Matikan “Kirim Struk ke Channel” → transaksi berikutnya hanya mengirim ke pembeli.
 7. Matikan/nyalakan notifikasi pesanan dan pembayaran.
 8. Hapus chat satu pengguna → pesan bot yang tercatat dicoba dihapus massal di Telegram hanya untuk pengguna itu, laporan berhasil/gagal beserta alasannya tampil, riwayat pengguna lain dan data transaksi tetap ada.
-9. Hapus semua riwayat → backup dibuat, pesan bot yang tercatat dicoba dihapus di Telegram, laporan berhasil/gagal tampil, `orders/payments/receipts` tidak berubah.
-10. Panggil ulang verifikasi/struk → tidak ada pesan atau struk kedua.
-11. Panel Admin → 🧾 Buat Struk Transaksi Lama → struk transaksi lama dibuat, tombol yang sama ditekan dua kali tidak menambah struk.
+9. Bersihkan riwayat 7/30/90 hari → pesan bot yang lebih lama dari batas dicoba dihapus massal di Telegram untuk pengguna terdampak, laporan berhasil/gagal beserta alasannya tampil, pesan baru dan riwayat pengguna tanpa pesan lama tetap ada.
+10. Hapus semua riwayat → backup dibuat, pesan bot yang tercatat dicoba dihapus di Telegram, laporan berhasil/gagal tampil, `orders/payments/receipts` tidak berubah.
+11. Panggil ulang verifikasi/struk → tidak ada pesan atau struk kedua.
+12. Panel Admin → 🧾 Buat Struk Transaksi Lama → struk transaksi lama dibuat, tombol yang sama ditekan dua kali tidak menambah struk.
 
 ### 22.8 Batasan yang jujur
 
-- Uji langsung ke Telegram/DOKU/5SIM membutuhkan token bot, kredensial DOKU, API key 5SIM, dan channel sungguhan; lingkungan pengembangan ini hanya memverifikasi lewat `python tools/selfcheck.py` (123 pemeriksaan) dan objek keyboard/DB, bukan aplikasi Telegram asli.
+- Uji langsung ke Telegram/DOKU/5SIM membutuhkan token bot, kredensial DOKU, API key 5SIM, dan channel sungguhan; lingkungan pengembangan ini hanya memverifikasi lewat `python tools/selfcheck.py` (127 pemeriksaan) dan objek keyboard/DB, bukan aplikasi Telegram asli.
 - Pembayaran DOKU diverifikasi lewat **Check Status API** resmi (polling tiap 60 detik + tombol Cek Status). Bot ini tidak menjalankan server HTTP webhook karena dijalankan dengan polling di Termux/VPS tanpa domain publik; jangan menganggap foto bukti sebagai pengganti verifikasi DOKU.
 - Telegram membatasi penghapusan pesan bot (48 jam). Pesan yang lebih lama tetap ada di chat pengguna meski baris database-nya sudah dihapus.
 - Perubahan channel hanya berlaku untuk transaksi **berikutnya**; struk lama yang sudah ditandai `skipped` tidak dikirim ulang ke channel baru.

@@ -174,9 +174,11 @@ async def count_older_than(db: Database, days: int) -> int:
     )
 
 
-async def delete_older_than(db: Database, days: int) -> int:
+async def delete_older_than(
+    db: Database, days: int, before: "str | None" = None
+) -> int:
     return await db.execute(
-        "DELETE FROM chat_logs WHERE created_at < ?", (_cutoff(days),)
+        "DELETE FROM chat_logs WHERE created_at < ?", (before or _cutoff(days),)
     )
 
 
@@ -290,6 +292,48 @@ async def _delete_user_messages(
     return budget
 
 
+def _group_messages(rows: "list[Any]") -> "dict[int, list[int]]":
+    """Kelompokkan baris ``chat_logs`` per pengguna tanpa ID ganda."""
+
+    grouped: "dict[int, list[int]]" = {}
+    for row in rows:
+        try:
+            telegram_id = int(row["telegram_id"])
+            message_id = int(row["message_id"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        bucket = grouped.setdefault(telegram_id, [])
+        if message_id not in bucket:
+            bucket.append(message_id)
+    return grouped
+
+
+async def _delete_grouped(
+    bot: Any,
+    grouped: "dict[int, list[int]]",
+    report: "dict[str, Any]",
+    limit: int,
+) -> None:
+    """Hapus massal per pengguna dengan satu anggaran pesan bersama."""
+
+    report["users"] = len(grouped)
+    report["found"] = sum(len(ids) for ids in grouped.values())
+    budget = max(0, int(limit))
+    for telegram_id, message_ids in grouped.items():
+        if budget <= 0:
+            break
+        budget = await _delete_user_messages(
+            bot, telegram_id, message_ids, report, budget
+        )
+    report["skipped"] = max(0, report["found"] - report["attempted"])
+
+
+def cutoff_iso(days: int) -> str:
+    """Batas waktu ISO untuk pembersihan berbasis umur (dipakai panel)."""
+
+    return _cutoff(days)
+
+
 async def delete_bot_messages_for_user(
     bot: Any,
     db: Database,
@@ -334,28 +378,33 @@ async def delete_bot_messages(
         "WHERE direction = 'out' AND message_id IS NOT NULL "
         "ORDER BY id DESC"
     )
-    grouped: "dict[int, list[int]]" = {}
-    for row in rows:
-        try:
-            telegram_id = int(row["telegram_id"])
-            message_id = int(row["message_id"])
-        except (KeyError, TypeError, ValueError):
-            continue
-        bucket = grouped.setdefault(telegram_id, [])
-        if message_id not in bucket:
-            bucket.append(message_id)
-    report["users"] = len(grouped)
-    report["found"] = sum(len(ids) for ids in grouped.values())
+    await _delete_grouped(bot, _group_messages(rows), report, limit)
+    return report
 
-    budget = max(0, int(limit))
-    for telegram_id, message_ids in grouped.items():
-        if budget <= 0:
-            break
-        budget = await _delete_user_messages(
-            bot, telegram_id, message_ids, report, budget
-        )
 
-    report["skipped"] = max(0, report["found"] - report["attempted"])
+async def delete_bot_messages_older_than(
+    bot: Any,
+    db: Database,
+    days: int,
+    limit: int = MAX_DELETE_MESSAGES,
+    before: "str | None" = None,
+) -> "dict[str, Any]":
+    """Hapus pesan bot yang lebih lama dari ``days`` hari, per pengguna.
+
+    Dipakai **Bersihkan Riwayat Chat** (7/30/90 hari). Hanya membaca
+    ``chat_logs`` dengan ``created_at < before`` (default: ``days`` hari lalu);
+    pesanan, pembayaran, bukti, dan struk tidak disentuh. Kegagalan Telegram
+    dilaporkan beserta alasannya, bukan dianggap berhasil.
+    """
+
+    report = _empty_report()
+    rows = await db.fetchall(
+        "SELECT telegram_id, message_id FROM chat_logs "
+        "WHERE direction = 'out' AND message_id IS NOT NULL "
+        "AND created_at < ? ORDER BY id DESC",
+        (before or _cutoff(days),),
+    )
+    await _delete_grouped(bot, _group_messages(rows), report, limit)
     return report
 
 
