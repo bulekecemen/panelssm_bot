@@ -33,11 +33,13 @@ from services import (  # noqa: E402
     channel,
     chatlog,
     doku,
+    nokos as nokos_service,
     orders as order_service,
     pricing,
     receipts,
     smm_api,
 )
+from telegram.error import TelegramError  # noqa: E402
 from utils import flags, helpers, throttle, validators  # noqa: E402
 from utils.helpers import utc_iso  # noqa: E402
 
@@ -1208,6 +1210,114 @@ async def run() -> None:
         check(
             await receipts.count_missing(db) == 0,
             "tidak ada transaksi lunas & selesai yang tertinggal",
+        )
+
+        # ------------------------- otorisasi struk & klaim notifikasi channel
+        print("\n[16] Otorisasi pemilik pesanan & klaim notifikasi")
+        check(
+            await order_service.order_belongs_to(db, legacy_id, 555001),
+            "pemilik pesanan dikenali",
+        )
+        check(
+            not await order_service.order_belongs_to(db, legacy_id, 777777),
+            "pengguna lain tidak boleh membuka struk/cek status pesanan",
+        )
+
+        now = utc_iso()
+        await db.execute(
+            "INSERT INTO nokos_orders(invoice, user_id, user_telegram_id, country, "
+            "country_text, operator, product, product_text, provider_price, "
+            "provider_cost, total_price, payment_status, order_status, "
+            "created_at, updated_at) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "NKS-SELFTEST-1",
+                ids["user_id"],
+                555001,
+                "indonesia",
+                "Indonesia",
+                "any",
+                "whatsapp",
+                "whatsapp",
+                "0.05",
+                800,
+                1080,
+                "paid",
+                "completed",
+                now,
+                now,
+            ),
+        )
+        nokos_id = int(
+            await db.scalar(
+                "SELECT id FROM nokos_orders WHERE invoice = 'NKS-SELFTEST-1'", default=0
+            )
+        )
+        check(
+            await nokos_service.nokos_order_belongs_to(db, nokos_id, 555001),
+            "pemilik pesanan nokos dikenali",
+        )
+        check(
+            not await nokos_service.nokos_order_belongs_to(db, nokos_id, 777777),
+            "pengguna lain tidak boleh cek SMS/selesai/struk nokos",
+        )
+
+        class _FailingBot:
+            async def send_message(self, **kwargs):
+                raise TelegramError("gagal kirim")
+
+        await db.set_setting("channel_id", "@penelssmstore")
+        retry_key = "selftest:channel:retry"
+        check(
+            not await channel.send_text(
+                _FailingBot(), db, "tes", event_key=retry_key
+            ),
+            "pengiriman channel yang gagal dilaporkan gagal",
+        )
+        check(
+            await db.claim_event(retry_key) is True,
+            "klaim notifikasi channel dilepas setelah gagal agar bisa retry",
+        )
+        await db.release_event(retry_key)
+        await db.set_setting("channel_id", "")
+
+        recon_source = (ROOT / "services/reconciliation.py").read_text(encoding="utf-8")
+        check(
+            "\\\\n" not in recon_source,
+            "notifikasi rekonsiliasi DOKU memakai baris baru asli",
+        )
+        check(
+            "delete_webhook" in (ROOT / "main.py").read_text(encoding="utf-8"),
+            "mode polling menghapus webhook lama agar tidak 409 Conflict",
+        )
+        for path, name in (
+            ("handlers/user.py", "_show_receipt"),
+            ("handlers/nokos.py", "_show_receipt"),
+        ):
+            source = _handler_source(ROOT / path, name)
+            check(
+                "belongs_to" in source,
+                f"{path}/{name} memeriksa pemilik pesanan",
+            )
+        check(
+            "order_belongs_to"
+            in _handler_source(ROOT / "handlers/user.py", "cb_order"),
+            "tombol Cek Status SMM memeriksa pemilik pesanan",
+        )
+        check(
+            "nokos_order_belongs_to"
+            in _handler_source(ROOT / "handlers/nokos.py", "cb_nokos"),
+            "tombol Cek SMS/Selesai nokos memeriksa pemilik pesanan",
+        )
+        check(
+            'pop("draft", None)'
+            in _handler_source(ROOT / "handlers/user.py", "_confirm_order"),
+            "konfirmasi pesanan mengklaim draft sebelum membuat invoice",
+        )
+        check(
+            'data["draft"] = None'
+            in _handler_source(ROOT / "handlers/nokos.py", "_create_order"),
+            "buat pesanan nokos mengklaim draft sebelum membuat invoice",
         )
 
         await db.close()

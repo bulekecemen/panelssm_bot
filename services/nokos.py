@@ -118,6 +118,29 @@ def price_idr(cost_usd: Any, settings: Mapping[str, Any]) -> "tuple[int, int]":
     return max(0, int(sell)), max(0, int(cost))
 
 
+# ---------------------------------------------------------------- otorisasi
+async def nokos_order_belongs_to(
+    db: Database, order_id: int, telegram_id: int
+) -> bool:
+    """True bila pesanan nokos milik pengguna tersebut.
+
+    Dipakai handler pelanggan sebelum cek SMS, menandai selesai, atau mengirim
+    ulang struk agar callback_data milik pesanan orang lain tidak diproses.
+    """
+
+    try:
+        return bool(
+            await db.scalar(
+                "SELECT COUNT(*) FROM nokos_orders "
+                "WHERE id = ? AND user_telegram_id = ?",
+                (int(order_id), int(telegram_id)),
+                default=0,
+            )
+        )
+    except (TypeError, ValueError):
+        return False
+
+
 # ------------------------------------------------------------------ pembuatan
 async def _next_invoice(conn: aiosqlite.Connection) -> str:
     day = now_utc().astimezone(LOCAL_TZ).strftime("%Y%m%d")

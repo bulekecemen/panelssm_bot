@@ -609,6 +609,21 @@ class Database:
             await self.conn.commit()
             return cursor.rowcount == 1
 
+    async def release_event(self, key: str) -> None:
+        """Lepas kunci idempoten agar pengiriman yang gagal bisa dicoba ulang.
+
+        Dipakai ``services.channel``: klaim dibuat sebelum mengirim agar tidak
+        ada notifikasi ganda, tetapi bila Telegram menolak, klaim dihapus
+        supaya percobaan berikutnya tidak dianggap "sudah terkirim".
+        """
+
+        try:
+            await self.execute(
+                "DELETE FROM processed_events WHERE key = ?", (str(key)[:200],)
+            )
+        except Exception:  # noqa: BLE001 - pelepasan klaim bukan hal kritis
+            logger.debug("Gagal melepas kunci event %s.", key, exc_info=True)
+
     async def prune_updates(self, days: int = 7) -> int:
         """Hapus catatan update lama agar tabel tidak tumbuh terus."""
 

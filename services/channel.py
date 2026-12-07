@@ -210,6 +210,9 @@ async def send_text(
         return True
     except TelegramError as exc:
         logger.warning("Gagal mengirim pesan ke channel %s: %s", ref, exc)
+        if event_key:
+            # Kirim gagal: lepas klaim supaya job/aksi berikutnya bisa retry.
+            await db.release_event(event_key)
         await db.audit(None, "channel_send_failed", f"{ref}: {str(exc)[:200]}")
         return False
 

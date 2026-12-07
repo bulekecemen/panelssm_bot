@@ -474,6 +474,9 @@ async def _create_order(
     if not draft:
         await _show_home(update, context, settings)
         return
+    # Draft diklaim lebih dulu agar dua ketukan "Buat Pesanan" yang berjalan
+    # bersamaan tidak membuat dua invoice nokos.
+    data["draft"] = None
     user = await upsert_user(db, update.effective_user)
     if _is_blocked(user):
         await _render(
@@ -497,6 +500,8 @@ async def _create_order(
         )
     except Exception:  # noqa: BLE001 - jangan sampai bot berhenti
         logger.exception("Gagal membuat pesanan nokos user %s", user["telegram_id"])
+        # Kembalikan draft supaya pengguna bisa mencoba lagi.
+        data["draft"] = draft
         await _render(
             update,
             "❌ Gagal membuat pesanan. Silakan coba lagi.",
@@ -807,6 +812,13 @@ async def _show_receipt(
     """Kirim ulang struk nokos yang sudah dibuat."""
 
     db = get_db(context)
+    if not await nokos_service.nokos_order_belongs_to(
+        db, order_id, int(update.effective_user.id)
+    ):
+        await helpers.safe_answer(
+            update.callback_query, "Pesanan nokos tidak ditemukan.", True
+        )
+        return
     ok, message = await receipts.resend_to_user(
         context.bot, db, "nokos", order_id, int(update.effective_user.id)
     )
@@ -1005,18 +1017,23 @@ async def cb_nokos(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await _show_proof(update, context, int(parts[2]))
         return
 
-    if action == "ck" and len(parts) > 2 and parts[2].isdigit():
+    if action in ("ck", "fin") and len(parts) > 2 and parts[2].isdigit():
         order_id = int(parts[2])
-        ok, message = await nokos_service.refresh_order(
-            context.bot, db, order_id
-        )
-        await helpers.safe_answer(query, message, show_alert=not ok)
-        await _show_order_detail(update, context, order_id)
-        return
-
-    if action == "fin" and len(parts) > 2 and parts[2].isdigit():
-        order_id = int(parts[2])
-        ok, message = await nokos_service.finish_order(context.bot, db, order_id)
+        if not await nokos_service.nokos_order_belongs_to(
+            db, order_id, int(update.effective_user.id)
+        ):
+            await helpers.safe_answer(
+                query, "Pesanan nokos tidak ditemukan.", True
+            )
+            return
+        if action == "ck":
+            ok, message = await nokos_service.refresh_order(
+                context.bot, db, order_id
+            )
+        else:
+            ok, message = await nokos_service.finish_order(
+                context.bot, db, order_id
+            )
         await helpers.safe_answer(query, message, show_alert=not ok)
         await _show_order_detail(update, context, order_id)
         return

@@ -120,6 +120,27 @@ def order_progress(payment_status: Any, order_status: Any) -> str:
     return " → ".join(parts)
 
 
+# ---------------------------------------------------------------- otorisasi
+async def order_belongs_to(db: Database, order_id: int, telegram_id: int) -> bool:
+    """True bila pesanan milik pengguna tersebut.
+
+    Dipakai handler pelanggan sebelum menampilkan struk/bukti atau memanggil
+    provider, karena callback_data (mis. ``ck:12``) bisa dipalsukan oleh klien
+    Telegram non-resmi.
+    """
+
+    try:
+        return bool(
+            await db.scalar(
+                "SELECT COUNT(*) FROM orders WHERE id = ? AND user_telegram_id = ?",
+                (int(order_id), int(telegram_id)),
+                default=0,
+            )
+        )
+    except (TypeError, ValueError):
+        return False
+
+
 # ---------------------------------------------------------------- pembuatan
 async def _next_invoice(conn: aiosqlite.Connection) -> str:
     day = now_utc().astimezone(LOCAL_TZ).strftime("%Y%m%d")

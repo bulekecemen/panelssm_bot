@@ -138,10 +138,10 @@ async def reconcile_doku(db, bot) -> dict[str, int]:
 
             await notify_service.notify_admins(
                 bot,
-                "⚠️ <b>Rekonsiliasi DOKU</b>\\n\\n"
-                f"Diperiksa: {summary['checked']}\\n"
-                f"Selisih nominal: {summary['amount_mismatch']}\\n"
-                f"Selisih status: {summary['status_mismatch']}\\n"
+                "⚠️ <b>Rekonsiliasi DOKU</b>\n\n"
+                f"Diperiksa: {summary['checked']}\n"
+                f"Selisih nominal: {summary['amount_mismatch']}\n"
+                f"Selisih status: {summary['status_mismatch']}\n"
                 "Cek Panel Admin → Daftar Pesanan.",
             )
         except Exception:  # noqa: BLE001

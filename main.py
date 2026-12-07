@@ -20,7 +20,14 @@ from telegram.ext import (
     filters,
 )
 
-from config import ADMIN_IDS, BASE_DIR, BOT_NAME, BOT_TOKEN, ensure_directories
+from config import (
+    ADMIN_IDS,
+    BASE_DIR,
+    BOT_NAME,
+    BOT_TOKEN,
+    WEBHOOK_URL,
+    ensure_directories,
+)
 from admin import admin_entry, cb_admin
 from database import open_database
 from handlers import common, nokos as nokos_handlers, user as user_handlers
@@ -51,6 +58,17 @@ async def post_init(application: Application) -> None:
         await application.bot.set_my_commands(COMMANDS)
     except Exception:  # noqa: BLE001 - bukan alasan untuk menghentikan bot
         logger.warning("Gagal mengatur daftar command bot.", exc_info=True)
+
+    if not WEBHOOK_URL:
+        # Saat beralih dari mode webhook ke polling, webhook lama harus
+        # dihapus. Tanpa ini Telegram menolak getUpdates (409 Conflict) dan
+        # bot tidak menerima pesan sama sekali.
+        try:
+            await application.bot.delete_webhook(drop_pending_updates=False)
+        except Exception:  # noqa: BLE001 - offline bukan alasan berhenti
+            logger.warning(
+                "Gagal menghapus webhook lama sebelum polling.", exc_info=True
+            )
 
     settings = await db.get_settings()
     try:
@@ -215,7 +233,7 @@ def main() -> None:
     application = build_application()
     _prepare_event_loop()
 
-    from config import WEBHOOK_URL, WEBHOOK_LISTEN, WEBHOOK_PORT, WEBHOOK_PATH, WEBHOOK_SECRET
+    from config import WEBHOOK_LISTEN, WEBHOOK_PORT, WEBHOOK_PATH, WEBHOOK_SECRET
 
     if WEBHOOK_URL:
         logger.info("Memulai webhook Telegram di %s…", WEBHOOK_URL)

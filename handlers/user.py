@@ -679,7 +679,10 @@ async def _confirm_order(
 ) -> None:
     db = get_db(context)
     query = update.callback_query
-    draft = context.user_data.get("draft") or {}
+    # Draft diklaim lebih dulu agar dua ketukan "Konfirmasi Pesanan" yang
+    # berjalan bersamaan tidak membuat dua invoice sekaligus.
+    draft = context.user_data.pop("draft", None) or {}
+    context.user_data.pop("state", None)
     if (
         int(draft.get("service_id") or 0) != service_id
         or not draft.get("target")
@@ -715,6 +718,9 @@ async def _confirm_order(
         )
     except Exception:
         logger.exception("Gagal membuat pesanan untuk user %s", user["telegram_id"])
+        # Kembalikan draft supaya pengguna bisa menekan Konfirmasi lagi.
+        context.user_data["draft"] = draft
+        context.user_data["state"] = "await_confirm"
         await helpers.safe_answer(
             query, "Gagal membuat pesanan. Silakan coba lagi.", True
         )
@@ -1228,6 +1234,13 @@ async def _show_receipt(
     """Kirim ulang struk PNG milik pesanan ini."""
 
     db = get_db(context)
+    if not await order_service.order_belongs_to(
+        db, order_id, int(update.effective_user.id)
+    ):
+        await helpers.safe_answer(
+            update.callback_query, "Pesanan tidak ditemukan.", True
+        )
+        return
     ok, message = await receipts.resend_to_user(
         context.bot, db, "smm", order_id, int(update.effective_user.id)
     )
@@ -1455,8 +1468,14 @@ async def cb_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await _show_payment_methods(update, context, order)
     elif action == "ck" and len(parts) >= 2 and parts[1].isdigit():
         db = get_db(context)
+        order_id = int(parts[1])
+        if not await order_service.order_belongs_to(
+            db, order_id, int(update.effective_user.id)
+        ):
+            await helpers.safe_answer(query, "Pesanan tidak ditemukan.", True)
+            return
         ok, message = await order_service.refresh_status(
-            context.bot, db, int(parts[1])
+            context.bot, db, order_id
         )
         await helpers.safe_answer(query, message, show_alert=not ok)
         order = await db.fetchone(

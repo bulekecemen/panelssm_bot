@@ -175,6 +175,11 @@ async def load_session(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     user = getattr(update, "effective_user", None)
     if db is None or user is None:
         return
+    if context.user_data:
+        # Update lain dari pengguna yang sama bisa berjalan bersamaan
+        # (concurrent_updates). Sesi di memori adalah versi terbaru; snapshot
+        # DB bisa lebih lama sehingga tidak boleh menimpanya.
+        return
     try:
         data = await session_service.load(db, int(user.id))
     except Exception:  # noqa: BLE001
