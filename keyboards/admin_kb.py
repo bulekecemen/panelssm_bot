@@ -527,7 +527,7 @@ def settings_menu() -> InlineKeyboardMarkup:
             ],
             [btn("🔵 Kontak Admin", "adm:set:k:contact_admin", style="primary")],
             [btn("🔵 Panduan Pembelian", "adm:set:k:guide_text", style="primary")],
-            [btn("⚙️ Nokos (5SIM)", "adm:nks:set", style="primary")],
+            [btn("⚙️ Nokos", "adm:nks:set", style="primary")],
             [btn("⚙️ DOKU Aktif/Nonaktif", "adm:set:k:doku_enabled", style="primary")],
             [btn("⚙️ Client ID DOKU", "adm:set:k:doku_client_id", style="primary")],
             [btn("⚙️ Secret Key DOKU", "adm:set:k:doku_secret_key", style="primary")],
@@ -614,7 +614,7 @@ def nokos_menu(
         rows.append(nav)
     rows.append(
         [
-            btn("⚙️ Pengaturan 5SIM", "adm:nks:set", style="primary"),
+            btn("⚙️ Pengaturan Nokos", "adm:nks:set", style="primary"),
             btn("⬅️ Panel Admin", "adm:home", style="primary"),
         ]
     )
@@ -637,7 +637,7 @@ def nokos_actions(order: Mapping[str, Any]) -> InlineKeyboardMarkup:
     ):
         if order["order_status"] == "submission_failed":
             rows.append(
-                [btn("🔵 Isi ID 5SIM", f"adm:nks:fillid:{order_id}", style="primary")]
+                [btn("🔵 Isi ID Provider", f"adm:nks:fillid:{order_id}", style="primary")]
             )
         rows.append(
             [btn("🟢 Beli Nomor", f"adm:nks:retry:{order_id}", style="success")]
@@ -677,7 +677,7 @@ def nokos_settings(enabled: bool) -> InlineKeyboardMarkup:
         [
             [
                 btn(
-                    "🔵 Tambah/Perbarui API Key 5SIM",
+                    "🔵 Tambah/Perbarui API Key Provider",
                     "adm:nks:set:k:nokos_api_key",
                     style="primary",
                 )
@@ -687,7 +687,7 @@ def nokos_settings(enabled: bool) -> InlineKeyboardMarkup:
                 btn("🔵 Ubah Markup", "adm:nks:set:k:nokos_markup", style="primary"),
             ],
             [toggle],
-            [btn("🟢 Tes Koneksi 5SIM", "adm:nks:set:test", style="success")],
+            [btn("🟢 Tes Koneksi Provider", "adm:nks:set:test", style="success")],
             [
                 btn("⬅️ Pesanan Nokos", "adm:nks:0", style="primary"),
                 btn("⬅️ Panel Admin", "adm:home", style="primary"),

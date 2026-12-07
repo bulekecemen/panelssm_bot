@@ -1,6 +1,6 @@
-"""Emoji bendera negara untuk daftar nokos 5SIM.
+"""Emoji bendera negara untuk daftar nokos.
 
-5SIM mengirim kode negara dalam bentuk slug Inggris (``indonesia``,
+Provider nokos mengirim kode negara dalam bentuk slug Inggris (``indonesia``,
 ``unitedstates``, ``saudiarabia``). Modul ini memetakan slug/nama tersebut ke
 kode ISO 3166-1 alpha-2, lalu membentuk emoji bendera dari kode itu sehingga
 tidak ada emoji yang salah ketik.
@@ -244,7 +244,7 @@ VALID_ISO2 = set(ISO2.values()) | {"XK"}
 
 
 def iso2_for(*values: str) -> "str | None":
-    """Cari kode ISO dari kode 5SIM dan/atau nama tampilannya."""
+    """Cari kode ISO dari kode negara provider dan/atau nama tampilannya."""
 
     for value in values:
         text = str(value or "").strip()

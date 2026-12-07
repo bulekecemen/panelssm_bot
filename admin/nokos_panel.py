@@ -1,4 +1,4 @@
-"""Panel admin untuk layanan Nokos (nomor virtual 5SIM)."""
+"""Panel admin untuk layanan Nokos (nomor virtual)."""
 
 from __future__ import annotations
 
@@ -63,7 +63,7 @@ async def _show_overview(
 
     enabled = nokos_service.is_enabled(settings)
     configured = nokos_service.is_configured(settings)
-    lines = ["📱 <b>Pesanan Nokos (5SIM)</b>", ""]
+    lines = ["📱 <b>Pesanan Nokos</b>", ""]
     if note:
         lines.insert(0, note + "\n")
     lines.extend(
@@ -128,7 +128,7 @@ async def _show_order(
         f"(@{esc(order.get('user_username') or '-')}) — <code>{order['user_telegram_id']}</code>",
         f"Layanan: {esc(order['product_text'])} — {esc(order['country_text'])}",
         f"Operator: {esc(order['operator'])}",
-        f"Harga 5SIM: <b>${esc(order['provider_price'])}</b>",
+        f"Harga Provider: <b>${esc(order['provider_price'])}</b>",
         f"Modal: {format_rupiah(order['provider_cost'])}",
         f"Total Bayar: <b>{format_rupiah(order['total_price'])}</b>",
         "",
@@ -145,7 +145,7 @@ async def _show_order(
     if order.get("expires_at"):
         lines.append(f"Aktif Sampai: {fmt_dt(order['expires_at'])}")
     if order.get("provider_order_id"):
-        lines.append(f"ID 5SIM: <code>{esc(order['provider_order_id'])}</code>")
+        lines.append(f"ID Provider: <code>{esc(order['provider_order_id'])}</code>")
     if order.get("sms_code"):
         lines.append(f"Kode SMS: <b>{esc(order['sms_code'])}</b>")
     if order.get("sms_text"):
@@ -187,7 +187,7 @@ async def _show_settings(
     key = nokos_service.api_key(settings)
     enabled = nokos_service.is_enabled(settings)
     lines = [
-        "⚙️ <b>Pengaturan Nokos (5SIM)</b>",
+        "⚙️ <b>Pengaturan Nokos</b>",
         "",
     ]
     if note:
@@ -199,11 +199,11 @@ async def _show_settings(
             f"Kurs USD → IDR: <b>{esc(settings.get('nokos_kurs') or '16000')}</b>",
             f"Markup: <b>{esc(settings.get('nokos_markup_percent') or '0')}%</b>",
             "",
-            "Contoh perhitungan: harga 5SIM $0,05 × kurs 16.000 = Rp 800 modal. "
+            "Contoh perhitungan: harga provider $0,05 × kurs 16.000 = Rp 800 modal. "
             "Dengan markup 35%, harga jual menjadi Rp 1.080.",
             "",
-            "Dapatkan API key di 5sim.net → Profil → API. "
-            "Pastikan saldo akun 5SIM mencukupi sebelum menerima pesanan.",
+            "Dapatkan API key dari akun penyedia nomor virtual yang dipakai. "
+            "Pastikan saldo akun provider mencukupi sebelum menerima pesanan.",
         ]
     )
     kb = admin_kb.nokos_settings(enabled)
@@ -218,7 +218,7 @@ async def _test_connection(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     settings = await db.get_settings()
     if not nokos_service.is_configured(settings):
         await _show_settings(
-            update, context, "⚠️ Isi API key 5SIM terlebih dahulu."
+            update, context, "⚠️ Isi API key provider terlebih dahulu."
         )
         return
     try:
@@ -233,7 +233,7 @@ async def _test_connection(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return
     balance = report.get("balance")
     lines = [
-        f"✅ Koneksi 5SIM berhasil. Saldo: <b>{esc(balance)}</b> • "
+        f"✅ Koneksi provider berhasil. Saldo: <b>{esc(balance)}</b> • "
         f"Rating: {esc(report.get('rating') or '-')}",
     ]
     if report.get("countries"):
@@ -297,11 +297,11 @@ async def route(
         context.user_data["state"] = "admin_input"
         await helpers.render(
             update.callback_query,
-            "🔵 <b>Isi ID 5SIM & Nomor</b>\n\n"
-            "Pakai aksi ini bila nomor ternyata SUDAH terbeli di 5SIM (hasil "
+            "🔵 <b>Isi ID Provider & Nomor</b>\n\n"
+            "Pakai aksi ini bila nomor ternyata SUDAH terbeli di provider (hasil "
             "pemulihan pembelian macet). Data yang disimpan membuat nomor tidak "
             "bisa dibeli ulang, jadi tidak ada pembelian dobel.\n\n"
-            "Kirim dengan format <code>ID_5SIM|NOMOR</code>, contoh: "
+            "Kirim dengan format <code>ID|NOMOR</code>, contoh: "
             "<code>12345|+628123456789</code>.\n"
             "Ketik <b>batal</b> untuk membatalkan.",
             admin_kb.back_admin(f"adm:nks:d:{order_id}", "⬅️ Detail Pesanan"),
@@ -343,7 +343,7 @@ async def route(
             update.callback_query,
             "⛔ <b>Batalkan Pesanan Nokos</b>\n\n"
             "Kirim alasan pembatalan. Nomor (bila sudah dibeli) akan dicoba "
-            "dibatalkan di 5SIM.\n"
+            "dibatalkan di provider.\n"
             "Kirim <b>-</b> untuk alasan default.",
             admin_kb.back_admin(f"adm:nks:d:{order_id}", "⬅️ Detail Pesanan"),
         )
@@ -354,8 +354,8 @@ async def route(
             key = args[2]
             prompts = {
                 "nokos_api_key": (
-                    "🔑 <b>API Key 5SIM</b>\n\n"
-                    "Kirim token API dari 5sim.net (Profil → API).\n"
+                    "🔑 <b>API Key Provider</b>\n\n"
+                    "Kirim token API dari akun penyedia nomor virtual.\n"
                     "Pesan berisi key akan dihapus otomatis setelah disimpan.\n"
                     "Kirim <b>-</b> untuk mengosongkan."
                 ),
@@ -424,10 +424,10 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> boo
         if text == "-":
             await db.set_setting("nokos_api_key", "")
             await db.audit(uid, "nokos_api_key_reset")
-            await done("API key 5SIM dikosongkan.")
+            await done("API key provider dikosongkan.")
             return True
         if len(text) < 10 or any(ch.isspace() for ch in text):
-            await fail("API key tidak valid. Tempel token dari 5sim.net tanpa spasi.")
+            await fail("API key tidak valid. Tempel token penyedia tanpa spasi.")
             return True
         await db.set_setting("nokos_api_key", text)
         await db.audit(uid, "nokos_api_key_set", f"{text[:4]}***")
@@ -438,7 +438,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> boo
         await _finish_secret_input(
             update,
             context,
-            "API key 5SIM",
+            "API key provider",
             admin_kb.back_admin("adm:nks:set", "⚙️ Pengaturan"),
         )
         return True

@@ -93,7 +93,7 @@ async def doku_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     pending yang punya link DOKU ikut dicek pada setiap putaran, diurutkan dari
     yang paling lama tidak dicek (``doku_checked_at``), supaya tidak ada invoice
     yang tertinggal hanya karena jumlahnya lebih dari satu batch. Invoice yang
-    sudah SUCCESS langsung ditandai lunas lalu diteruskan ke provider/5SIM.
+    sudah SUCCESS langsung ditandai lunas lalu diteruskan ke provider.
     """
 
     db = context.application.bot_data["db"]

@@ -758,7 +758,7 @@ async def run() -> None:
         )
 
         # ------------------------------------------------------ bendera & Instagram
-        print("\n[11] Bendera negara 5SIM & kategori Instagram")
+        print("\n[11] Bendera negara nokos & kategori Instagram")
         check(flags.flag_for("indonesia") == "🇮🇩", "Indonesia → 🇮🇩")
         check(flags.flag_for("usa") == "🇺🇸", "USA → 🇺🇸")
         check(flags.flag_for("england") == "🇬🇧", "England → 🇬🇧")
@@ -1464,14 +1464,14 @@ async def run() -> None:
         )
 
         # ------------------------------------------------ sisi nokos (buying)
-        class FakeFiveSimClient:
+        class FakeNokosProviderClient:
             calls = 0
 
             def __init__(self, api_key="") -> None:
                 pass
 
             async def buy_activation(self, country, operator, product):
-                FakeFiveSimClient.calls += 1
+                FakeNokosProviderClient.calls += 1
                 return {
                     "id": 88001,
                     "phone": "+628123456789",
@@ -1512,7 +1512,7 @@ async def run() -> None:
         )
         await _insert_nokos("NKS-FRESH-1", "buying", utc_iso())
         await _insert_nokos(
-            "NKS-BOUGHT-1", "buying", "2000-01-01T00:00:00+00:00", "5SIM-OLD"
+            "NKS-BOUGHT-1", "buying", "2000-01-01T00:00:00+00:00", "PROV-OLD"
         )
         nokos_stuck_id = int(
             await db.scalar(
@@ -1545,11 +1545,11 @@ async def run() -> None:
                 "SELECT order_status FROM nokos_orders WHERE invoice = 'NKS-BOUGHT-1'"
             ))["order_status"]
             == "buying",
-            "pembelian yang sudah punya ID 5SIM tidak dipulihkan",
+            "pembelian yang sudah punya ID provider tidak dipulihkan",
         )
         check(
-            "5SIM" in str(nokos_stuck["provider_message"] or ""),
-            "catatan pemulihan nokos meminta admin memeriksa 5SIM",
+            "panel provider" in str(nokos_stuck["provider_message"] or ""),
+            "catatan pemulihan nokos meminta admin memeriksa panel provider",
         )
         check(
             not [
@@ -1572,12 +1572,12 @@ async def run() -> None:
         )
 
         original_get_client = nokos_service.get_client
-        nokos_service.get_client = lambda _settings: FakeFiveSimClient()
+        nokos_service.get_client = lambda _settings: FakeNokosProviderClient()
         await db.set_setting("nokos_api_key", "kunci-uji")
         try:
             ok, _ = await nokos_service.buy_number(bot, db, nokos_stuck_id)
             check(
-                ok and FakeFiveSimClient.calls == 1,
+                ok and FakeNokosProviderClient.calls == 1,
                 "pembelian nokos hasil pemulihan bisa dibeli ulang sekali",
             )
             nokos_bought = await db.fetchone(
@@ -1586,11 +1586,11 @@ async def run() -> None:
             check(
                 nokos_bought["provider_order_id"] == "88001"
                 and nokos_bought["order_status"] == "pending",
-                "nomor 5SIM hasil pembelian ulang tersimpan",
+                "nomor provider hasil pembelian ulang tersimpan",
             )
             ok, _ = await nokos_service.buy_number(bot, db, nokos_stuck_id)
             check(
-                not ok and FakeFiveSimClient.calls == 1,
+                not ok and FakeNokosProviderClient.calls == 1,
                 "pembelian ulang kedua ditolak sehingga nomor tidak dobel",
             )
         finally:
@@ -1686,15 +1686,15 @@ async def run() -> None:
             ok
             and nokos_manual["provider_order_id"] == "88002"
             and nokos_manual["phone"] == "+628111222333",
-            "admin bisa mengisi ID 5SIM & nomor pesanan hasil pemulihan",
+            "admin bisa mengisi ID provider & nomor pesanan hasil pemulihan",
         )
         check(
             nokos_manual["order_status"] == "pending",
-            "pesanan nokos ber-ID 5SIM tidak lagi berstatus gagal-beli",
+            "pesanan nokos ber-ID provider tidak lagi berstatus gagal-beli",
         )
         ok, _ = await nokos_service.buy_number(bot, db, nokos_manual_id)
         check(
-            not ok and FakeFiveSimClient.calls == 1,
+            not ok and FakeNokosProviderClient.calls == 1,
             "nomor yang ID-nya diisi tidak bisa dibeli ulang",
         )
         ok, _ = await nokos_service.attach_provider_number(
@@ -1705,7 +1705,7 @@ async def run() -> None:
         )
         check(
             not ok and nokos_manual["provider_order_id"] == "88002",
-            "format isi ID 5SIM salah ditolak tanpa mengubah data",
+            "format isi ID provider salah ditolak tanpa mengubah data",
         )
         check(
             int(
@@ -1716,7 +1716,7 @@ async def run() -> None:
                 )
             )
             == 1,
-            "isi ID 5SIM dicatat di audit log",
+            "isi ID provider dicatat di audit log",
         )
         nokos_callbacks = {
             button.callback_data
@@ -1731,7 +1731,7 @@ async def run() -> None:
         }
         check(
             f"adm:nks:fillid:{nokos_manual_id}" in nokos_callbacks,
-            "detail nokos gagal-beli menampilkan tombol isi ID 5SIM",
+            "detail nokos gagal-beli menampilkan tombol isi ID provider",
         )
 
         # -------------------------------- logika pemulihan tidak lagi duplikat
@@ -1754,7 +1754,7 @@ async def run() -> None:
             "fillid" in _handler_source(ROOT / "admin/nokos_panel.py", "route")
             and "nks_provider_fill"
             in _handler_source(ROOT / "admin/nokos_panel.py", "handle_text"),
-            "panel nokos menyediakan aksi isi ID 5SIM",
+            "panel nokos menyediakan aksi isi ID provider",
         )
 
         jobs_source = (ROOT / "services/jobs.py").read_text(encoding="utf-8")

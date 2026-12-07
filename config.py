@@ -83,7 +83,7 @@ DEFAULT_MARKUP_FIXED: str = _clean(os.getenv("DEFAULT_MARKUP_FIXED"), "0")
 # Kosong = otomatis memakai assets/banner.jpg bila file-nya ada.
 MENU_BANNER: str = _clean(os.getenv("MENU_BANNER"))
 
-# Layanan Nokos (nomor virtual) memakai API 5SIM.NET.
+# Layanan Nokos (nomor virtual) memakai API penyedia nomor virtual.
 # API key bisa juga diisi dari Panel Admin; nilai di .env menjadi cadangan.
 FIVESIM_API_KEY: str = _clean(os.getenv("FIVESIM_API_KEY"))
 FIVESIM_BASE_URL: str = _clean(os.getenv("FIVESIM_BASE_URL"), "https://5sim.net/v1")

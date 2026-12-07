@@ -1,4 +1,4 @@
-"""Handler sisi pelanggan untuk layanan Nokos (nomor virtual 5SIM)."""
+"""Handler sisi pelanggan untuk layanan Nokos (nomor virtual)."""
 
 from __future__ import annotations
 
@@ -178,7 +178,7 @@ async def _show_home(
         await _render(
             update,
             "📱 <b>Nokos</b>\n\n"
-            f"⚠️ Gagal memuat daftar negara dari 5SIM.\n<code>{esc(exc)}</code>",
+            f"⚠️ Gagal memuat daftar negara dari provider.\n<code>{esc(exc)}</code>",
             nokos_kb.back_home("🏠 Menu Utama", "m:home"),
         )
         return
@@ -752,7 +752,7 @@ def _detail_text(order: Mapping[str, Any]) -> str:
     if order.get("sms_text"):
         lines.append(f"Pesan: {helpers.clip_html(order['sms_text'], 300)}")
     if order.get("provider_order_id"):
-        lines.append(f"ID 5SIM: <code>{esc(order['provider_order_id'])}</code>")
+        lines.append(f"ID Provider: <code>{esc(order['provider_order_id'])}</code>")
     if order.get("admin_note"):
         lines.append(f"Catatan Admin: {helpers.clip_html(order['admin_note'], 200)}")
     return "\n".join(lines)
@@ -931,7 +931,7 @@ async def cb_nokos(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await _render(
             update,
             "📱 <b>Nokos</b>\n\n"
-            "Layanan belum siap: admin belum mengatur API key 5SIM.",
+            "Layanan belum siap: admin belum mengatur API key provider.",
             nokos_kb.back_home("🏠 Menu Utama", "m:home"),
         )
         return
@@ -1263,7 +1263,7 @@ async def nokos_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         await _render(
             update,
             "📱 <b>Nokos</b>\n\n"
-            "Layanan belum siap: admin belum mengatur API key 5SIM.",
+            "Layanan belum siap: admin belum mengatur API key provider.",
             nokos_kb.back_home("🏠 Menu Utama", "m:home"),
         )
         return

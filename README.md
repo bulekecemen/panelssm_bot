@@ -27,7 +27,7 @@ Bot Telegram profesional untuk berjualan layanan **SMM Panel** (followers, likes
 17. [Keamanan](#17-keamanan)
 18. [Pengujian](#18-pengujian)
 19. [Troubleshooting](#19-troubleshooting)
-20. [Layanan Nokos (Nomor Virtual 5SIM)](#20-layanan-nokos-nomor-virtual-5sim)
+20. [Layanan Nokos (Nomor Virtual)](#20-layanan-nokos-nomor-virtual)
 21. [Pembayaran Online DOKU Checkout](#21-pembayaran-online-doku-checkout-opsional)
 22. [Struk Pembelian, Channel Telegram & Kelola Riwayat Chat](#22-struk-pembelian-channel-telegram--kelola-riwayat-chat)
 
@@ -43,8 +43,8 @@ Bot Telegram profesional untuk berjualan layanan **SMM Panel** (followers, likes
 | Pencarian | Tombol 🔍 Cari Layanan + command `/search` |
 | Harga | Markup global %, markup nominal, markup per kategori, markup per layanan, harga manual per layanan, semua memakai `Decimal` |
 | Pembelian | Kategori → layanan → detail → link target → jumlah → validasi → ringkasan → konfirmasi → invoice |
-| Nokos | Nomor virtual via API 5SIM: negara → layanan → operator → invoice → verifikasi admin → nomor dibeli otomatis → kode SMS dipantau (lihat [bagian 20](#20-layanan-nokos-nomor-virtual-5sim)) |
-| Bendera negara | Setiap negara 5SIM diberi emoji bendera menurut ISO 3166-1 alpha-2 (`utils/flags.py`); kode tak dikenal memakai 🌐 |
+| Nokos | Nomor virtual via API penyedia nomor: negara → layanan → operator → invoice → verifikasi admin → nomor dibeli otomatis → kode SMS dipantau (lihat [bagian 20](#20-layanan-nokos-nomor-virtual)) |
+| Bendera negara | Setiap negara provider nokos diberi emoji bendera menurut ISO 3166-1 alpha-2 (`utils/flags.py`); kode tak dikenal memakai 🌐 |
 | Platform | Empat tombol hijau di paling atas daftar layanan, urut **Instagram → TikTok → Telegram → WhatsApp**. Tiap tombol membuka sub-kategori platform itu + daftar gabungannya dengan pagination |
 | Tampilan | Semua tombol layanan pelanggan (kategori, layanan, pencarian, riwayat, nokos, pembayaran) memakai warna hijau `success`; merah hanya untuk tombol batal |
 | Anti-duplikasi | `update_id` Telegram, pembayaran, OTP, bukti foto, dan struk diproses tepat sekali; status pengiriman struk disimpan di SQLite sehingga aman setelah restart |
@@ -617,7 +617,7 @@ Buka dengan `/admin`. Menu:
 
 Semua pengiriman melewati pembatas laju per chat (`utils/throttle.py`): minimal ±1,05 detik antar-pesan ke chat yang sama, sehingga ketukan tombol beruntun tidak memicu HTTP 429. Pesan panjang dipotong dengan `clip_html_text` agar tag/entity HTML tetap valid dan notifikasi tidak hilang karena `BadRequest`.
 
-**Ke channel Telegram (opsional):** pesanan baru, bukti pembayaran masuk, pembayaran berhasil/gagal, pesanan diproses, selesai, gagal, pembelian nomor 5SIM, dan OTP diterima. Foto bukti transfer dan kode OTP **tidak** dipublikasikan ke channel; struk yang dikirim hanya memuat informasi aman untuk dibagikan. Setiap grup notifikasi bisa dinyalakan/dimatikan dari panel admin.
+**Ke channel Telegram (opsional):** pesanan baru, bukti pembayaran masuk, pembayaran berhasil/gagal, pesanan diproses, selesai, gagal, pembelian nomor virtual, dan OTP diterima. Foto bukti transfer dan kode OTP **tidak** dipublikasikan ke channel; struk yang dikirim hanya memuat informasi aman untuk dibagikan. Setiap grup notifikasi bisa dinyalakan/dimatikan dari panel admin.
 
 ## 16. Database, Transaksi & Backup
 
@@ -697,7 +697,7 @@ Hasil pada build ini: **187 pemeriksaan lulus**, mencakup:
 - notifikasi rekonsiliasi DOKU memakai baris baru asli (bukan `\n` literal);
 - mode polling menghapus webhook lama lebih dulu agar tidak gagal `409 Conflict`;
 - pesanan berbayar yang macet di `submitting` (SMM) atau `buying` (nokos) karena proses berhenti saat memanggil provider ditandai gagal-kirim setelah 15 menit, admin diberi tahu untuk memeriksa panel provider lebih dulu, tidak ada pengiriman/pembelian ulang otomatis, dan hasil provider yang datang terlambat tetap disimpan agar pesanan tidak dikirim/beli dobel (mekanismenya dipusatkan di `services/recovery.py`);
-- pesanan hasil pemulihan yang ternyata **sudah ada** di provider bisa diisi ID pesanan/nomor-nya dari Panel Admin (tombol **Isi ID Provider** di detail pesanan SMM, **Isi ID 5SIM** di detail nokos); ID yang tersimpan membuat tombol kirim/beli ulang hilang sehingga pesanan tidak dobel, dengan validasi format, audit log, dan notifikasi pelanggan;
+- pesanan hasil pemulihan yang ternyata **sudah ada** di provider bisa diisi ID pesanan/nomor-nya dari Panel Admin (tombol **Isi ID Provider** di detail pesanan SMM, **Isi ID Provider** di detail nokos); ID yang tersimpan membuat tombol kirim/beli ulang hilang sehingga pesanan tidak dobel, dengan validasi format, audit log, dan notifikasi pelanggan;
 - penghapusan riwayat chat per pengguna/semua **tidak** menghapus pesanan, pembayaran, bukti, atau struk.
 
 Selain itu sudah diverifikasi: seluruh file berhasil dikompilasi, semua modul dapat di-import, `build_application()` berhasil mendaftarkan seluruh handler, dan setiap keyboard dapat dirender.
@@ -734,19 +734,19 @@ Selain itu sudah diverifikasi: seluruh file berhasil dikompilasi, semua modul da
 
 **PENELSSMSTORE** — siap dijalankan di Termux maupun VPS, dengan alur pembayaran manual yang aman dan pengiriman pesanan yang tidak mungkin dobel.
 
-## 20. Layanan Nokos (Nomor Virtual 5SIM)
+## 20. Layanan Nokos (Nomor Virtual)
 
 Bot juga menjual **nomor virtual (nokos)** untuk menerima kode SMS verifikasi
-melalui API [5SIM.NET](https://5sim.net/docs). Alurnya mengikuti aturan yang sama
+melalui API penyedia nomor virtual. Alurnya mengikuti aturan yang sama
 dengan layanan SMM: pembayaran manual dan nomor hanya dibeli **setelah** admin
 memverifikasi pembayaran.
 
 1. Pelanggan membuka **📱 Nokos / Nomor Virtual** di menu utama (atau `/nokos`).
 2. Pilih **negara → layanan → operator**; tersedia tombol 🔍 Cari Produk.
-3. Harga dihitung otomatis: `harga 5SIM (USD) × kurs × (1 + markup)`.
+3. Harga dihitung otomatis: `harga provider (USD) × kurs × (1 + markup)`.
 4. Pelanggan membuat invoice, membayar manual, lalu mengirim foto bukti transfer.
 5. Admin memverifikasi melalui **Panel Admin → 📱 Pesanan Nokos**.
-6. Setelah verifikasi, bot membeli nomor dari 5SIM dan mengirim nomornya ke pelanggan.
+6. Setelah verifikasi, bot membeli nomor dari provider dan mengirim nomornya ke pelanggan.
 7. Pelanggan menekan **🔄 Cek SMS** (bot juga memantau SMS otomatis tiap 60 detik),
    lalu **✅ Selesai** setelah kode diterima.
 
@@ -755,14 +755,14 @@ memverifikasi pembayaran.
 | Pengaturan | Default | Keterangan |
 |---|---|---|
 | `nokos_enabled` | `1` | Aktif/nonaktif layanan (tombol di panel admin) |
-| `nokos_api_key` | kosong | Token API 5SIM (Profil → API), bisa juga lewat `.env` `FIVESIM_API_KEY` |
+| `nokos_api_key` | kosong | Token API penyedia nomor virtual, bisa juga lewat `.env` `FIVESIM_API_KEY` |
 | `nokos_kurs` | `16000` | Kurs rupiah per 1 USD |
 | `nokos_markup_percent` | `35` | Markup jual di atas modal |
 
 Semua pengaturan di atas dapat diubah dari **Panel Admin → Pengaturan Bot →
-📱 Nokos (5SIM)**. Tombol **🧪 Tes Koneksi 5SIM** menampilkan saldo akun 5SIM.
+📱 Nokos**. Tombol **🧪 Tes Koneksi Provider** menampilkan saldo akun provider.
 
-> Pastikan saldo akun 5SIM mencukupi. Jika saldo habis atau nomor sedang kosong,
+> Pastikan saldo akun provider mencukupi. Jika saldo habis atau nomor sedang kosong,
 > pembelian gagal dan admin dapat mencoba ulang dari detail pesanan nokos.
 
 ## 21. Pembayaran Online DOKU Checkout (Opsional)
@@ -819,7 +819,7 @@ yang benar, dan pesan berisi nilai itu langsung dihapus dari chat.
 > nonaktif sampai keduanya terisi lagi.
 >
 > Aturan yang sama berlaku untuk **API Key/Secret Key provider** (tombol
-> **🔑 Tambah API Key** / **🗝️ Tambah Secret Key**) dan **API Key 5SIM**:
+> **🔑 Tambah API Key** / **🗝️ Tambah Secret Key**) dan **API Key Provider**:
 > pesan berisi kunci dihapus otomatis setelah disimpan, dan konfirmasinya
 > dikirim sebagai pesan baru tanpa menampilkan nilainya.
 
@@ -867,7 +867,7 @@ automatically**; VPS → `sudo timedatectl set-ntp true`.
    - otomatis setiap **60 detik** untuk invoice online yang belum lunas, dan
    - saat pelanggan menekan **🔄 Cek Status**.
 4. Status `SUCCESS` → pembayaran ditandai `paid`, lalu pesanan langsung dikirim ke
-   provider SMM / nomor dibeli dari 5SIM. Nominal transaksi dicocokkan dengan total
+   provider SMM / nomor dibeli dari provider nokos. Nominal transaksi dicocokkan dengan total
    invoice; jika berbeda, pesanan tidak diproses dan admin diberi catatan audit.
 
 **Tidak perlu webhook, domain publik, atau port terbuka.** Status diambil dengan
@@ -897,8 +897,8 @@ kredensial harus berasal dari akun sandbox yang sama.
       Signature`), dan pesan aslinya ditampilkan apa adanya.
       Pastikan **🧪 Mode DOKU** cocok dengan akun asal kunci.
 - [ ] **2. Data layanan.** Pastikan minimal satu layanan aktif punya harga jual
-      dan ID layanan provider. Untuk nokos, cek **🧪 Tes Koneksi 5SIM** dan saldo
-      akun 5SIM.
+      dan ID layanan provider. Untuk nokos, cek **🧪 Tes Koneksi Provider** dan saldo
+      akun provider.
 - [ ] **3. Buat invoice.** Dari akun pelanggan: pilih kategori → layanan →
       target/jumlah → konfirmasi. Invoice baru berstatus belum dibayar dan
       menampilkan tombol **⚡ Bayar Online (QRIS/VA/E-Wallet)**.
@@ -915,7 +915,7 @@ kredensial harus berasal dari akun sandbox yang sama.
       baris baru di tabel `payments`, dan audit `doku_payment_created` tercatat.
 - [ ] **9. Teruskan ke provider.** `provider_order_id` terisi dan status pesanan
       berpindah ke `pending`/`processing` (nokos: nomor benar-benar dibeli di
-      5SIM). Kalau langkah ini gagal, cek log `submit_to_provider`/`buy_number`.
+      provider nokos). Kalau langkah ini gagal, cek log `submit_to_provider`/`buy_number`.
 - [ ] **10. Uji negatif.** Nominal DOKU yang berbeda dari total invoice harus
       ditolak dan tercatat sebagai `doku_amount_mismatch`; invoice yang
       kedaluwarsa tidak boleh dikirim ke provider; menekan **⚡ Bayar Online**
@@ -1026,7 +1026,7 @@ Tanggal: {date}
 
 ### 22.4 Notifikasi channel
 
-Pesanan baru, bukti pembayaran masuk, pembayaran berhasil/gagal, pesanan diproses, selesai, gagal/dibatalkan, pembelian nomor 5SIM, dan OTP diterima. Foto bukti dan kode OTP tidak dipublikasikan ke channel — channel hanya menerima ringkasan yang aman dibagikan.
+Pesanan baru, bukti pembayaran masuk, pembayaran berhasil/gagal, pesanan diproses, selesai, gagal/dibatalkan, pembelian nomor virtual, dan OTP diterima. Foto bukti dan kode OTP tidak dipublikasikan ke channel — channel hanya menerima ringkasan yang aman dibagikan.
 
 Notifikasi pembayaran memakai kunci idempoten (`processed_events`) sehingga tidak terkirim dua kali meski fungsi verifikasi dipanggil ulang.
 
@@ -1077,7 +1077,7 @@ Yang dicatat adalah pesan masuk pengguna, layar/menu bot (dengan `message_id` bi
 
 ### 22.8 Batasan yang jujur
 
-- Uji langsung ke Telegram/DOKU/5SIM membutuhkan token bot, kredensial DOKU, API key 5SIM, dan channel sungguhan; lingkungan pengembangan ini hanya memverifikasi lewat `python tools/selfcheck.py` (187 pemeriksaan) dan objek keyboard/DB, bukan aplikasi Telegram asli.
+- Uji langsung ke Telegram/DOKU/provider nokos membutuhkan token bot, kredensial DOKU, API key provider nokos, dan channel sungguhan; lingkungan pengembangan ini hanya memverifikasi lewat `python tools/selfcheck.py` (187 pemeriksaan) dan objek keyboard/DB, bukan aplikasi Telegram asli.
 - Pembayaran DOKU diverifikasi lewat **Check Status API** resmi (polling tiap 60 detik + tombol Cek Status). Bot ini tidak menjalankan server HTTP webhook karena dijalankan dengan polling di Termux/VPS tanpa domain publik; jangan menganggap foto bukti sebagai pengganti verifikasi DOKU.
 - Telegram membatasi penghapusan pesan bot (48 jam). Pesan yang lebih lama tetap ada di chat pengguna meski baris database-nya sudah dihapus.
 - Perubahan channel hanya berlaku untuk transaksi **berikutnya**; struk lama yang sudah ditandai `skipped` tidak dikirim ulang ke channel baru.
