@@ -99,6 +99,25 @@ async def _reply(update: Update, text: str, kb=None) -> None:
     )
 
 
+async def _delete_secret_input(update: Update) -> bool:
+    """Hapus pesan admin yang berisi rahasia (mis. Secret DOKU).
+
+    Telegram bisa menolak penghapusan pesan lama atau pesan di chat tertentu,
+    jadi kegagalan di sini hanya dicatat dan tidak menggagalkan alur. Nilai
+    baliknya menunjukkan apakah pesan benar-benar terhapus.
+    """
+
+    message = update.effective_message
+    if message is None:
+        return False
+    try:
+        await message.delete()
+        return True
+    except Exception:  # noqa: BLE001 - izin hapus bergantung pada Telegram
+        logger.info("Pesan rahasia tidak dapat dihapus otomatis dari chat.")
+        return False
+
+
 # -------------------------------------------------------------------- masuk
 async def admin_entry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not is_admin(update.effective_user.id):
@@ -1020,7 +1039,8 @@ async def _show_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         f"📞 Kontak Admin: <b>{esc(settings.get('contact_admin'))}</b>\n"
         f"⏰ Batas Bayar: <b>{esc(settings.get('payment_timeout_minutes'))} menit</b>\n"
         f"🔄 Interval Sinkron Status: <b>{esc(settings.get('status_sync_interval'))} detik</b>\n"
-        f"⚡ DOKU Checkout: <b>{doku_status}</b> ({doku_mode})\n\n"
+        f"⚡ DOKU Checkout: <b>{doku_status}</b> ({doku_mode})\n"
+        f"🔑 Secret DOKU: <b>{'Tersimpan ✅' if str(settings.get('doku_secret_key') or '').strip() else 'Belum diisi'}</b>\n\n"
         f"📝 Info Toko:\n<pre>{esc(helpers.clip(settings.get('store_info'), 400))}</pre>\n\n"
         f"📖 Panduan:\n<pre>{esc(helpers.clip(settings.get('guide_text'), 500))}</pre>"
     )
@@ -1970,6 +1990,36 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         key = str(pending.get("key") or "")
         if key not in SETTING_HINTS:
             await fail("Pengaturan tidak dikenal.")
+            return True
+        if key == "doku_secret_key":
+            # Secret Key tidak pernah ditampilkan atau disimpan sebagai pesan
+            # chat: begitu diterima, pesannya dihapus dari riwayat.
+            if len(text) < 8 or len(text) > 200 or any(ch.isspace() for ch in text):
+                await fail(
+                    "Secret Key tidak valid. Tempel dari Dashboard DOKU tanpa spasi."
+                )
+                await _delete_secret_input(update)
+                return True
+            await db.set_setting(key, text)
+            await db.audit(uid, "setting_doku_secret_key", "diperbarui")
+            # Hapus dulu pesan berisi secret, lalu balas tanpa reply ke pesan itu
+            # (balasan ke pesan yang sudah dihapus akan ditolak Telegram).
+            chat_id = update.effective_message.chat_id
+            removed = await _delete_secret_input(update)
+            context.user_data.pop("admin_input", None)
+            context.user_data.pop("state", None)
+            note = (
+                "✅ Secret Key DOKU disimpan dan pesan berisi secret sudah dihapus."
+                if removed
+                else "✅ Secret Key DOKU disimpan, tetapi pesan berisi secret gagal "
+                "dihapus otomatis. Hapus pesan itu manual sekarang."
+            )
+            await context.bot.send_message(
+                chat_id,
+                note,
+                parse_mode=ParseMode.HTML,
+                reply_markup=admin_kb.back_admin("adm:set", "⬅️ Pengaturan"),
+            )
             return True
         if key in ("doku_enabled", "doku_production"):
             if text not in ("0", "1"):

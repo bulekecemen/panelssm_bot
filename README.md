@@ -722,6 +722,12 @@ Alur manual tetap tersedia sebagai cadangan.
    - **🔑 Secret DOKU** — tempel Secret Key.
    - **🧪 Mode DOKU** — `0` untuk sandbox, `1` untuk produksi.
    - **⚡ DOKU Aktif/Nonaktif** — `1` untuk mengaktifkan.
+
+> Pesan yang berisi **Secret Key** langsung dihapus bot dari riwayat chat setelah
+> disimpan, dan nilainya tidak pernah ditampilkan lagi di layar pengaturan —
+> hanya status **Tersimpan ✅**. Kalau perlu mengganti secret, tekan tombol
+> **🔑 Secret DOKU** lagi dan tempel nilai baru.
+
 4. Buka invoice mana pun; tombol **⚡ Bayar Online (QRIS/VA/E-Wallet)** muncul di
    halaman pembayaran SMM maupun nokos.
 
@@ -741,6 +747,45 @@ Alur manual tetap tersedia sebagai cadangan.
 polling, jadi fitur ini tetap jalan di Termux maupun Pterodactyl di balik NAT.
 DOKU menyarankan cek status minimal 60 detik setelah pembayaran; job bot memakai
 interval yang sama.
+
+### Checklist uji sandbox
+
+Jalankan berurutan sebelum memakai uang sungguhan. Mode harus `0` (sandbox) dan
+kredensial harus berasal dari akun sandbox yang sama.
+
+- [ ] **1. Kredensial.** Isi **🆔 Client ID DOKU** dan **🔑 Secret DOKU** dari
+      `sandbox.doku.com` → Settings → API Keys. Set **🧪 Mode DOKU** = `0`, lalu
+      **⚡ DOKU Aktif/Nonaktif** = `1`. Layar pengaturan harus menampilkan
+      `⚡ DOKU Checkout: Aktif ✅ (Sandbox)` dan `🔑 Secret DOKU: Tersimpan ✅`.
+- [ ] **2. Data layanan.** Pastikan minimal satu layanan aktif punya harga jual
+      dan ID layanan provider. Untuk nokos, cek **🧪 Tes Koneksi 5SIM** dan saldo
+      akun 5SIM.
+- [ ] **3. Buat invoice.** Dari akun pelanggan: pilih kategori → layanan →
+      target/jumlah → konfirmasi. Invoice baru berstatus belum dibayar dan
+      menampilkan tombol **⚡ Bayar Online (QRIS/VA/E-Wallet)**.
+- [ ] **4. Buat link.** Tekan tombol itu; bot membalas tombol **🔗 Bayar Sekarang**
+      dengan URL `sandbox.doku.com`. Pastikan nominal di halaman DOKU **sama**
+      dengan total invoice.
+- [ ] **5. Bayar di sandbox.** Selesaikan pembayaran memakai simulator DOKU
+      (QRIS/VA/e-wallet sandbox). Jangan menutup bot; kembali ke chat.
+- [ ] **6. Konfirmasi otomatis.** Tunggu ≤ 2 menit: job 60 detik harus mengubah
+      invoice menjadi lunas dan mengirim notifikasi ke pelanggan serta admin.
+- [ ] **7. Konfirmasi manual.** Di invoice lain, tekan **🔄 Cek Status** sebelum
+      60 detik; status harus ikut berubah tanpa membuat pesanan ganda.
+- [ ] **8. Cek database.** `payment_status` = `paid`, `payment_ref` terisi, ada
+      baris baru di tabel `payments`, dan audit `doku_payment_created` tercatat.
+- [ ] **9. Teruskan ke provider.** `provider_order_id` terisi dan status pesanan
+      berpindah ke `pending`/`processing` (nokos: nomor benar-benar dibeli di
+      5SIM). Kalau langkah ini gagal, cek log `submit_to_provider`/`buy_number`.
+- [ ] **10. Uji negatif.** Nominal DOKU yang berbeda dari total invoice harus
+      ditolak dan tercatat sebagai `doku_amount_mismatch`; invoice yang
+      kedaluwarsa tidak boleh dikirim ke provider; menekan **⚡ Bayar Online**
+      dua kali harus memakai link yang sama selama belum kedaluwarsa; Secret
+      yang salah harus menghasilkan pesan error dan tidak mengubah pesanan.
+- [ ] **11. Fallback manual.** Set **⚡ DOKU Aktif/Nonaktif** = `0`; tombol bayar
+      online hilang dan alur bukti transfer + verifikasi admin tetap berjalan.
+- [ ] **12. Sebelum produksi.** Ganti dengan Client ID/Secret produksi, set mode
+      `1`, lalu ulangi langkah 3–9 dengan nominal terkecil yang diizinkan.
 
 ### Pengaturan
 
