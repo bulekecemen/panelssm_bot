@@ -79,6 +79,47 @@ def is_final_status(value: Any) -> bool:
     return str(value or "") in FINAL_ORDER_STATUSES
 
 
+def order_progress(payment_status: Any, order_status: Any) -> str:
+    """Representasi visual (emoji) tahapan pesanan untuk UX pelanggan."""
+
+    ps = str(payment_status or "")
+    os_ = str(order_status or "")
+    if ps == "expired" or os_ in ("payment_expired",):
+        return "❌ Kedaluwarsa"
+    if ps == "rejected" or os_ in ("payment_rejected",):
+        return "❌ Pembayaran ditolak"
+    if os_ == "canceled":
+        return "⛔ Dibatalkan"
+    if os_ == "failed":
+        return "❌ Gagal"
+    if os_ == "submission_failed":
+        return "⚠️ Gagal dikirim ke provider"
+    if os_ in ("completed",):
+        step = 4
+    elif os_ in ("partial",):
+        step = 3
+    elif os_ in ("pending", "processing"):
+        step = 3
+    elif os_ in ("queued", "submitting"):
+        step = 2
+    elif ps == "paid":
+        step = 2
+    elif ps == "awaiting_verification":
+        step = 1
+    else:
+        step = 0
+    steps = ["Pembayaran", "Verifikasi", "Proses", "Selesai"]
+    parts: list[str] = []
+    for i, name in enumerate(steps):
+        if i < step:
+            parts.append(f"✅ {name}")
+        elif i == step:
+            parts.append(f"🔄 {name}")
+        else:
+            parts.append(f"⬜ {name}")
+    return " → ".join(parts)
+
+
 # ---------------------------------------------------------------- pembuatan
 async def _next_invoice(conn: aiosqlite.Connection) -> str:
     day = now_utc().astimezone(LOCAL_TZ).strftime("%Y%m%d")
@@ -308,7 +349,8 @@ async def approve_payment(bot: Bot, db: Database, order_id: int, admin_id: int) 
             f"Layanan: {esc(order['service_name'])}\n"
             f"Total: <b>{format_rupiah(order['total_price'])}</b>\n\n"
             "Pesanan kamu sedang diteruskan ke provider. "
-            "Kami akan mengirim notifikasi ketika status pesanan berubah."
+            "Kami akan mengirim notifikasi ketika status pesanan berubah.\n"
+            f"Progress: {order_progress('paid', 'queued')}"
         ),
     )
     await channel.notify(
@@ -418,7 +460,8 @@ async def confirm_online_payment(
             f"Total: <b>{format_rupiah(order['total_price'])}</b>\n"
             f"Metode: {esc(label)}\n\n"
             "Pesanan kamu sedang diteruskan ke provider. "
-            "Kami akan mengirim notifikasi ketika status pesanan berubah."
+            "Kami akan mengirim notifikasi ketika status pesanan berubah.\n"
+            f"Progress: {order_progress('paid', 'queued')}"
         ),
     )
     await notify.notify_admins(
@@ -531,7 +574,8 @@ async def _mark_submission_failed(
             "⚠️ <b>Pesanan Belum Terkirim</b>\n\n"
             f"Invoice: <code>{esc(order['invoice'])}</code>\n"
             "Pembayaranmu sudah kami terima, tetapi pesanan gagal dikirim ke "
-            "provider. Admin akan menindaklanjuti pesanan ini secara manual."
+            "provider. Admin akan menindaklanjuti pesanan ini secara manual.\n"
+            f"Progress: {order_progress('paid', 'submission_failed')}"
         ),
     )
     await channel.notify(
@@ -614,7 +658,8 @@ async def submit_to_provider(bot: Bot, db: Database, order_id: int) -> "tuple[bo
             f"Jumlah: {int(order['quantity']):,}".replace(",", ".")
             + "\n"
             f"ID Pesanan Provider: <code>{esc(result['order_id'])}</code>\n"
-            f"Status: {order_label(status)}\n\n"
+            f"Status: {order_label(status)}\n"
+            f"Progress: {order_progress('paid', status)}\n\n"
             "Pantau progres melalui menu Cek Pesanan."
         ),
     )
@@ -690,6 +735,7 @@ async def refresh_status(bot: Bot, db: Database, order_id: int) -> "tuple[bool, 
             f"Invoice: <code>{esc(order['invoice'])}</code>",
             f"Layanan: {esc(order['service_name'])}",
             f"Status: <b>{order_label(new_status)}</b>",
+            f"Progress: {order_progress('paid', new_status)}",
         ]
         if note:
             detail_lines.append(f"Info: {esc(note)}")
@@ -783,6 +829,7 @@ async def set_order_status(
         f"Invoice: <code>{esc(order['invoice'])}</code>\n"
         f"Layanan: {esc(order['service_name'])}\n"
         f"Status: <b>{order_label(status)}</b>\n"
+        f"Progress: {order_progress(order['payment_status'], status)}\n"
         "Info: Diperbarui oleh admin"
         "</blockquote>",
     )

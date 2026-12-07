@@ -254,11 +254,11 @@ async def search_services(
         SERVICE_SELECT
         + """
         WHERE s.is_active = 1 AND c.is_active = 1 AND p.is_active = 1
-          AND (s.name LIKE ? OR s.provider_service_id LIKE ?)
+          AND (s.name LIKE ? OR s.provider_service_id LIKE ? OR c.name LIKE ?)
         ORDER BY s.name COLLATE NOCASE ASC
         LIMIT ?
         """,
-        (term, term, int(limit)),
+        (term, term, term, int(limit)),
     )
 
 

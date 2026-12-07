@@ -22,7 +22,7 @@ from services import (
     pricing,
     receipts,
 )
-from services.orders import is_final_status, order_label, payment_label
+from services.orders import is_final_status, order_label, order_progress, payment_label
 from utils import helpers, validators
 from utils.helpers import esc, fmt_dt, format_price, format_rupiah, paginate, utc_iso
 
@@ -1112,6 +1112,8 @@ def order_detail_text(order: Mapping[str, Any], has_proof: bool = False) -> str:
         "🔄 <b>Status Pesanan</b>",
         "",
         "<blockquote>" + "\n".join(status_lines) + "</blockquote>",
+        "",
+        f"Progress: {order_progress(order['payment_status'], order['order_status'])}",
         "",
         f"ID Layanan: <code>{esc(order['provider_service_id'])}</code>",
         f"Target: {esc(order['target'])}",
