@@ -14,6 +14,7 @@ menyentuhnya.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -25,6 +26,13 @@ logger = logging.getLogger(__name__)
 
 MAX_CONTENT = 400
 DIRECTIONS = ("in", "out")
+
+# Batas aman saat menghapus pesan bot di Telegram pada satu proses.
+# Telegram hanya mengizinkan bot menghapus pesannya sendiri (< 48 jam).
+DELETE_BATCH_SIZE = 100
+MAX_DELETE_MESSAGES = 3000
+DELETE_BATCH_PAUSE = 0.2
+FAILED_BATCH_LABEL = "tidak bisa dihapus (>48 jam / sudah dihapus)"
 
 # Database dipakai untuk mencatat pesan keluar dari `services.notify` yang
 # tidak menerima objek Database. Diisi sekali dari `main.post_init`.
@@ -174,6 +182,130 @@ async def delete_older_than(db: Database, days: int) -> int:
 
 async def delete_all(db: Database) -> int:
     return await db.execute("DELETE FROM chat_logs")
+
+
+def _failure_label(exc: BaseException) -> str:
+    """Ringkas alasan kegagalan hapus agar bisa dilaporkan ke admin."""
+
+    name = type(exc).__name__.lower()
+    text = str(exc).lower()
+    if "flood" in name or "flood" in text or "retry after" in text or "too many" in text:
+        return "dibatasi Telegram (flood control)"
+    if (
+        "forbidden" in name
+        or "bot was blocked" in text
+        or "not enough rights" in text
+        or "chat_write_forbidden" in text
+    ):
+        return "bot diblokir / tidak punya hak hapus"
+    if "chat not found" in text:
+        return "chat tidak ditemukan"
+    if "not found" in text or "message to delete" in text:
+        return FAILED_BATCH_LABEL
+    if "timed out" in text or "timeout" in name:
+        return "timeout Telegram"
+    return "galat Telegram lain"
+
+
+def _message_id(item: Any) -> "int | None":
+    value = getattr(item, "message_id", item)
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+async def delete_bot_messages(
+    bot: Any, db: Database, limit: int = MAX_DELETE_MESSAGES
+) -> "dict[str, Any]":
+    """Coba hapus semua pesan bot yang tercatat lewat Bot API, per pengguna.
+
+    Hanya membaca ``chat_logs`` dan memanggil ``delete_messages``; tabel
+    ``orders``, ``payments``, ``nokos_orders``, dan ``receipts`` tidak disentuh.
+    Pesan yang ditolak Telegram (lebih dari 48 jam, bot diblokir, chat hilang)
+    dihitung sebagai gagal beserta alasannya, bukan dianggap berhasil.
+    """
+
+    report: "dict[str, Any]" = {
+        "users": 0,
+        "found": 0,
+        "attempted": 0,
+        "deleted": 0,
+        "failed": 0,
+        "skipped": 0,
+        "errors": {},
+        "failed_users": [],
+    }
+    rows = await db.fetchall(
+        "SELECT telegram_id, message_id FROM chat_logs "
+        "WHERE direction = 'out' AND message_id IS NOT NULL "
+        "ORDER BY id DESC"
+    )
+    grouped: "dict[int, list[int]]" = {}
+    for row in rows:
+        try:
+            telegram_id = int(row["telegram_id"])
+            message_id = int(row["message_id"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        bucket = grouped.setdefault(telegram_id, [])
+        if message_id not in bucket:
+            bucket.append(message_id)
+    report["users"] = len(grouped)
+    report["found"] = sum(len(ids) for ids in grouped.values())
+
+    budget = max(0, int(limit))
+    for telegram_id, message_ids in grouped.items():
+        for start in range(0, len(message_ids), DELETE_BATCH_SIZE):
+            if budget <= 0:
+                break
+            size = min(DELETE_BATCH_SIZE, budget)
+            batch = message_ids[start : start + size]
+            budget -= len(batch)
+            report["attempted"] += len(batch)
+            try:
+                rejected = await bot.delete_messages(
+                    chat_id=telegram_id, message_ids=batch
+                )
+            except Exception as exc:  # noqa: BLE001 - laporkan, jangan hentikan
+                label = _failure_label(exc)
+                report["failed"] += len(batch)
+                report["errors"][label] = report["errors"].get(label, 0) + len(batch)
+                if telegram_id not in report["failed_users"]:
+                    report["failed_users"].append(telegram_id)
+                logger.warning(
+                    "Gagal hapus %s pesan bot untuk %s: %s",
+                    len(batch),
+                    telegram_id,
+                    exc,
+                )
+            else:
+                rejected_ids = {
+                    value
+                    for value in (_message_id(item) for item in (rejected or []))
+                    if value is not None
+                }
+                failed = len(rejected_ids)
+                report["deleted"] += max(0, len(batch) - failed)
+                if failed:
+                    report["failed"] += failed
+                    report["errors"][FAILED_BATCH_LABEL] = (
+                        report["errors"].get(FAILED_BATCH_LABEL, 0) + failed
+                    )
+                    if telegram_id not in report["failed_users"]:
+                        report["failed_users"].append(telegram_id)
+                    logger.warning(
+                        "Telegram menolak hapus %s pesan bot untuk %s",
+                        failed,
+                        telegram_id,
+                    )
+            if budget > 0 and start + size < len(message_ids):
+                await asyncio.sleep(DELETE_BATCH_PAUSE)
+        if budget <= 0:
+            break
+
+    report["skipped"] = max(0, report["found"] - report["attempted"])
+    return report
 
 
 async def prune(db: Database, days: int = 30) -> int:

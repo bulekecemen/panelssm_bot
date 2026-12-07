@@ -206,6 +206,8 @@ class FakeBot:
         self.id = 424242
         self.sent: "list[dict]" = []
         self.photos: "list[dict]" = []
+        self.deleted_messages: "list[tuple[int, int]]" = []
+        self.rejected_message_ids: "set[int]" = set()
 
     async def send_message(self, **kwargs):
         self.sent.append(kwargs)
@@ -220,6 +222,17 @@ class FakeBot:
 
     async def copy_message(self, **kwargs):
         return True
+
+    async def delete_messages(self, chat_id, message_ids):
+        ids = [int(value) for value in message_ids]
+        self.deleted_messages.extend(
+            (int(chat_id), mid) for mid in ids if mid not in self.rejected_message_ids
+        )
+        return [
+            SimpleNamespace(message_id=mid)
+            for mid in ids
+            if mid in self.rejected_message_ids
+        ]
 
     async def get_chat(self, chat_id):
         return SimpleNamespace(
@@ -974,9 +987,46 @@ async def run() -> None:
             await chatlog.delete_older_than(db, 7) == 1,
             "bersihkan riwayat lebih dari 7 hari",
         )
+        for telegram_id, message_id in ((555003, 701), (555003, 702), (555004, 703)):
+            await chatlog.record(
+                db,
+                telegram_id,
+                "out",
+                "notif",
+                f"pesan bot {message_id}",
+                message_id=message_id,
+            )
+        bot.rejected_message_ids = {702}
+        bot.deleted_messages = []
+        telegram = await chatlog.delete_bot_messages(bot, db)
+        check(
+            telegram["attempted"] == 3
+            and telegram["deleted"] == 2
+            and telegram["failed"] == 1
+            and telegram["users"] == 2,
+            "hapus semua pesan bot lewat Telegram untuk tiap pengguna",
+        )
+        check(
+            (555003, 701) in bot.deleted_messages
+            and (555004, 703) in bot.deleted_messages
+            and (555003, 702) not in bot.deleted_messages,
+            "pesan bot yang ditolak Telegram tidak dianggap terhapus",
+        )
+        check(
+            telegram["errors"].get(chatlog.FAILED_BATCH_LABEL) == 1,
+            "kegagalan hapus pesan bot dilaporkan beserta alasannya",
+        )
+        check(
+            int(await db.scalar("SELECT COUNT(*) FROM orders", default=0)) == orders_before
+            and int(await db.scalar("SELECT COUNT(*) FROM payments", default=0))
+            == payments_before
+            and int(await db.scalar("SELECT COUNT(*) FROM receipts", default=0))
+            == receipts_before,
+            "hapus semua pesan bot tidak menyentuh transaksi",
+        )
         total_removed = await chatlog.delete_all(db)
         check(
-            total_removed == 1 and (await chatlog.stats(db))["total"] == 0,
+            total_removed == 4 and (await chatlog.stats(db))["total"] == 0,
             "hapus semua riwayat chat tersimpan",
         )
 

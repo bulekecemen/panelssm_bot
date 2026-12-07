@@ -358,8 +358,10 @@ async def _route_chats(
             "🗑️ <b>Hapus Semua Riwayat Chat</b>\n\n"
             f"Ada <b>{total}</b> pesan tersimpan.\n\n"
             "Sebelum menghapus, bot membuat <b>backup database</b> ke folder "
-            "<code>backups/</code>. Pesanan, pembayaran, bukti transfer, dan struk "
-            "tidak dihapus.\n\n"
+            "<code>backups/</code>, lalu mencoba menghapus pesan bot sendiri di "
+            "Telegram untuk semua pengguna (batas 48 jam / hak akses tetap "
+            "berlaku dan akan dilaporkan). Pesanan, pembayaran, bukti transfer, "
+            "dan struk tidak dihapus.\n\n"
             "Lanjutkan?",
             channel_kb.chat_all_confirm(),
         )
@@ -380,18 +382,38 @@ async def _route_chats(
                 ),
             )
             return
+        report = await chatlog.delete_bot_messages(context.bot, db)
         removed = await chatlog.delete_all(db)
-        await db.audit(uid, "chat_deleted_all", f"{removed} pesan; {path.name}")
-        await _show_chats(
-            update,
-            context,
-            note=(
-                "✅ <b>Laporan Penghapusan</b>\n"
-                f"Pesan dihapus: <b>{removed}</b>\n"
-                f"{backup_note}\n"
-                "Data transaksi tetap utuh."
-            ),
+        await db.audit(
+            uid,
+            "chat_deleted_all",
+            f"{removed} pesan; telegram {report['deleted']}/{report['attempted']} "
+            f"gagal {report['failed']}; {path.name}",
         )
+        lines = [
+            "✅ <b>Laporan Penghapusan</b>",
+            f"Pesan dihapus dari database: <b>{removed}</b>",
+            f"Pesan bot dicoba hapus di Telegram: <b>{report['attempted']}</b> "
+            f"(berhasil {report['deleted']}, gagal {report['failed']})",
+        ]
+        if report["skipped"]:
+            lines.append(
+                f"⚠️ {report['skipped']} pesan tidak dicoba karena batas "
+                f"{chatlog.MAX_DELETE_MESSAGES} per proses."
+            )
+        if report["failed_users"]:
+            shown = ", ".join(str(x) for x in report["failed_users"][:5])
+            more = len(report["failed_users"]) - 5
+            lines.append(
+                "Pengguna terdampak: "
+                f"<code>{shown}</code>" + (f" (+{more} lain)" if more > 0 else "")
+            )
+        for reason, count in sorted(
+            report["errors"].items(), key=lambda item: item[1], reverse=True
+        ):
+            lines.append(f"• {esc(reason)}: <b>{count}</b>")
+        lines.extend([backup_note, "Data transaksi tetap utuh."])
+        await _show_chats(update, context, note="\n".join(lines))
         return
 
     await _show_chats(update, context)
