@@ -21,6 +21,8 @@ import re
 import sys
 import tempfile
 import time
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -762,22 +764,19 @@ async def run() -> None:
         )
 
         class _DokuResponse:
-            status_code = 200
+            def __init__(self, status_code=200, payload=None, headers=None) -> None:
+                self.status_code = status_code
+                self._payload = payload or {}
+                self.headers = headers or {}
 
             def json(self) -> dict:
-                return {
-                    "response": {
-                        "payment": {
-                            "url": "https://doku.test/checkout",
-                            "token_id": "t",
-                            "expired_date": "20991231235959",
-                        }
-                    }
-                }
+                return self._payload
 
         class _DokuHttpStub:
             body: "dict" = {}
             url = ""
+            calls: "list[dict]" = []
+            responses: "list[_DokuResponse]" = []
 
             def __init__(self, *args, **kwargs) -> None:
                 pass
@@ -788,11 +787,33 @@ async def run() -> None:
             async def __aexit__(self, *exc) -> bool:
                 return False
 
+            async def _next(self, url, headers) -> "_DokuResponse":
+                _DokuHttpStub.calls.append(
+                    {"url": url, "headers": dict(headers or {})}
+                )
+                if _DokuHttpStub.responses:
+                    return _DokuHttpStub.responses.pop(0)
+                return _DokuResponse(
+                    payload={
+                        "response": {
+                            "payment": {
+                                "url": "https://doku.test/checkout",
+                                "token_id": "t",
+                                "expired_date": "20991231235959",
+                            }
+                        }
+                    }
+                )
+
             async def post(self, url, content=None, headers=None):
                 _DokuHttpStub.url = url
                 _DokuHttpStub.body = json.loads(content or b"{}")
-                return _DokuResponse()
+                return await self._next(url, headers)
 
+            async def get(self, url, headers=None):
+                return await self._next(url, headers)
+
+        doku.reset_clock()
         original_doku_http = doku.httpx.AsyncClient
         doku.httpx.AsyncClient = _DokuHttpStub
         try:
@@ -814,6 +835,57 @@ async def run() -> None:
             doku_result["url"] == "https://doku.test/checkout",
             "URL pembayaran dibaca dari respons DOKU",
         )
+
+        # Jam perangkat melenceng 5 menit: DOKU menolak, bot membaca header
+        # Date, mengoreksi timestamp, lalu mengulang request sekali.
+        server_now = datetime.now(timezone.utc) + timedelta(seconds=300)
+        _DokuHttpStub.calls = []
+        _DokuHttpStub.responses = [
+            _DokuResponse(
+                400,
+                {"error_messages": [timestamp_error]},
+                {"date": format_datetime(server_now, usegmt=True)},
+            ),
+            _DokuResponse(
+                payload={
+                    "response": {
+                        "payment": {
+                            "url": "https://doku.test/qris",
+                            "expired_date": "20991231235959",
+                        }
+                    }
+                }
+            ),
+        ]
+        doku.httpx.AsyncClient = _DokuHttpStub
+        try:
+            skew_result = await doku.DokuClient("BRN-1", "SK-1").create_payment(
+                "INV2", 1000
+            )
+        finally:
+            doku.httpx.AsyncClient = original_doku_http
+        check(
+            len(_DokuHttpStub.calls) == 2,
+            "request DOKU diulang setelah jam dikoreksi",
+        )
+        sent_timestamp = _DokuHttpStub.calls[-1]["headers"].get("Request-Timestamp")
+        sent_dt = datetime.strptime(
+            str(sent_timestamp), "%Y-%m-%dT%H:%M:%SZ"
+        ).replace(tzinfo=timezone.utc)
+        check(
+            abs((sent_dt - server_now).total_seconds()) <= 5,
+            "timestamp ulang memakai jam server DOKU",
+        )
+        check(
+            skew_result["url"] == "https://doku.test/qris",
+            "pembayaran tetap berhasil setelah koreksi jam",
+        )
+        check(
+            abs(doku.clock_offset() - 300) <= 5,
+            "selisih jam tersimpan sebagai koreksi",
+        )
+        doku.reset_clock()
+        check(abs(doku.clock_offset()) < 0.001, "koreksi jam bisa direset")
 
         # ------------------------------------------------------ bendera & Instagram
         print("\n[11] Bendera negara nokos & kategori Instagram")

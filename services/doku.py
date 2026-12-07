@@ -19,6 +19,7 @@ import logging
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any, Mapping
 
 import httpx
@@ -35,6 +36,11 @@ STATUS_PATH = "/orders/v1/status/{reference}"
 # Bot hanya menawarkan QRIS. Nilai ini dikirim di ``payment.payment_method_types``
 # agar halaman Checkout DOKU tidak menampilkan kanal lain yang aktif di akun.
 PAYMENT_METHOD_TYPES = ["QRIS"]
+
+# Selisih jam perangkat terhadap jam server DOKU (detik). DOKU menolak
+# ``Request-Timestamp`` di luar ±60 detik, jadi nilai ini dihitung ulang dari
+# header ``Date`` pada setiap balasan dan dipakai untuk mengoreksi timestamp.
+_CLOCK_OFFSET = 0.0
 
 # Status transaksi DOKU yang dianggap lunas.
 PAID_STATUSES = {"SUCCESS"}
@@ -96,8 +102,58 @@ def _digest(body: str) -> str:
     ).decode("ascii")
 
 
+def clock_offset() -> float:
+    """Selisih jam perangkat terhadap jam DOKU dalam detik."""
+
+    return _CLOCK_OFFSET
+
+
+def reset_clock() -> None:
+    """Hapus koreksi jam yang tersimpan (dipakai oleh pengujian)."""
+
+    global _CLOCK_OFFSET
+    _CLOCK_OFFSET = 0.0
+
+
 def _timestamp() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    now = datetime.now(timezone.utc) + timedelta(seconds=_CLOCK_OFFSET)
+    return now.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _parse_http_date(value: str) -> "datetime | None":
+    try:
+        parsed = parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _sync_clock(response: Any) -> float:
+    """Koreksi timestamp dari header ``Date`` balasan DOKU.
+
+    Header itu memakai jam server DOKU, sehingga selisihnya tetap terbaca
+    walau request ditolak karena ``Request-Timestamp``. Bila header tidak ada,
+    koreksi sebelumnya dibiarkan apa adanya.
+    """
+
+    global _CLOCK_OFFSET
+    headers = getattr(response, "headers", None)
+    server = _parse_http_date(str((headers or {}).get("date") or ""))
+    if server is None:
+        return _CLOCK_OFFSET
+    skew = (server - datetime.now(timezone.utc)).total_seconds()
+    _CLOCK_OFFSET = skew if abs(skew) > 1 else 0.0
+    return _CLOCK_OFFSET
+
+
+def _read_payload(response: Any) -> "dict[str, Any]":
+    try:
+        payload = response.json()
+    except ValueError:
+        return {}
+    return payload if isinstance(payload, dict) else {}
 
 
 def _parse_expired(value: Any) -> "str | None":
@@ -186,9 +242,10 @@ def credential_hint(message: str) -> str:
     if is_timestamp_error(message):
         return (
             "Jam server/perangkat bot melenceng lebih dari 60 detik dari jam "
-            "DOKU. Sinkronkan jam dulu (Android: Set time automatically; VPS: "
-            "timedatectl set-ntp true), lalu tekan ✅ Tes Kredensial DOKU lagi. "
-            "Selama jam belum benar, status kredensial belum bisa dipastikan."
+            "DOKU. Bot sudah mencoba menyelaraskan timestamp dari jam server "
+            "DOKU dan mengulang request, tetapi masih ditolak. Sinkronkan jam "
+            "perangkat (Android: Set time automatically; VPS: timedatectl "
+            "set-ntp true), lalu tekan ✅ Tes Kredensial DOKU lagi."
         )
     if is_client_id_error(message):
         return (
@@ -317,6 +374,7 @@ class DokuClient:
         self.secret_key = secret_key.strip()
         self.base_url = BASE_URL
         self.timeout = timeout
+        self.clock_corrected = False
 
     def _headers(
         self, request_id: str, timestamp: str, target: str, digest: "str | None" = None
@@ -338,6 +396,56 @@ class DokuClient:
             headers["Digest"] = digest
         return headers
 
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        body: "str | None",
+        network_error: str,
+    ) -> httpx.Response:
+        """Kirim request bertanda tangan, ulangi sekali bila jam melenceng.
+
+        DOKU menolak ``Request-Timestamp`` di luar ±60 detik dari jamnya sebelum
+        memeriksa signature. Header ``Date`` pada balasan dipakai untuk mengukur
+        selisih jam perangkat, lalu request diulang dengan timestamp terkoreksi.
+        """
+
+        for attempt in (1, 2):
+            offset_before = clock_offset()
+            request_id = str(uuid.uuid4())
+            timestamp = _timestamp()
+            digest = _digest(body) if body is not None else None
+            headers = self._headers(request_id, timestamp, path, digest)
+            if body is not None:
+                headers["Content-Type"] = "application/json"
+            try:
+                async with httpx.AsyncClient(timeout=self.timeout) as client:
+                    if method == "POST":
+                        response = await client.post(
+                            self.base_url + path,
+                            content=(body or "").encode("utf-8"),
+                            headers=headers,
+                        )
+                    else:
+                        response = await client.get(
+                            self.base_url + path, headers=headers
+                        )
+            except httpx.HTTPError as exc:
+                logger.warning("Gagal menghubungi DOKU: %s", exc)
+                raise DokuError(network_error) from exc
+            _sync_clock(response)
+            if attempt == 1:
+                message = _error_message(_read_payload(response), "")
+                if is_timestamp_error(message) and abs(clock_offset() - offset_before) > 1:
+                    logger.warning(
+                        "Jam perangkat melenceng %.0f detik; request DOKU diulang",
+                        clock_offset(),
+                    )
+                    self.clock_corrected = True
+                    continue
+            return response
+        raise DokuError(network_error)
+
     async def create_payment(
         self,
         reference: str,
@@ -357,29 +465,13 @@ class DokuClient:
             },
         }
         raw_body = json.dumps(body, separators=(",", ":"))
-        request_id = str(uuid.uuid4())
-        timestamp = _timestamp()
-        digest = _digest(raw_body)
-        headers = self._headers(request_id, timestamp, CHECKOUT_PATH, digest)
-        headers["Content-Type"] = "application/json"
-
-        try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                response = await client.post(
-                    self.base_url + CHECKOUT_PATH,
-                    content=raw_body.encode("utf-8"),
-                    headers=headers,
-                )
-        except httpx.HTTPError as exc:
-            logger.warning("Gagal menghubungi DOKU: %s", exc)
-            raise DokuError(
-                "Tidak dapat menghubungi DOKU. Periksa koneksi server lalu coba lagi."
-            ) from exc
-
-        try:
-            payload = response.json()
-        except ValueError:
-            payload = {}
+        response = await self._request(
+            "POST",
+            CHECKOUT_PATH,
+            raw_body,
+            "Tidak dapat menghubungi DOKU. Periksa koneksi server lalu coba lagi.",
+        )
+        payload = _read_payload(response)
 
         if response.status_code >= 400:
             message = _error_message(
@@ -411,23 +503,13 @@ class DokuClient:
 
         reference = "CREDTEST" + datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
         target = STATUS_PATH.format(reference=reference)
-        request_id = str(uuid.uuid4())
-        timestamp = _timestamp()
-        headers = self._headers(request_id, timestamp, target)
-
-        try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                response = await client.get(self.base_url + target, headers=headers)
-        except httpx.HTTPError as exc:
-            logger.warning("Gagal menghubungi DOKU saat tes kredensial: %s", exc)
-            raise DokuError(
-                "Tidak dapat menghubungi DOKU. Periksa koneksi server lalu coba lagi."
-            ) from exc
-
-        try:
-            payload = response.json()
-        except ValueError:
-            payload = {}
+        response = await self._request(
+            "GET",
+            target,
+            None,
+            "Tidak dapat menghubungi DOKU. Periksa koneksi server lalu coba lagi.",
+        )
+        payload = _read_payload(response)
 
         code = int(response.status_code)
         message = _error_message(payload, f"DOKU membalas HTTP {code} tanpa pesan.")
@@ -436,27 +518,21 @@ class DokuClient:
             "status_code": code,
             "message": message,
             "base_url": self.base_url,
+            "clock_corrected": self.clock_corrected,
+            "clock_offset": clock_offset(),
         }
 
     async def check_status(self, reference: str) -> "dict[str, Any]":
         """Ambil status transaksi berdasarkan nomor invoice DOKU."""
 
         target = STATUS_PATH.format(reference=reference)
-        request_id = str(uuid.uuid4())
-        timestamp = _timestamp()
-        headers = self._headers(request_id, timestamp, target)
-
-        try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                response = await client.get(self.base_url + target, headers=headers)
-        except httpx.HTTPError as exc:
-            logger.warning("Gagal cek status DOKU: %s", exc)
-            raise DokuError("Tidak dapat menghubungi DOKU untuk cek status.") from exc
-
-        try:
-            payload = response.json()
-        except ValueError:
-            payload = {}
+        response = await self._request(
+            "GET",
+            target,
+            None,
+            "Tidak dapat menghubungi DOKU untuk cek status.",
+        )
+        payload = _read_payload(response)
 
         if response.status_code >= 400:
             raise DokuError(

@@ -849,6 +849,15 @@ lebih dari 60 detik dari jam DOKU, sehingga DOKU menolak request sebelum
 memeriksa signature. Layar tes menampilkannya sebagai peringatan jam, bukan
 sebagai “kredensial valid”.
 
+Bot sudah menangani kasus ini otomatis: setiap balasan DOKU membawa header
+`Date` (jam server DOKU). Bot menghitung selisihnya, mengoreksi
+`Request-Timestamp` untuk request berikutnya, lalu **mengulang request sekali**.
+Jadi link pembayaran dan cek status tetap bisa dibuat walau jam perangkat
+melenceng, dan layar tes menampilkan catatan berapa detik jam dikoreksi.
+
+Kalau peringatan ini **masih** muncul, artinya DOKU tidak mengirim header
+`Date` atau koreksi belum cukup — sinkronkan jam perangkat secara permanen:
+
 1. Sinkronkan jam: Android → Pengaturan → Tanggal & waktu → **Set time
 automatically**; VPS → `sudo timedatectl set-ntp true`.
 2. Pastikan dengan `date -u` (harus sama dengan jam UTC sekarang).

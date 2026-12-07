@@ -1155,6 +1155,15 @@ async def _test_doku_credentials(
         f"{'ok' if result['ok'] else 'ditolak'} (HTTP {code})",
     )
     hint = doku_service.credential_hint(result["message"])
+    clock_note = ""
+    if result.get("clock_corrected"):
+        clock_note = (
+            f"\n⏱️ Jam perangkat bot melenceng sekitar "
+            f"{abs(float(result.get('clock_offset') or 0)):.0f} detik. Timestamp "
+            "sudah dikoreksi otomatis dari jam server DOKU dan request diulang; "
+            "tetap sinkronkan jam perangkat agar tidak bergantung pada koreksi "
+            "ini.\n"
+        )
     if doku_service.is_timestamp_error(result["message"]):
         text = (
             "🧪 <b>Tes Kredensial DOKU</b>\n\n"
@@ -1164,8 +1173,10 @@ async def _test_doku_credentials(
             "⏱️ <b>Jam perangkat bot melenceng.</b> Pesan dari DOKU:\n"
             f"<pre>{message}</pre>\n\n"
             "DOKU menolak request karena <code>Request-Timestamp</code> di luar "
-            "±60 detik, jadi signature belum diperiksa. Hasil ini <b>belum "
-            "membuktikan Client ID/Secret Key valid</b>.\n\n"
+            "±60 detik, jadi signature belum diperiksa. Bot sudah mencoba "
+            "mengoreksi timestamp dari jam server DOKU dan mengulang request, "
+            "tetapi DOKU tetap menolak. Hasil ini <b>belum membuktikan Client "
+            "ID/Secret Key valid</b>.\n\n"
             "Sinkronkan jam lalu tes lagi:\n"
             "• Android/Termux: Pengaturan → Tanggal & waktu → aktifkan "
             "<i>Set time automatically</i>, cek dengan <code>date -u</code>.\n"
@@ -1180,6 +1191,7 @@ async def _test_doku_credentials(
             f"DOKU menerima signature (HTTP {code}) saat invoice uji acak "
             "ditanyakan:\n"
             f"<pre>{message}</pre>\n"
+            f"{clock_note}"
             "Silakan buat pesanan lalu coba ⚡ Bayar Online."
         )
     else:
