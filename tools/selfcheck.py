@@ -20,6 +20,7 @@ import json
 import re
 import sys
 import tempfile
+import time
 from decimal import Decimal
 from pathlib import Path
 
@@ -27,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from database import Database  # noqa: E402
 from services import catalog, doku, orders as order_service, pricing, smm_api  # noqa: E402
-from utils import flags, validators  # noqa: E402
+from utils import flags, helpers, throttle, validators  # noqa: E402
 from utils.helpers import utc_iso  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -777,6 +778,32 @@ async def run() -> None:
         )
         for callback, reason in unrouted:
             print(f"     ❌ {callback} — {reason}")
+
+        # -------------------------------------- notifikasi panjang & throttle
+        print("\n[13] Notifikasi panjang & throttle per chat")
+        long_html = "<b>" + "A" * 5000 + "</b>"
+        clipped = helpers.clip_html_text(long_html, 4000)
+        check(
+            clipped.startswith("<b>") and clipped.endswith("</b>") and len(clipped) <= 4100,
+            "HTML panjang dipotong tanpa merusak tag",
+        )
+        entity_clip = helpers.clip_html_text("<b>" + ("&amp;" * 900) + "</b>", 4000)
+        check(
+            entity_clip.endswith("</b>") and "&am</b>" not in entity_clip,
+            "entity HTML tidak terbelah saat dipotong",
+        )
+
+        start = time.monotonic()
+        await throttle.wait_turn("selfcheck-chat", 0.05)
+        await throttle.wait_turn("selfcheck-chat", 0.05)
+        elapsed = time.monotonic() - start
+        check(elapsed >= 0.045, f"chat yang sama menunggu jeda ({elapsed:.2f} detik)")
+        start = time.monotonic()
+        await throttle.wait_turn("selfcheck-chat-lain", 0.05)
+        check(
+            time.monotonic() - start < 0.04,
+            "chat berbeda tidak ikut menunggu",
+        )
 
         await db.close()
 

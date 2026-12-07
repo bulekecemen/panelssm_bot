@@ -603,6 +603,8 @@ Buka dengan `/admin`. Menu:
 
 **Ke admin:** pesanan baru, bukti pembayaran masuk (foto diteruskan + ringkasan), antrean verifikasi, pembayaran terverifikasi tetapi pengiriman gagal, pesanan berhasil dikirim ke provider, perubahan status akhir, dan error API yang membuat pengiriman gagal.
 
+Semua pengiriman melewati pembatas laju per chat (`utils/throttle.py`): minimal ±1,05 detik antar-pesan ke chat yang sama, sehingga ketukan tombol beruntun tidak memicu HTTP 429. Pesan panjang dipotong dengan `clip_html_text` agar tag/entity HTML tetap valid dan notifikasi tidak hilang karena `BadRequest`.
+
 ## 16. Database, Transaksi & Backup
 
 SQLite dalam mode **WAL** dengan `foreign_keys` dan `busy_timeout`. Semua penulisan penting dibungkus `BEGIN IMMEDIATE` + commit/rollback.

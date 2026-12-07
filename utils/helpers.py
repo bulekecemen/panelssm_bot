@@ -16,6 +16,7 @@ from telegram.constants import ParseMode
 from telegram.error import BadRequest
 
 from config import TIMEZONE
+from utils.throttle import wait_turn
 
 logger = logging.getLogger(__name__)
 
@@ -247,6 +248,7 @@ async def render(
     if chat is None:
         user = getattr(query, "from_user", None)
         if user is not None:
+            await wait_turn(user.id)
             await query.bot.send_message(
                 chat_id=user.id,
                 text=text,
@@ -259,6 +261,7 @@ async def render(
     sent = False
     if photo is not None:
         caption = clip_html_text(text, MAX_CAPTION)
+        await wait_turn(chat.id)
         try:
             await chat.send_photo(
                 photo=photo,
@@ -273,6 +276,7 @@ async def render(
                 exc,
             )
             try:
+                await wait_turn(chat.id)
                 await chat.send_photo(
                     photo=photo,
                     caption=clip(plain_text(text), MAX_CAPTION),
@@ -283,6 +287,7 @@ async def render(
                 logger.warning("Gagal kirim gambar layar (%s), memakai teks.", exc2)
 
     if not sent:
+        await wait_turn(chat.id)
         try:
             await chat.send_message(
                 text,

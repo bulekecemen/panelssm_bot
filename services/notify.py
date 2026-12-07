@@ -9,8 +9,13 @@ from telegram.constants import ParseMode
 from telegram.error import Forbidden, TelegramError
 
 from config import ADMIN_IDS
+from utils.helpers import clip_html_text
+from utils.throttle import wait_turn
 
 logger = logging.getLogger(__name__)
+
+# Batas aman di bawah 4096 karakter; tag HTML ikut dihitung oleh clip_html_text.
+MAX_NOTIFY_CHARS = 4000
 
 
 async def send(
@@ -21,8 +26,10 @@ async def send(
 ) -> bool:
     if not chat_id:
         return False
-    if len(text) > 4000:
-        text = text[:3990] + "…"
+    if len(text) > MAX_NOTIFY_CHARS:
+        # Dipotong setelah escape agar tag/entity HTML tidak terbelah.
+        text = clip_html_text(text, MAX_NOTIFY_CHARS)
+    await wait_turn(chat_id)
     try:
         await bot.send_message(
             chat_id=chat_id,
