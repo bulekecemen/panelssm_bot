@@ -311,6 +311,16 @@ Akses panel dicek pada setiap callback dan setiap input admin — pengguna lain 
 
 Panel Admin → **🔌 API Provider** → **➕ Tambah Provider**, lalu kirim:
 
+Untuk **PusatPanelSMM** cukup API Key dan Secret Key saja:
+
+```
+API_KEY|SECRET_KEY
+```
+
+Nama (`PusatPanel`), URL (`https://pusatpanelsmm.com/api/json.php`), dan adapter (`pusatpanel`) diisi otomatis.
+
+Untuk provider lain, kirim format lengkap:
+
 ```
 Nama|URL|API_KEY|SECRET_KEY|adapter|config_json
 ```
@@ -386,7 +396,13 @@ Respons: {"status": true|false, "data": ...}
 Cara menambahkan:
 
 1. Ambil **API KEY** dan **SECRET KEY** di halaman *Profil Saya* PusatPanelSMM.
-2. Panel Admin → **🔌 API Provider** → **➕ Tambah Provider**, lalu kirim:
+2. Panel Admin → **🔌 API Provider** → **➕ Tambah Provider**, lalu kirim cukup:
+
+```
+API_KEY|SECRET_KEY
+```
+
+Format lengkap berikut juga tetap diterima:
 
 ```
 PusatPanel|https://pusatpanelsmm.com/api/json.php|API_KEY|SECRET_KEY|pusatpanel

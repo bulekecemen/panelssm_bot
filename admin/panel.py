@@ -32,6 +32,7 @@ from utils.helpers import (
 logger = logging.getLogger(__name__)
 
 PER_PAGE = 6
+PUSATPANEL_URL = "https://pusatpanelsmm.com/api/json.php"
 ORDER_FILTERS = {
     "all": ("1 = 1", ()),
     "verify": ("payment_status = 'awaiting_verification'", ()),
@@ -1392,7 +1393,10 @@ async def _route_providers(
         await helpers.render(
             update.callback_query,
             "➕ <b>Tambah Provider</b>\n\n"
-            "Kirim data dengan format:\n"
+            "Pintasan PusatPanelSMM — cukup kirim API Key dan Secret Key:\n"
+            "<code>API_KEY|SECRET_KEY</code>\n"
+            "(nama, URL, dan adapter diisi otomatis)\n\n"
+            "Format lengkap (provider lain):\n"
             "<code>Nama|URL|API_KEY|SECRET_KEY|adapter|config_json</code>\n\n"
             "• SECRET_KEY hanya untuk provider yang memerlukannya (PusatPanelSMM).\n"
             "• adapter opsional: <code>standard</code>, <code>perfectpanel</code>, "
@@ -1652,32 +1656,38 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     # ----------------------------------------------------------- provider
     if kind == "provider_add":
         parts = [part.strip() for part in text.split("|")]
-        if len(parts) < 3:
-            await fail(
-                "Format salah. Gunakan: Nama|URL|API_KEY|SECRET_KEY|adapter|config_json",
-                admin_kb.back_admin("adm:prov"),
-            )
-            return True
-        name, url, api_key = parts[0], parts[1], parts[2]
         api_secret = ""
         adapter = ""
         config_raw = "{}"
-        rest = parts[3:]
-        if rest:
-            if rest[0].lower() in PROVIDER_ADAPTERS:
-                # Format lama: Nama|URL|KEY|adapter|config
-                adapter = rest[0].lower()
-                if len(rest) > 1 and rest[1]:
-                    config_raw = rest[1]
-            else:
-                # Format baru: Nama|URL|KEY|secret|adapter|config
-                api_secret = rest[0]
-                if len(rest) > 1 and rest[1]:
-                    adapter = rest[1].lower()
-                if len(rest) > 2 and rest[2]:
-                    config_raw = rest[2]
-        if not adapter:
-            adapter = _detect_adapter(url)
+        if len(parts) == 1:
+            await fail(
+                "Format salah. Untuk PusatPanelSMM cukup: API_KEY|SECRET_KEY\n"
+                "Untuk provider lain: Nama|URL|API_KEY|SECRET_KEY|adapter|config_json",
+                admin_kb.back_admin("adm:prov"),
+            )
+            return True
+        if len(parts) == 2:
+            # Pintasan PusatPanelSMM: cukup API key + secret key.
+            name, url, api_key = "PusatPanel", PUSATPANEL_URL, parts[0]
+            api_secret, adapter = parts[1], "pusatpanel"
+        else:
+            name, url, api_key = parts[0], parts[1], parts[2]
+            rest = parts[3:]
+            if rest:
+                if rest[0].lower() in PROVIDER_ADAPTERS:
+                    # Format lama: Nama|URL|KEY|adapter|config
+                    adapter = rest[0].lower()
+                    if len(rest) > 1 and rest[1]:
+                        config_raw = rest[1]
+                else:
+                    # Format baru: Nama|URL|KEY|secret|adapter|config
+                    api_secret = rest[0]
+                    if len(rest) > 1 and rest[1]:
+                        adapter = rest[1].lower()
+                    if len(rest) > 2 and rest[2]:
+                        config_raw = rest[2]
+            if not adapter:
+                adapter = _detect_adapter(url)
         if not name or len(name) > 80:
             await fail("Nama provider tidak valid.")
             return True
