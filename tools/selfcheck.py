@@ -2185,6 +2185,65 @@ async def run() -> None:
         )
         notify_service.ADMIN_IDS = admin_ids_backup
 
+        print("\n[19] Broadcast pesan admin")
+        from telegram.error import BadRequest
+
+        class _BroadcastBot(FakeBot):
+            """Bot palsu yang menolak pesan dengan entity HTML tidak valid."""
+
+            async def send_message(self, **kwargs):
+                text = kwargs.get("text") or ""
+                if kwargs.get("parse_mode") and "<3" in text and "&lt;" not in text:
+                    raise BadRequest(
+                        'Can\'t parse entities: unsupported start tag "3" '
+                        "at byte offset 9"
+                    )
+                self.sent.append(kwargs)
+                return SimpleNamespace(message_id=len(self.sent))
+
+        broadcast_bot = _BroadcastBot()
+        progress_calls = []
+
+        async def _on_progress(done, total, ok, failed):
+            progress_calls.append((done, total, ok, failed))
+
+        targets = notify_service.clean_targets(
+            ["", "abc", 900001, 900001, 900002, -5, None]
+        )
+        check(targets == [900001, 900002], f"tujuan broadcast bersih & unik: {targets}")
+        ok, failed, plain = await notify_service.broadcast(
+            broadcast_bot,
+            targets + [900003],
+            "Promo <3 semua",
+            on_progress=_on_progress,
+        )
+        check(
+            (ok, failed, plain) == (3, 0, 3),
+            "broadcast tetap terkirim saat HTML ditolak "
+            f"(ok={ok} gagal={failed} teks={plain})",
+        )
+        check(
+            any("&lt;3" in (item.get("text") or "") for item in broadcast_bot.sent),
+            "fallback broadcast memakai teks yang sudah di-escape",
+        )
+        check(
+            progress_calls and progress_calls[-1] == (3, 3, 3, 0),
+            f"progres broadcast dilaporkan sampai selesai: {progress_calls}",
+        )
+        ok_plain, failed_plain, plain_plain = await notify_service.broadcast(
+            broadcast_bot, [900004], "Halo <b>kak</b>"
+        )
+        check(
+            (ok_plain, failed_plain, plain_plain) == (1, 0, 0),
+            "HTML valid dikirim apa adanya tanpa fallback",
+        )
+        admin_text_source = _handler_source(ROOT / "admin/panel.py", "handle_admin_text")
+        check(
+            "create_task" in admin_text_source
+            and "notify.broadcast" in admin_text_source,
+            "panel admin menjalankan broadcast di latar belakang",
+        )
+
         await db.close()
 
     print("\n" + "=" * 60)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import time
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -40,6 +41,8 @@ from utils.helpers import (
 logger = logging.getLogger(__name__)
 
 PER_PAGE = 6
+# Jeda minimum antar pesan progres broadcast agar tidak membanjiri chat admin.
+BROADCAST_PROGRESS_INTERVAL = 10.0
 PUSATPANEL_URL = "https://pusatpanelsmm.com/api/json.php"
 ORDER_FILTERS = {
     "all": ("1 = 1", ()),
@@ -1572,7 +1575,9 @@ async def _route(
             update.callback_query,
             "📢 <b>Broadcast Pesan</b>\n\n"
             f"Pesan akan dikirim ke <b>{count}</b> pengguna aktif.\n\n"
-            "Kirim teks pesan sekarang (boleh memakai HTML dasar: <b>, <i>, <code>).",
+            "Kirim teks pesan sekarang (boleh memakai HTML dasar: <b>, <i>, <code>).\n"
+            "Broadcast diproses di latar belakang, jadi kamu tetap bisa memakai "
+            "panel admin sambil menunggu.",
             admin_kb.back_admin(),
         )
         return
@@ -2308,11 +2313,83 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             await fail("Pesan terlalu pendek.")
             return True
         users = await db.fetchall("SELECT telegram_id FROM users WHERE is_blocked = 0")
-        ok, failed = await notify.broadcast(
-            context.bot, [int(row["telegram_id"]) for row in users], text
+        targets = notify.clean_targets([row.get("telegram_id") for row in users])
+        context.user_data.pop("admin_input", None)
+        context.user_data.pop("state", None)
+        if not targets:
+            await _reply(
+                update,
+                "❌ Belum ada pengguna aktif yang bisa dikirimi broadcast.",
+                admin_kb.back_admin(),
+            )
+            return True
+        admin_chat = update.effective_chat.id
+        total = len(targets)
+        await _reply(
+            update,
+            "📢 <b>Broadcast dimulai</b>\n\n"
+            f"Pesan dikirim ke <b>{total}</b> pengguna aktif dengan jeda "
+            "anti-flood. Proses berjalan di latar belakang supaya bot tetap "
+            "melayani pengguna lain; progres dan ringkasan dikirim ke chat ini.",
+            admin_kb.back_admin(),
         )
-        await db.audit(uid, "broadcast", f"ok={ok} failed={failed}")
-        await done(f"Broadcast selesai. Terkirim: {ok}, gagal: {failed}.")
+        await db.audit(uid, "broadcast_start", f"total={total}")
+        last_progress = {"at": 0.0}
+
+        async def _progress(done: int, count: int, ok: int, failed: int) -> None:
+            moment = time.monotonic()
+            if done < count and moment - last_progress["at"] < BROADCAST_PROGRESS_INTERVAL:
+                return
+            last_progress["at"] = moment
+            await notify.send(
+                context.bot,
+                admin_chat,
+                "⏳ <b>Broadcast berjalan</b>\n\n"
+                f"Terkirim: <b>{ok}</b>\n"
+                f"Gagal: <b>{failed}</b>\n"
+                f"Progres: <b>{done}/{count}</b>",
+            )
+
+        async def _run_broadcast() -> None:
+            try:
+                ok, failed, plain = await notify.broadcast(
+                    context.bot, targets, text, on_progress=_progress
+                )
+            except Exception:  # noqa: BLE001 - laporkan, jangan gagal diam-diam
+                logger.exception("Broadcast pesan admin gagal.")
+                await notify.send(
+                    context.bot,
+                    admin_chat,
+                    "❌ <b>Broadcast berhenti</b>\n\n"
+                    "Terjadi kesalahan saat mengirim pesan. Detailnya tercatat "
+                    "di log bot.",
+                    admin_kb.back_admin(),
+                )
+                return
+            lines = [
+                "📢 <b>Broadcast selesai</b>",
+                "",
+                f"Total pengguna: <b>{total}</b>",
+                f"Terkirim: <b>{ok}</b>",
+                f"Gagal: <b>{failed}</b>",
+            ]
+            if plain:
+                lines.append(
+                    f"Dikirim sebagai teks biasa: <b>{plain}</b> "
+                    "(tag HTML pada pesan tidak valid)."
+                )
+            await notify.send(
+                context.bot, admin_chat, "\n".join(lines), admin_kb.back_admin()
+            )
+            await db.audit(uid, "broadcast", f"ok={ok} failed={failed} total={total}")
+
+        application = context.application
+        if application is not None:
+            application.create_task(
+                _run_broadcast(), update=update, name=f"broadcast:{uid}"
+            )
+        else:
+            await _run_broadcast()
         return True
 
     # --------------------------------------------------------------- alasan
