@@ -115,6 +115,38 @@ def _parse_expired(value: Any) -> "str | None":
     return utc_iso(wib.astimezone(timezone.utc))
 
 
+CREDENTIAL_ERROR_WORDS = (
+    "signature",
+    "client id",
+    "clientid",
+    "api key",
+    "apikey",
+    "unauthorized",
+    "unauthenticated",
+    "credential",
+)
+
+
+def credentials_accepted(status_code: int, message: str) -> bool:
+    """Tafsirkan balasan DOKU saat tes kredensial.
+
+    Hanya 401/403 atau pesan yang menyebut Client ID/signature/API key yang
+    dianggap kredensial ditolak. HTTP 400 lain (misalnya format invoice uji
+    tidak dikenal) berarti signature sudah diterima, dan 404 hanya berarti
+    invoice uji tidak ada. Tanda hubung dinormalisasi lebih dulu supaya
+    ``Invalid Client-Id`` terbaca sama dengan ``invalid client id``.
+    """
+
+    if status_code in (401, 403):
+        return False
+    normalized = " ".join(
+        str(message or "").lower().replace("-", " ").replace("_", " ").split()
+    )
+    if any(word in normalized for word in CREDENTIAL_ERROR_WORDS):
+        return False
+    return True
+
+
 def _error_message(payload: Any, fallback: str) -> str:
     if isinstance(payload, Mapping):
         message = payload.get("message")
@@ -257,12 +289,8 @@ class DokuClient:
 
         code = int(response.status_code)
         message = _error_message(payload, f"DOKU membalas HTTP {code} tanpa pesan.")
-        lowered = message.lower()
-        # 2xx/404 = signature diterima (404 hanya berarti invoice uji tidak ada).
-        # 400 "Invalid Client-Id" dan 401 "Invalid Signature" berarti gagal.
-        ok = code < 300 or code == 404 or "not found" in lowered
         return {
-            "ok": ok,
+            "ok": credentials_accepted(code, message),
             "status_code": code,
             "message": message,
             "base_url": self.base_url,

@@ -1150,8 +1150,8 @@ async def _test_doku_credentials(
             f"Mode: <b>{mode}</b>\n"
             f"Endpoint: <code>{esc(client.base_url)}</code>\n\n"
             "✅ <b>Client ID dan Secret Key valid.</b>\n"
-            f"DOKU menerima signature dan membalas HTTP {code} karena nomor "
-            "invoice uji memang tidak ada:\n"
+            f"DOKU menerima signature (HTTP {code}) saat invoice uji acak "
+            "ditanyakan:\n"
             f"<pre>{message}</pre>\n"
             "Silakan buat pesanan lalu coba ⚡ Bayar Online."
         )

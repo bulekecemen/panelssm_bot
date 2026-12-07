@@ -778,9 +778,11 @@ kredensial harus berasal dari akun sandbox yang sama.
       dan `🗝️ Secret Key DOKU: Tersimpan ✅`.
 - [ ] **1b. Tes kredensial.** Tekan **✅ Tes Kredensial DOKU**. Bot memanggil
       Check Status API dengan nomor invoice acak, jadi tidak ada transaksi yang
-      dibuat. Hasil **valid** berarti signature diterima (DOKU membalas 404/
-      not found karena invoice uji tidak ada). Jika ditolak, pesan asli DOKU
-      ditampilkan apa adanya (mis. `Invalid Client-Id` / `Invalid Signature`).
+      dibuat. Hasil **valid** berarti signature diterima: DOKU boleh membalas
+      404 (invoice uji tidak ada) atau 400 yang tidak menyangkut kredensial.
+      Tes hanya menandai **ditolak** bila HTTP 401/403 atau pesan DOKU menyebut
+      Client ID/signature/API key (mis. `Invalid Client-Id`, `Invalid
+      Signature`), dan pesan aslinya ditampilkan apa adanya.
       Pastikan **🧪 Mode DOKU** cocok dengan akun asal kunci.
 - [ ] **2. Data layanan.** Pastikan minimal satu layanan aktif punya harga jual
       dan ID layanan provider. Untuk nokos, cek **🧪 Tes Koneksi 5SIM** dan saldo
