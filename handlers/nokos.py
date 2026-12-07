@@ -547,8 +547,8 @@ async def _show_payment_methods(
     ]
     if online:
         lines.append(
-            "⚡ <b>Bayar Online</b> tersedia (QRIS, Virtual Account, e-Wallet). "
-            "Nomor dibeli otomatis setelah pembayaran terverifikasi."
+            "⚡ <b>Bayar Online</b> tersedia (QRIS). Nomor dibeli otomatis "
+            "setelah pembayaran terverifikasi."
         )
         lines.append("")
     if methods:
@@ -666,8 +666,8 @@ async def _start_doku_payment(
         f"Invoice: <code>{esc(order['invoice'])}</code>\n"
         f"Total: <b>{format_rupiah(order['total_price'])}</b>\n"
         f"Berlaku Sampai: {fmt_dt(expires_at)}\n\n"
-        "Tekan <b>Bayar Sekarang</b>, pilih QRIS / Virtual Account / e-Wallet, "
-        "lalu selesaikan pembayaran di halaman DOKU.\n\n"
+        "Tekan <b>Bayar Sekarang</b>, lalu pindai QRIS dan selesaikan "
+        "pembayaran di halaman DOKU.\n\n"
         "Setelah membayar, kembali ke bot lalu tekan <b>Cek Status</b>. "
         "Bot juga memeriksa status otomatis setiap menit."
     )

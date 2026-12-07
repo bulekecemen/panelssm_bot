@@ -761,6 +761,60 @@ async def run() -> None:
             "klien DOKU selalu memakai endpoint produksi",
         )
 
+        class _DokuResponse:
+            status_code = 200
+
+            def json(self) -> dict:
+                return {
+                    "response": {
+                        "payment": {
+                            "url": "https://doku.test/checkout",
+                            "token_id": "t",
+                            "expired_date": "20991231235959",
+                        }
+                    }
+                }
+
+        class _DokuHttpStub:
+            body: "dict" = {}
+            url = ""
+
+            def __init__(self, *args, **kwargs) -> None:
+                pass
+
+            async def __aenter__(self) -> "_DokuHttpStub":
+                return self
+
+            async def __aexit__(self, *exc) -> bool:
+                return False
+
+            async def post(self, url, content=None, headers=None):
+                _DokuHttpStub.url = url
+                _DokuHttpStub.body = json.loads(content or b"{}")
+                return _DokuResponse()
+
+        original_doku_http = doku.httpx.AsyncClient
+        doku.httpx.AsyncClient = _DokuHttpStub
+        try:
+            doku_result = await doku.DokuClient("BRN-1", "SK-1").create_payment(
+                "INV1", 1000
+            )
+        finally:
+            doku.httpx.AsyncClient = original_doku_http
+        payment_body = _DokuHttpStub.body.get("payment") or {}
+        check(
+            payment_body.get("payment_method_types") == ["QRIS"],
+            "checkout DOKU hanya mengirim kanal QRIS",
+        )
+        check(
+            _DokuHttpStub.url == "https://api.doku.com/checkout/v1/payment",
+            "request checkout diarahkan ke endpoint produksi",
+        )
+        check(
+            doku_result["url"] == "https://doku.test/checkout",
+            "URL pembayaran dibaca dari respons DOKU",
+        )
+
         # ------------------------------------------------------ bendera & Instagram
         print("\n[11] Bendera negara nokos & kategori Instagram")
         check(flags.flag_for("indonesia") == "🇮🇩", "Indonesia → 🇮🇩")

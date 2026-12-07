@@ -32,6 +32,9 @@ logger = logging.getLogger(__name__)
 BASE_URL = "https://api.doku.com"
 CHECKOUT_PATH = "/checkout/v1/payment"
 STATUS_PATH = "/orders/v1/status/{reference}"
+# Bot hanya menawarkan QRIS. Nilai ini dikirim di ``payment.payment_method_types``
+# agar halaman Checkout DOKU tidak menampilkan kanal lain yang aktif di akun.
+PAYMENT_METHOD_TYPES = ["QRIS"]
 
 # Status transaksi DOKU yang dianggap lunas.
 PAID_STATUSES = {"SUCCESS"}
@@ -350,6 +353,7 @@ class DokuClient:
             },
             "payment": {
                 "payment_due_date": max(1, min(int(minutes), 10080)),
+                "payment_method_types": list(PAYMENT_METHOD_TYPES),
             },
         }
         raw_body = json.dumps(body, separators=(",", ":"))

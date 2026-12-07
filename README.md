@@ -769,10 +769,10 @@ Semua pengaturan di atas dapat diubah dari **Panel Admin → Pengaturan Bot →
 
 Selain transfer manual, bot bisa menerima pembayaran otomatis lewat
 [DOKU Checkout](https://docs.doku.com/accept-payments/integration-tools/doku-checkout)
-(QRIS, Virtual Account, e-Wallet, dan kanal lain yang aktif di akun merchant).
-Bot **hanya memanggil endpoint produksi** `https://api.doku.com/checkout/v1/payment`
-— tidak ada mode sandbox dan tidak ada pilihan environment. Alur manual tetap
-tersedia sebagai cadangan.
+(khusus **QRIS**; kanal lain yang aktif di akun tidak ditampilkan). Bot **hanya
+memanggil endpoint produksi** `https://api.doku.com/checkout/v1/payment` — tidak
+ada mode sandbox dan tidak ada pilihan environment. Alur manual tetap tersedia
+sebagai cadangan.
 
 ### Cara mengaktifkan
 
@@ -823,8 +823,8 @@ yang benar, dan pesan berisi nilai itu langsung dihapus dari chat.
 > pesan berisi kunci dihapus otomatis setelah disimpan, dan konfirmasinya
 > dikirim sebagai pesan baru tanpa menampilkan nilainya.
 
-4. Buka invoice mana pun; tombol **⚡ Bayar Online (QRIS/VA/E-Wallet)** muncul di
-   halaman pembayaran SMM maupun nokos.
+4. Buka invoice mana pun; tombol **⚡ Bayar Online (QRIS)** muncul di halaman
+   pembayaran SMM maupun nokos.
 
 ### Kalau muncul `Invalid Client-Id`
 
@@ -858,8 +858,9 @@ automatically**; VPS → `sudo timedatectl set-ntp true`.
 ### Cara kerja
 
 1. Pelanggan menekan **⚡ Bayar Online** → bot memanggil
-   `POST https://api.doku.com/checkout/v1/payment` dan menampilkan tombol
-   **🔗 Bayar Sekarang**.
+   `POST https://api.doku.com/checkout/v1/payment` dengan
+   `payment.payment_method_types = ["QRIS"]`, sehingga halaman Checkout hanya
+   menampilkan QRIS, lalu bot menampilkan tombol **🔗 Bayar Sekarang**.
 2. Pelanggan membayar di halaman DOKU, lalu kembali ke bot.
 3. Bot memeriksa status lewat `GET /orders/v1/status/{invoice}`:
    - otomatis setiap **60 detik** untuk invoice online yang belum lunas, dan
@@ -897,7 +898,7 @@ yang diizinkan sebelum memakai nominal besar.
       akun provider.
 - [ ] **3. Buat invoice.** Dari akun pelanggan: pilih kategori → layanan →
       target/jumlah → konfirmasi. Invoice baru berstatus belum dibayar dan
-      menampilkan tombol **⚡ Bayar Online (QRIS/VA/E-Wallet)**.
+      menampilkan tombol **⚡ Bayar Online (QRIS)**.
 - [ ] **4. Buat link.** Tekan tombol itu; bot membalas tombol **🔗 Bayar Sekarang**
       dengan URL `doku.com`. Pastikan nominal di halaman DOKU **sama** dengan
       total invoice.
