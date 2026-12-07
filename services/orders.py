@@ -66,6 +66,11 @@ MANUAL_STATUSES = (
     "failed",
 )
 
+# Jeda sebelum pesanan yang tertahan di ``submitting`` dianggap macet. Jauh di
+# atas HTTP_TIMEOUT (30 detik) supaya pesanan yang masih dikirim proses lain
+# tidak ikut dipulihkan.
+STUCK_SUBMISSION_GRACE_MINUTES = 15
+
 
 def payment_label(value: Any) -> str:
     return PAYMENT_LABELS.get(str(value or ""), str(value or "-"))
@@ -611,6 +616,60 @@ async def _mark_submission_failed(
     return False, f"Gagal mengirim ke provider: {reason}"
 
 
+async def _restore_late_submission(
+    bot: Bot,
+    db: Database,
+    order: Mapping[str, Any],
+    result: Mapping[str, Any],
+    status: str,
+) -> bool:
+    """Simpan hasil provider yang tiba setelah pesanan ditandai gagal-kirim.
+
+    Inilah pengaman pesanan dobel: status dikembalikan ke status provider
+    sehingga tombol Kirim Ulang tidak lagi tersedia untuk pesanan ini.
+    """
+
+    restored = await db.execute(
+        "UPDATE orders SET provider_order_id = ?, order_status = ?, "
+        "provider_message = ?, submitted_at = ?, updated_at = ? "
+        "WHERE id = ? AND order_status IN ('submitting', 'submission_failed')",
+        (
+            str(result["order_id"]),
+            status,
+            "Provider menerima pesanan setelah status sempat dipulihkan.",
+            utc_iso(),
+            utc_iso(),
+            order["id"],
+        ),
+    )
+    if restored == 1:
+        await db.audit(
+            None,
+            "submission_late_accepted",
+            f"{order['invoice']} -> provider order {result['order_id']} ({status})",
+        )
+        await notify.notify_admins(
+            bot,
+            "⚠️ <b>Pesanan Diterima Provider Setelah Dipulihkan</b>\n\n"
+            f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+            f"ID Provider: <code>{esc(result['order_id'])}</code>\n"
+            f"Status: {order_label(status)}\n\n"
+            "JANGAN kirim ulang pesanan ini: provider sudah menerimanya, "
+            "jadi pengiriman kedua akan membuat pesanan dobel.",
+        )
+        return True
+
+    await notify.notify_admins(
+        bot,
+        "⚠️ <b>Hasil Provider Datang Terlambat</b>\n\n"
+        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+        f"ID Provider: <code>{esc(result['order_id'])}</code>\n\n"
+        "Status pesanan sudah berubah sehingga hasil ini tidak bisa disimpan "
+        "otomatis. Periksa manual agar tidak terjadi pesanan dobel.",
+    )
+    return False
+
+
 async def submit_to_provider(bot: Bot, db: Database, order_id: int) -> "tuple[bool, str]":
     """Kirim pesanan ke API provider. Hanya bisa sekali per pesanan."""
 
@@ -650,9 +709,10 @@ async def submit_to_provider(bot: Bot, db: Database, order_id: int) -> "tuple[bo
         return await _mark_submission_failed(bot, db, order, f"Kesalahan internal: {exc}")
 
     status = result.get("status") or "pending"
-    await db.execute(
+    stored = await db.execute(
         "UPDATE orders SET provider_order_id = ?, order_status = ?, "
-        "provider_message = ?, submitted_at = ?, updated_at = ? WHERE id = ?",
+        "provider_message = ?, submitted_at = ?, updated_at = ? "
+        "WHERE id = ? AND order_status = 'submitting'",
         (
             str(result["order_id"]),
             status,
@@ -661,6 +721,9 @@ async def submit_to_provider(bot: Bot, db: Database, order_id: int) -> "tuple[bo
             utc_iso(),
             order_id,
         ),
+    )
+    late_recovered = stored != 1 and await _restore_late_submission(
+        bot, db, order, result, status
     )
     await db.audit(
         None,
@@ -684,14 +747,15 @@ async def submit_to_provider(bot: Bot, db: Database, order_id: int) -> "tuple[bo
             "Pantau progres melalui menu Cek Pesanan."
         ),
     )
-    await notify.notify_admins(
-        bot,
-        "✅ <b>Pesanan berhasil dikirim ke provider</b>\n\n"
-        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
-        f"Provider: {esc(provider['name'])}\n"
-        f"ID Provider: <code>{esc(result['order_id'])}</code>\n"
-        f"Status: {order_label(status)}",
-    )
+    if not late_recovered:
+        await notify.notify_admins(
+            bot,
+            "✅ <b>Pesanan berhasil dikirim ke provider</b>\n\n"
+            f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+            f"Provider: {esc(provider['name'])}\n"
+            f"ID Provider: <code>{esc(result['order_id'])}</code>\n"
+            f"Status: {order_label(status)}",
+        )
     await channel.notify(
         bot,
         db,
@@ -703,6 +767,83 @@ async def submit_to_provider(bot: Bot, db: Database, order_id: int) -> "tuple[bo
         + f"\nStatus: {order_label(status)}",
     )
     return True, "Pesanan berhasil dikirim ke provider."
+
+
+# ------------------------------------------------- pemulihan pesanan macet
+async def recover_stuck_submissions(
+    bot: Bot, db: Database, grace_minutes: int = STUCK_SUBMISSION_GRACE_MINUTES
+) -> int:
+    """Pulihkan pesanan yang macet di status ``submitting``.
+
+    Status ``submitting`` diklaim tepat sebelum API provider dipanggil. Bila
+    proses bot berhenti di antara klaim dan penyimpanan hasil, pesanan tertahan
+    di status itu selamanya. Fungsi ini menandainya ``submission_failed`` supaya
+    admin bisa mengirim ulang dari Panel Admin.
+
+    TIDAK ada pengiriman ulang otomatis: provider mungkin sudah menerima
+    pesanan pertama, dan mengirim ulang tanpa dicek bisa membuat pesanan dobel.
+    Karena itu admin diberi tahu untuk memeriksa panel provider lebih dulu.
+
+    ``grace_minutes`` menjaga pesanan yang masih dikirim proses lain tetap
+    utuh, dan klaim memakai UPDATE bersyarat sehingga hanya satu proses yang
+    berhasil memulihkan satu pesanan.
+    """
+
+    cutoff = utc_iso(now_utc() - timedelta(minutes=max(1, int(grace_minutes))))
+    rows = await db.fetchall(
+        "SELECT * FROM orders WHERE order_status = 'submitting' "
+        "AND provider_order_id IS NULL AND submitted_at IS NULL "
+        "AND updated_at <= ? ORDER BY id ASC",
+        (cutoff,),
+    )
+    recovered = 0
+    for order in rows:
+        changed = await db.execute(
+            "UPDATE orders SET order_status = 'submission_failed', "
+            "provider_message = ?, updated_at = ? WHERE id = ? "
+            "AND order_status = 'submitting' AND provider_order_id IS NULL "
+            "AND submitted_at IS NULL AND updated_at <= ?",
+            (
+                "Proses berhenti saat mengirim ke provider sehingga status tidak "
+                "pasti. Periksa panel provider sebelum kirim ulang.",
+                utc_iso(),
+                order["id"],
+                cutoff,
+            ),
+        )
+        if changed != 1:
+            # Proses lain sudah menyelesaikan pesanan ini; jangan sentuh.
+            continue
+        recovered += 1
+        await db.audit(
+            None,
+            "submission_recovered",
+            f"{order['invoice']}: macet di status submitting",
+        )
+        await notify.notify_admins(
+            bot,
+            "♻️ <b>Pesanan Macet Dipulihkan</b>\n\n"
+            f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+            f"Layanan: {esc(order['service_name'])}\n"
+            f"Target: {esc(order['target'])}\n"
+            "Status: <b>Gagal Dikirim ke Provider</b>\n\n"
+            "Proses bot berhenti saat mengirim pesanan ini, jadi statusnya tidak "
+            "pasti. Periksa panel provider dulu: bila pesanan SUDAH ada di sana, "
+            "jangan kirim ulang. Bila belum ada, buka Panel Admin → Daftar "
+            "Pesanan lalu tekan Kirim Ulang.",
+        )
+        await channel.notify(
+            bot,
+            db,
+            "orders",
+            "♻️ <b>Pesanan Macet Dipulihkan</b>\n\n"
+            f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+            "Status: Gagal Dikirim ke Provider (perlu dicek admin)",
+            event_key=f"chan:stuck:{order['invoice']}",
+        )
+    if recovered:
+        logger.info("%s pesanan macet di submitting dipulihkan.", recovered)
+    return recovered
 
 
 # -------------------------------------------------------------- cek status

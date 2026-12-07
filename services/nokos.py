@@ -74,6 +74,10 @@ ZERO = Decimal("0")
 ONE = Decimal("1")
 HUNDRED = Decimal("100")
 
+# Jeda sebelum pesanan yang tertahan di ``buying`` dianggap macet. Jauh di atas
+# HTTP_TIMEOUT (30 detik) supaya pembelian yang masih berjalan tidak tersentuh.
+STUCK_PURCHASE_GRACE_MINUTES = 15
+
 
 def order_label(value: Any) -> str:
     return NOKOS_ORDER_LABELS.get(str(value or ""), str(value or "-"))
@@ -631,11 +635,11 @@ async def buy_number(bot: Bot, db: Database, order_id: int) -> "tuple[bool, str]
         sms_code = str(sms_list[-1].get("code") or "").strip() or None
         sms_text = str(sms_list[-1].get("text") or "").strip() or None
 
-    await db.execute(
+    stored = await db.execute(
         "UPDATE nokos_orders SET provider_order_id = ?, phone = ?, order_status = ?, "
         "expires_at = ?, sms_code = COALESCE(?, sms_code), "
         "sms_text = COALESCE(?, sms_text), provider_message = ?, "
-        "submitted_at = ?, updated_at = ? WHERE id = ?",
+        "submitted_at = ?, updated_at = ? WHERE id = ? AND order_status = 'buying'",
         (
             provider_order_id,
             phone or None,
@@ -649,6 +653,56 @@ async def buy_number(bot: Bot, db: Database, order_id: int) -> "tuple[bool, str]
             order_id,
         ),
     )
+    late_recovered = False
+    if stored != 1:
+        # Job pemulihan bisa menandai 'submission_failed' saat respons 5SIM baru
+        # tiba. Nomor ternyata SUDAH terbeli, jadi hasilnya disimpan agar tidak
+        # ada pembelian kedua (nomor dobel & saldo terbuang).
+        restored = await db.execute(
+            "UPDATE nokos_orders SET provider_order_id = ?, phone = ?, "
+            "order_status = ?, expires_at = ?, sms_code = COALESCE(?, sms_code), "
+            "sms_text = COALESCE(?, sms_text), provider_message = ?, "
+            "submitted_at = ?, updated_at = ? WHERE id = ? "
+            "AND order_status IN ('buying', 'submission_failed')",
+            (
+                provider_order_id,
+                phone or None,
+                status,
+                str(expires_at) if expires_at else None,
+                sms_code,
+                sms_text,
+                "5SIM menerima pembelian setelah status sempat dipulihkan.",
+                utc_iso(),
+                utc_iso(),
+                order_id,
+            ),
+        )
+        late_recovered = restored == 1
+        if late_recovered:
+            await db.audit(
+                None,
+                "nokos_buy_late_accepted",
+                f"{order['invoice']} -> 5SIM {provider_order_id} ({status})",
+            )
+            await notify.notify_admins(
+                bot,
+                "⚠️ <b>Nomor Terbeli Setelah Status Dipulihkan</b>\n\n"
+                f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+                f"Nomor: <code>{esc(phone or '-')}</code>\n"
+                f"ID 5SIM: <code>{esc(provider_order_id)}</code>\n\n"
+                "JANGAN beli ulang pesanan ini: 5SIM sudah menerimanya, jadi "
+                "pembelian kedua akan memakai saldo untuk nomor yang tidak perlu.",
+            )
+        else:
+            await notify.notify_admins(
+                bot,
+                "⚠️ <b>Hasil 5SIM Datang Terlambat</b>\n\n"
+                f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+                f"ID 5SIM: <code>{esc(provider_order_id)}</code>\n\n"
+                "Status pesanan sudah berubah sehingga hasil ini tidak bisa "
+                "disimpan otomatis. Periksa manual agar tidak terjadi pembelian "
+                "dobel.",
+            )
     await db.audit(
         None,
         "nokos_bought",
@@ -671,13 +725,14 @@ async def buy_number(bot: Bot, db: Database, order_id: int) -> "tuple[bool, str]
         ),
         _order_keyboard(order_id, provider_order_id, status),
     )
-    await notify.notify_admins(
-        bot,
-        "✅ <b>Nomor nokos berhasil dibeli</b>\n\n"
-        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
-        f"Nomor: <code>{esc(phone or '-')}</code>\n"
-        f"ID 5SIM: <code>{esc(provider_order_id)}</code>",
-    )
+    if not late_recovered:
+        await notify.notify_admins(
+            bot,
+            "✅ <b>Nomor nokos berhasil dibeli</b>\n\n"
+            f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+            f"Nomor: <code>{esc(phone or '-')}</code>\n"
+            f"ID 5SIM: <code>{esc(provider_order_id)}</code>",
+        )
     await channel.notify(
         bot,
         db,
@@ -701,6 +756,73 @@ def _order_keyboard(order_id: int, provider_order_id: str, status: str):
         can_refresh=bool(provider_order_id) and not is_final_status(status),
         can_finish=bool(provider_order_id) and not is_final_status(status),
     )
+
+
+# ------------------------------------------------- pemulihan pesanan macet
+async def recover_stuck_purchases(
+    bot: Bot, db: Database, grace_minutes: int = STUCK_PURCHASE_GRACE_MINUTES
+) -> int:
+    """Pulihkan pesanan nokos yang macet di status ``buying``.
+
+    Sama seperti SMM: status diklaim tepat sebelum 5SIM dipanggil, jadi proses
+    yang berhenti di antaranya meninggalkan pesanan tertahan. Pesanan ditandai
+    ``submission_failed`` agar bisa dibeli ulang admin, TIDAK dibeli ulang
+    otomatis karena nomor pertama mungkin sudah terbeli di 5SIM.
+    """
+
+    cutoff = utc_iso(now_utc() - timedelta(minutes=max(1, int(grace_minutes))))
+    rows = await db.fetchall(
+        "SELECT * FROM nokos_orders WHERE order_status = 'buying' "
+        "AND (provider_order_id IS NULL OR provider_order_id = '') "
+        "AND submitted_at IS NULL AND updated_at <= ? ORDER BY id ASC",
+        (cutoff,),
+    )
+    recovered = 0
+    for order in rows:
+        changed = await db.execute(
+            "UPDATE nokos_orders SET order_status = 'submission_failed', "
+            "provider_message = ?, updated_at = ? WHERE id = ? "
+            "AND order_status = 'buying' "
+            "AND (provider_order_id IS NULL OR provider_order_id = '') "
+            "AND submitted_at IS NULL AND updated_at <= ?",
+            (
+                "Proses berhenti saat membeli nomor sehingga status tidak pasti. "
+                "Periksa 5SIM sebelum membeli ulang.",
+                utc_iso(),
+                order["id"],
+                cutoff,
+            ),
+        )
+        if changed != 1:
+            continue
+        recovered += 1
+        await db.audit(
+            None,
+            "nokos_buy_recovered",
+            f"{order['invoice']}: macet di status buying",
+        )
+        await notify.notify_admins(
+            bot,
+            "♻️ <b>Pembelian Nokos Macet Dipulihkan</b>\n\n"
+            f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+            f"Layanan: {esc(order['product_text'])} — {esc(order['country_text'])}\n"
+            "Status: <b>Gagal Membeli Nomor</b>\n\n"
+            "Proses bot berhenti saat membeli nomor ini, jadi statusnya tidak "
+            "pasti. Periksa 5SIM dulu: bila nomor SUDAH terbeli di sana, jangan "
+            "beli ulang. Bila belum, buka Panel Admin → Nokos lalu beli ulang.",
+        )
+        await channel.notify(
+            bot,
+            db,
+            "orders",
+            "♻️ <b>Pembelian Nokos Macet Dipulihkan</b>\n\n"
+            f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+            "Status: Gagal Membeli Nomor (perlu dicek admin)",
+            event_key=f"chan:nks-stuck:{order['invoice']}",
+        )
+    if recovered:
+        logger.info("%s pesanan nokos macet di buying dipulihkan.", recovered)
+    return recovered
 
 
 # -------------------------------------------------------------- cek SMS

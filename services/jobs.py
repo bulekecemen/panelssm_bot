@@ -14,6 +14,10 @@ logger = logging.getLogger(__name__)
 
 EXPIRY_INTERVAL = 60
 SYNC_BATCH = 20
+# Pemulihan pesanan yang macet di status submitting/buying (proses mati saat
+# memanggil provider). Interval pendek supaya admin cepat diberi tahu; jeda
+# aman per pesanan diatur oleh grace di masing-masing service.
+STUCK_INTERVAL = 120
 
 
 async def expire_invoices_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -25,6 +29,23 @@ async def expire_invoices_job(context: ContextTypes.DEFAULT_TYPE) -> None:
             logger.info("%s invoice ditandai kedaluwarsa.", count)
     except Exception:  # noqa: BLE001 - job tidak boleh mematikan bot
         logger.exception("Job expiry invoice gagal.")
+
+
+async def recover_stuck_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Tandai pesanan yang macet di submitting/buying sebagai gagal-kirim.
+
+    Pesanan TIDAK dikirim ulang otomatis (bisa dobel di provider); admin hanya
+    diberi tahu agar memeriksa panel provider lebih dulu.
+    """
+
+    db = context.application.bot_data["db"]
+    try:
+        count = await orders.recover_stuck_submissions(context.bot, db)
+        count += await nokos_service.recover_stuck_purchases(context.bot, db)
+        if count:
+            logger.warning("%s pesanan macet dipulihkan menjadi gagal-kirim.", count)
+    except Exception:  # noqa: BLE001 - job tidak boleh mematikan bot
+        logger.exception("Job pemulihan pesanan macet gagal.")
 
 
 async def status_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -212,6 +233,9 @@ def setup_jobs(application, sync_interval: int = 300) -> None:
 
     job_queue.run_repeating(
         expire_invoices_job, interval=EXPIRY_INTERVAL, first=20, name="expire_invoices"
+    )
+    job_queue.run_repeating(
+        recover_stuck_job, interval=STUCK_INTERVAL, first=130, name="recover_stuck"
     )
     job_queue.run_repeating(
         status_sync_job,

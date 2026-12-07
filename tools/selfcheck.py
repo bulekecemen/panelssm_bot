@@ -34,6 +34,7 @@ from services import (  # noqa: E402
     chatlog,
     doku,
     nokos as nokos_service,
+    notify as notify_service,
     orders as order_service,
     pricing,
     receipts,
@@ -1319,6 +1320,289 @@ async def run() -> None:
             in _handler_source(ROOT / "handlers/nokos.py", "_create_order"),
             "buat pesanan nokos mengklaim draft sebelum membuat invoice",
         )
+
+        # ------------------ pemulihan pesanan macet di submitting/buying
+        print("\n[17] Pemulihan pesanan macet di submitting/buying")
+        smm_api.ADAPTERS["standard"] = FakeProviderAdapter
+        FakeProviderAdapter.calls = []
+        admin_ids_backup = notify_service.ADMIN_IDS
+        notify_service.ADMIN_IDS = [999]
+
+        stuck = await order_service.create_order(
+            db, user, service, 1000, "https://x.com/stuck", settings
+        )
+        stuck_id = int(stuck["id"])
+        await db.execute(
+            "UPDATE orders SET payment_status = 'paid', order_status = 'submitting', "
+            "updated_at = '2000-01-01T00:00:00+00:00' WHERE id = ?",
+            (stuck_id,),
+        )
+        fresh = await order_service.create_order(
+            db, user, service, 1000, "https://x.com/fresh", settings
+        )
+        fresh_id = int(fresh["id"])
+        await db.execute(
+            "UPDATE orders SET payment_status = 'paid', order_status = 'submitting', "
+            "updated_at = ? WHERE id = ?",
+            (utc_iso(), fresh_id),
+        )
+
+        sent_before = len(bot.sent)
+        recovered = await order_service.recover_stuck_submissions(bot, db)
+        check(recovered == 1, f"hanya pesanan macet yang dipulihkan ({recovered})")
+        stuck_row = await db.fetchone("SELECT * FROM orders WHERE id = ?", (stuck_id,))
+        fresh_row = await db.fetchone("SELECT * FROM orders WHERE id = ?", (fresh_id,))
+        check(
+            stuck_row["order_status"] == "submission_failed",
+            "pesanan macet jadi gagal-kirim sehingga bisa dikirim ulang",
+        )
+        check(
+            fresh_row["order_status"] == "submitting",
+            "pesanan yang masih dikirim tidak ikut dipulihkan",
+        )
+        check(
+            "panel provider" in str(stuck_row["provider_message"] or "").lower(),
+            "catatan pemulihan meminta admin memeriksa panel provider dulu",
+        )
+        check(len(FakeProviderAdapter.calls) == 0, "pemulihan tidak memanggil provider")
+        stuck_msgs = [
+            m
+            for m in bot.sent[sent_before:]
+            if int(m.get("chat_id") or 0) == 999
+            and "Macet Dipulihkan" in str(m.get("text") or "")
+        ]
+        check(
+            bool(stuck_msgs) and stuck["invoice"] in str(stuck_msgs[0]["text"]),
+            "admin diberi tahu pesanan macet dipulihkan",
+        )
+        check(
+            not [
+                m
+                for m in bot.sent[sent_before:]
+                if int(m.get("chat_id") or 0) == 555001
+            ],
+            "pemulihan tidak mengirim klaim gagal ke pelanggan",
+        )
+        check(
+            int(
+                await db.scalar(
+                    "SELECT COUNT(*) FROM audit_log "
+                    "WHERE action = 'submission_recovered'",
+                    default=0,
+                )
+            )
+            == 1,
+            "pemulihan pesanan macet dicatat di audit log",
+        )
+        check(
+            await order_service.recover_stuck_submissions(bot, db) == 0,
+            "pemulihan kedua tidak memproses pesanan yang sama",
+        )
+        ok, _ = await order_service.submit_to_provider(bot, db, stuck_id)
+        check(
+            ok and len(FakeProviderAdapter.calls) == 1,
+            "pesanan hasil pemulihan bisa dikirim ulang tepat sekali",
+        )
+        ok, _ = await order_service.submit_to_provider(bot, db, stuck_id)
+        check(
+            not ok and len(FakeProviderAdapter.calls) == 1,
+            "kirim ulang kedua ditolak sehingga provider tidak menerima dobel",
+        )
+
+        # Respons provider yang tiba setelah pesanan sudah ditandai gagal-kirim
+        # (mis. job pemulihan berjalan saat request masih menggantung).
+        class FakeLateProviderAdapter(FakeProviderAdapter):
+            calls: "list[tuple]" = []
+            hook = None
+
+            async def create_order(self, service_id, link, quantity):
+                FakeLateProviderAdapter.calls.append((service_id, link, quantity))
+                if FakeLateProviderAdapter.hook is not None:
+                    await FakeLateProviderAdapter.hook()
+                return {"order_id": "PRV-LATE", "status": "pending", "raw": {}}
+
+        late = await order_service.create_order(
+            db, user, service, 1000, "https://x.com/late", settings
+        )
+        late_id = int(late["id"])
+        await order_service.attach_proof(
+            db, late_id, method, "file-late", 555001, 71, "photo"
+        )
+
+        async def _flip_to_failed() -> None:
+            FakeLateProviderAdapter.hook = None
+            await db.execute(
+                "UPDATE orders SET order_status = 'submission_failed' WHERE id = ?",
+                (late_id,),
+            )
+
+        smm_api.ADAPTERS["standard"] = FakeLateProviderAdapter
+        FakeLateProviderAdapter.hook = _flip_to_failed
+        sent_before = len(bot.sent)
+        await order_service.approve_payment(bot, db, late_id, 999)
+        late_row = await db.fetchone("SELECT * FROM orders WHERE id = ?", (late_id,))
+        check(
+            late_row["provider_order_id"] == "PRV-LATE",
+            "hasil provider yang datang terlambat tetap disimpan",
+        )
+        check(
+            late_row["order_status"] == "pending",
+            "status provider menggantikan status gagal-kirim",
+        )
+        check(
+            any(
+                "JANGAN kirim ulang" in str(m.get("text") or "")
+                for m in bot.sent[sent_before:]
+            ),
+            "admin diberi tahu agar pesanan itu tidak dikirim ulang",
+        )
+        ok, _ = await order_service.submit_to_provider(bot, db, late_id)
+        check(
+            not ok and len(FakeLateProviderAdapter.calls) == 1,
+            "pesanan yang ternyata diterima provider tidak bisa dikirim ulang",
+        )
+
+        # ------------------------------------------------ sisi nokos (buying)
+        class FakeFiveSimClient:
+            calls = 0
+
+            def __init__(self, api_key="") -> None:
+                pass
+
+            async def buy_activation(self, country, operator, product):
+                FakeFiveSimClient.calls += 1
+                return {
+                    "id": 88001,
+                    "phone": "+628123456789",
+                    "status": "PENDING",
+                    "expires": "2030-01-01T00:00:00Z",
+                    "sms": [],
+                }
+
+        def _insert_nokos(invoice: str, status: str, updated_at: str, provider_id=None):
+            return db.execute(
+                "INSERT INTO nokos_orders(invoice, user_id, user_telegram_id, "
+                "country, country_text, operator, product, product_text, "
+                "provider_price, provider_cost, total_price, payment_status, "
+                "order_status, provider_order_id, created_at, updated_at) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    invoice,
+                    ids["user_id"],
+                    555001,
+                    "indonesia",
+                    "Indonesia",
+                    "any",
+                    "whatsapp",
+                    "whatsapp",
+                    "0.05",
+                    800,
+                    1080,
+                    "paid",
+                    status,
+                    provider_id,
+                    utc_iso(),
+                    updated_at,
+                ),
+            )
+
+        await _insert_nokos(
+            "NKS-STUCK-1", "buying", "2000-01-01T00:00:00+00:00"
+        )
+        await _insert_nokos("NKS-FRESH-1", "buying", utc_iso())
+        await _insert_nokos(
+            "NKS-BOUGHT-1", "buying", "2000-01-01T00:00:00+00:00", "5SIM-OLD"
+        )
+        nokos_stuck_id = int(
+            await db.scalar(
+                "SELECT id FROM nokos_orders WHERE invoice = 'NKS-STUCK-1'", default=0
+            )
+        )
+
+        sent_before = len(bot.sent)
+        recovered_nokos = await nokos_service.recover_stuck_purchases(bot, db)
+        check(
+            recovered_nokos == 1,
+            f"hanya pembelian nokos macet yang dipulihkan ({recovered_nokos})",
+        )
+        nokos_stuck = await db.fetchone(
+            "SELECT * FROM nokos_orders WHERE id = ?", (nokos_stuck_id,)
+        )
+        check(
+            nokos_stuck["order_status"] == "submission_failed",
+            "pembelian nokos macet jadi gagal-beli sehingga bisa dibeli ulang",
+        )
+        check(
+            (await db.fetchone(
+                "SELECT order_status FROM nokos_orders WHERE invoice = 'NKS-FRESH-1'"
+            ))["order_status"]
+            == "buying",
+            "pembelian nokos yang masih berjalan tidak disentuh",
+        )
+        check(
+            (await db.fetchone(
+                "SELECT order_status FROM nokos_orders WHERE invoice = 'NKS-BOUGHT-1'"
+            ))["order_status"]
+            == "buying",
+            "pembelian yang sudah punya ID 5SIM tidak dipulihkan",
+        )
+        check(
+            "5SIM" in str(nokos_stuck["provider_message"] or ""),
+            "catatan pemulihan nokos meminta admin memeriksa 5SIM",
+        )
+        check(
+            not [
+                m
+                for m in bot.sent[sent_before:]
+                if int(m.get("chat_id") or 0) == 555001
+            ],
+            "pemulihan nokos tidak mengirim klaim gagal ke pelanggan",
+        )
+        check(
+            any(
+                "Macet Dipulihkan" in str(m.get("text") or "")
+                for m in bot.sent[sent_before:]
+            ),
+            "admin diberi tahu pembelian nokos macet dipulihkan",
+        )
+        check(
+            await nokos_service.recover_stuck_purchases(bot, db) == 0,
+            "pemulihan nokos kedua tidak memproses ulang",
+        )
+
+        original_get_client = nokos_service.get_client
+        nokos_service.get_client = lambda _settings: FakeFiveSimClient()
+        await db.set_setting("nokos_api_key", "kunci-uji")
+        try:
+            ok, _ = await nokos_service.buy_number(bot, db, nokos_stuck_id)
+            check(
+                ok and FakeFiveSimClient.calls == 1,
+                "pembelian nokos hasil pemulihan bisa dibeli ulang sekali",
+            )
+            nokos_bought = await db.fetchone(
+                "SELECT * FROM nokos_orders WHERE id = ?", (nokos_stuck_id,)
+            )
+            check(
+                nokos_bought["provider_order_id"] == "88001"
+                and nokos_bought["order_status"] == "pending",
+                "nomor 5SIM hasil pembelian ulang tersimpan",
+            )
+            ok, _ = await nokos_service.buy_number(bot, db, nokos_stuck_id)
+            check(
+                not ok and FakeFiveSimClient.calls == 1,
+                "pembelian ulang kedua ditolak sehingga nomor tidak dobel",
+            )
+        finally:
+            nokos_service.get_client = original_get_client
+            await db.set_setting("nokos_api_key", "")
+
+        jobs_source = (ROOT / "services/jobs.py").read_text(encoding="utf-8")
+        check(
+            "recover_stuck_job" in jobs_source
+            and 'name="recover_stuck"' in jobs_source,
+            "job pemulihan pesanan macet terdaftar di JobQueue",
+        )
+        notify_service.ADMIN_IDS = admin_ids_backup
 
         await db.close()
 
