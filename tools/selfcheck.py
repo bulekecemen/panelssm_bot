@@ -1024,9 +1024,50 @@ async def run() -> None:
             == receipts_before,
             "hapus semua pesan bot tidak menyentuh transaksi",
         )
+        for telegram_id, message_id in (
+            (555005, 801),
+            (555005, 802),
+            (555005, 803),
+            (555006, 804),
+        ):
+            await chatlog.record(
+                db,
+                telegram_id,
+                "out",
+                "notif",
+                f"pesan bot {message_id}",
+                message_id=message_id,
+            )
+        bot.rejected_message_ids = {802}
+        bot.deleted_messages = []
+        single = await chatlog.delete_bot_messages_for_user(bot, db, 555005)
+        check(
+            single["attempted"] == 3
+            and single["deleted"] == 2
+            and single["failed"] == 1,
+            "hapus chat pengguna memakai delete_messages massal",
+        )
+        check(
+            (555005, 801) in bot.deleted_messages
+            and (555005, 803) in bot.deleted_messages
+            and (555006, 804) not in bot.deleted_messages,
+            "hapus chat pengguna tidak menghapus pesan pengguna lain",
+        )
+        check(
+            single["errors"].get(chatlog.FAILED_BATCH_LABEL) == 1
+            and single["failed_users"] == [555005],
+            "kegagalan hapus chat pengguna dilaporkan beserta alasannya",
+        )
+        removed_single = await chatlog.delete_for_user(db, 555005)
+        check(
+            removed_single == 3
+            and await chatlog.count_for_user(db, 555006) == 1,
+            "hapus chat pengguna hanya menghapus riwayat pengguna tersebut",
+        )
+        remaining = (await chatlog.stats(db))["total"]
         total_removed = await chatlog.delete_all(db)
         check(
-            total_removed == 4 and (await chatlog.stats(db))["total"] == 0,
+            total_removed == remaining and (await chatlog.stats(db))["total"] == 0,
             "hapus semua riwayat chat tersimpan",
         )
 

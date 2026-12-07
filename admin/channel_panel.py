@@ -275,7 +275,10 @@ async def _route_chats(
             "🗑️ <b>Hapus Chat Pengguna</b>\n\n"
             "Kirim <b>Telegram ID</b> (angka) atau <b>@username</b> pengguna yang "
             "riwayat chat-nya mau dihapus.\n\n"
-            "Data pesanan dan pembayaran pengguna tersebut tidak ikut terhapus.",
+            "Bot akan menghapus pesan bot sendiri di Telegram secara massal "
+            "untuk pengguna itu (batas 48 jam / hak akses tetap berlaku dan "
+            "dilaporkan). Data pesanan dan pembayaran pengguna tersebut tidak "
+            "ikut terhapus.",
             channel_kb.input_cancel("adm:chat"),
         )
         return
@@ -283,32 +286,40 @@ async def _route_chats(
     if action == "user_yes" and len(args) >= 2 and args[1].lstrip("-").isdigit():
         user_id = int(args[1])
         count = await chatlog.count_for_user(db, user_id)
-        message_ids = await chatlog.bot_message_ids(db, user_id)
-        deleted_messages = 0
-        for message_id in message_ids:
-            try:
-                await context.bot.delete_message(
-                    chat_id=user_id, message_id=message_id
-                )
-                deleted_messages += 1
-            except Exception:  # noqa: BLE001 - batas 48 jam / hak akses Telegram
-                continue
-        removed = await chatlog.delete_for_user(db, user_id)
-        await db.audit(uid, "chat_deleted_user", f"{user_id}: {removed}")
-        await _show_chats(
-            update,
-            context,
-            note=(
-                f"✅ <b>Laporan Penghapusan</b>\n"
-                f"Pengguna: <code>{user_id}</code>\n"
-                f"Pesan dihapus: <b>{removed}</b> dari {count}\n"
-                f"Pesan bot dihapus dari Telegram: <b>{deleted_messages}</b> "
-                f"dari {len(message_ids)}\n"
-                "Sisanya tidak bisa dihapus karena batas 48 jam / hak akses "
-                "Telegram atau karena dikirim sebelum pencatatan pesan aktif.\n"
-                "Data transaksi tetap utuh."
-            ),
+        report = await chatlog.delete_bot_messages_for_user(
+            context.bot, db, user_id
         )
+        removed = await chatlog.delete_for_user(db, user_id)
+        await db.audit(
+            uid,
+            "chat_deleted_user",
+            f"{user_id}: {removed} pesan; telegram {report['deleted']}/"
+            f"{report['attempted']} gagal {report['failed']}",
+        )
+        lines = [
+            "✅ <b>Laporan Penghapusan</b>",
+            f"Pengguna: <code>{user_id}</code>",
+            f"Pesan dihapus dari database: <b>{removed}</b> dari {count}",
+            f"Pesan bot dicoba hapus di Telegram: <b>{report['attempted']}</b> "
+            f"(berhasil {report['deleted']}, gagal {report['failed']})",
+        ]
+        if report["skipped"]:
+            lines.append(
+                f"⚠️ {report['skipped']} pesan tidak dicoba karena batas "
+                f"{chatlog.MAX_DELETE_MESSAGES} per proses."
+            )
+        for reason, total in sorted(
+            report["errors"].items(), key=lambda item: item[1], reverse=True
+        ):
+            lines.append(f"• {esc(reason)}: <b>{total}</b>")
+        lines.extend(
+            [
+                "Sisanya tidak bisa dihapus karena batas 48 jam / hak akses "
+                "Telegram atau karena dikirim sebelum pencatatan pesan aktif.",
+                "Data transaksi tetap utuh.",
+            ]
+        )
+        await _show_chats(update, context, note="\n".join(lines))
         return
 
     if action == "clean":

@@ -215,6 +215,108 @@ def _message_id(item: Any) -> "int | None":
         return None
 
 
+def _empty_report() -> "dict[str, Any]":
+    """Struktur laporan hapus pesan bot yang sama untuk semua aksi."""
+
+    return {
+        "users": 0,
+        "found": 0,
+        "attempted": 0,
+        "deleted": 0,
+        "failed": 0,
+        "skipped": 0,
+        "errors": {},
+        "failed_users": [],
+    }
+
+
+def _note_failure(
+    report: "dict[str, Any]", telegram_id: int, label: str, count: int
+) -> None:
+    if count <= 0:
+        return
+    report["failed"] += count
+    report["errors"][label] = report["errors"].get(label, 0) + count
+    if telegram_id not in report["failed_users"]:
+        report["failed_users"].append(telegram_id)
+
+
+async def _delete_user_messages(
+    bot: Any,
+    telegram_id: int,
+    message_ids: "list[int]",
+    report: "dict[str, Any]",
+    limit: int,
+) -> int:
+    """Hapus massal pesan bot satu pengguna; kembalikan sisa anggaran."""
+
+    budget = max(0, int(limit))
+    for start in range(0, len(message_ids), DELETE_BATCH_SIZE):
+        if budget <= 0:
+            break
+        size = min(DELETE_BATCH_SIZE, budget)
+        batch = message_ids[start : start + size]
+        budget -= len(batch)
+        report["attempted"] += len(batch)
+        try:
+            rejected = await bot.delete_messages(
+                chat_id=telegram_id, message_ids=batch
+            )
+        except Exception as exc:  # noqa: BLE001 - laporkan, jangan hentikan
+            _note_failure(report, telegram_id, _failure_label(exc), len(batch))
+            logger.warning(
+                "Gagal hapus %s pesan bot untuk %s: %s",
+                len(batch),
+                telegram_id,
+                exc,
+            )
+        else:
+            rejected_ids = {
+                value
+                for value in (_message_id(item) for item in (rejected or []))
+                if value is not None
+            }
+            failed = len(rejected_ids)
+            report["deleted"] += max(0, len(batch) - failed)
+            if failed:
+                _note_failure(report, telegram_id, FAILED_BATCH_LABEL, failed)
+                logger.warning(
+                    "Telegram menolak hapus %s pesan bot untuk %s",
+                    failed,
+                    telegram_id,
+                )
+        if budget > 0 and start + size < len(message_ids):
+            await asyncio.sleep(DELETE_BATCH_PAUSE)
+    return budget
+
+
+async def delete_bot_messages_for_user(
+    bot: Any,
+    db: Database,
+    telegram_id: int,
+    limit: int = MAX_DELETE_MESSAGES,
+) -> "dict[str, Any]":
+    """Hapus pesan bot satu pengguna lewat ``delete_messages`` massal.
+
+    Dipakai tombol **Hapus Chat Pengguna**. Hanya membaca ``chat_logs`` milik
+    pengguna tersebut; pesanan, pembayaran, bukti, dan struk tidak disentuh.
+    Kegagalan Telegram dikembalikan sebagai laporan beralasan, bukan dianggap
+    berhasil.
+    """
+
+    target = int(telegram_id)
+    report = _empty_report()
+    message_ids = list(
+        dict.fromkeys(await bot_message_ids(db, target, limit=max(1, int(limit))))
+    )
+    report["users"] = 1 if message_ids else 0
+    report["found"] = len(message_ids)
+    if message_ids:
+        await _delete_user_messages(bot, target, message_ids, report, limit)
+    report["skipped"] = max(0, report["found"] - report["attempted"])
+    return report
+
+
 async def delete_bot_messages(
     bot: Any, db: Database, limit: int = MAX_DELETE_MESSAGES
 ) -> "dict[str, Any]":
@@ -226,16 +328,7 @@ async def delete_bot_messages(
     dihitung sebagai gagal beserta alasannya, bukan dianggap berhasil.
     """
 
-    report: "dict[str, Any]" = {
-        "users": 0,
-        "found": 0,
-        "attempted": 0,
-        "deleted": 0,
-        "failed": 0,
-        "skipped": 0,
-        "errors": {},
-        "failed_users": [],
-    }
+    report = _empty_report()
     rows = await db.fetchall(
         "SELECT telegram_id, message_id FROM chat_logs "
         "WHERE direction = 'out' AND message_id IS NOT NULL "
@@ -256,53 +349,11 @@ async def delete_bot_messages(
 
     budget = max(0, int(limit))
     for telegram_id, message_ids in grouped.items():
-        for start in range(0, len(message_ids), DELETE_BATCH_SIZE):
-            if budget <= 0:
-                break
-            size = min(DELETE_BATCH_SIZE, budget)
-            batch = message_ids[start : start + size]
-            budget -= len(batch)
-            report["attempted"] += len(batch)
-            try:
-                rejected = await bot.delete_messages(
-                    chat_id=telegram_id, message_ids=batch
-                )
-            except Exception as exc:  # noqa: BLE001 - laporkan, jangan hentikan
-                label = _failure_label(exc)
-                report["failed"] += len(batch)
-                report["errors"][label] = report["errors"].get(label, 0) + len(batch)
-                if telegram_id not in report["failed_users"]:
-                    report["failed_users"].append(telegram_id)
-                logger.warning(
-                    "Gagal hapus %s pesan bot untuk %s: %s",
-                    len(batch),
-                    telegram_id,
-                    exc,
-                )
-            else:
-                rejected_ids = {
-                    value
-                    for value in (_message_id(item) for item in (rejected or []))
-                    if value is not None
-                }
-                failed = len(rejected_ids)
-                report["deleted"] += max(0, len(batch) - failed)
-                if failed:
-                    report["failed"] += failed
-                    report["errors"][FAILED_BATCH_LABEL] = (
-                        report["errors"].get(FAILED_BATCH_LABEL, 0) + failed
-                    )
-                    if telegram_id not in report["failed_users"]:
-                        report["failed_users"].append(telegram_id)
-                    logger.warning(
-                        "Telegram menolak hapus %s pesan bot untuk %s",
-                        failed,
-                        telegram_id,
-                    )
-            if budget > 0 and start + size < len(message_ids):
-                await asyncio.sleep(DELETE_BATCH_PAUSE)
         if budget <= 0:
             break
+        budget = await _delete_user_messages(
+            bot, telegram_id, message_ids, report, budget
+        )
 
     report["skipped"] = max(0, report["found"] - report["attempted"])
     return report
