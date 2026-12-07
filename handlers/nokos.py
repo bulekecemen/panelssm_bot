@@ -6,14 +6,14 @@ import logging
 from datetime import timedelta
 from typing import Any, Mapping
 
-from telegram import Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
 from config import ADMIN_IDS
 from handlers.user import get_db, upsert_user
 from keyboards import admin_kb, nokos_kb
-from services import channel, nokos as nokos_service, notify, receipts
+from services import channel, doku, nokos as nokos_service, notify, receipts
 from services.nokos_api import NokosError
 from utils import helpers
 from utils.flags import flag_for
@@ -533,6 +533,8 @@ async def _show_payment_methods(
     methods = await db.fetchall(
         "SELECT * FROM payment_methods WHERE is_active = 1 ORDER BY sort_order ASC, id ASC"
     )
+    settings = await db.get_settings()
+    online = doku.is_enabled(settings)
     lines = [
         "💳 <b>Pembayaran Invoice Nokos</b>",
         "",
@@ -543,6 +545,12 @@ async def _show_payment_methods(
         f"Batas Bayar: {fmt_dt(order.get('payment_deadline'))}",
         "",
     ]
+    if online:
+        lines.append(
+            "⚡ <b>Bayar Online</b> tersedia (QRIS, Virtual Account, e-Wallet). "
+            "Nomor dibeli otomatis setelah pembayaran terverifikasi."
+        )
+        lines.append("")
     if methods:
         lines.append("Pilih metode pembayaran di bawah ini untuk melihat detail:")
         lines.append("\n".join(f"• {esc(m['label'])}" for m in methods))
@@ -551,7 +559,7 @@ async def _show_payment_methods(
             "Setelah membayar, kirim <b>FOTO bukti transfer</b> ke chat ini. "
             "Nomor dibeli setelah admin memverifikasi pembayaran."
         )
-    else:
+    elif not online:
         lines.append(
             "⚠️ Metode pembayaran belum diatur oleh admin. "
             "Silakan hubungi admin untuk menyelesaikan pembayaran."
@@ -559,7 +567,7 @@ async def _show_payment_methods(
     await _render(
         update,
         "\n".join(lines),
-        nokos_kb.payment_methods(int(order["id"]), methods),
+        nokos_kb.payment_methods(int(order["id"]), methods, online=online),
     )
 
 
@@ -608,6 +616,112 @@ async def _payment_method_detail(
         nokos_kb.back_home("⬅️ Metode Lain", f"nks:pay:{order_id}"),
         photo=method.get("image_file_id"),
     )
+
+
+async def _start_doku_payment(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, order_id: int
+) -> None:
+    db = get_db(context)
+    order = await db.fetchone(
+        "SELECT * FROM nokos_orders WHERE id = ? AND user_telegram_id = ?",
+        (order_id, int(update.effective_user.id)),
+    )
+    if not order:
+        await _render(
+            update,
+            "Pesanan nokos tidak ditemukan.",
+            nokos_kb.back_home("🏠 Menu Utama", "m:home"),
+        )
+        return
+    if order["payment_status"] != "pending_payment":
+        await _render(
+            update,
+            "Status pembayaran: "
+            f"<b>{nokos_service.payment_label(order['payment_status'])}</b>.",
+            nokos_kb.back_home("⬅️ Detail", f"nks:od:{order_id}"),
+        )
+        return
+
+    try:
+        result = await doku.create_payment_for(db, "nokos_orders", order)
+    except doku.DokuError as exc:
+        hint = doku.credential_hint(str(exc))
+        note = (
+            f"\n\n💡 {esc(hint)}"
+            if hint and update.effective_user and update.effective_user.id in ADMIN_IDS
+            else ""
+        )
+        await _render(
+            update,
+            "❌ <b>Pembayaran online belum bisa dibuat</b>\n\n"
+            f"{esc(str(exc))}{note}\n\n"
+            "Kamu masih bisa memakai transfer manual lewat tombol di bawah.",
+            nokos_kb.back_home("⬅️ Metode Lain", f"nks:pay:{order_id}"),
+        )
+        return
+
+    expires_at = result.get("expires_at") or order.get("payment_deadline")
+    text = (
+        "⚡ <b>Pembayaran Online — DOKU</b>\n\n"
+        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+        f"Total: <b>{format_rupiah(order['total_price'])}</b>\n"
+        f"Berlaku Sampai: {fmt_dt(expires_at)}\n\n"
+        "Tekan <b>Bayar Sekarang</b>, pilih QRIS / Virtual Account / e-Wallet, "
+        "lalu selesaikan pembayaran di halaman DOKU.\n\n"
+        "Setelah membayar, kembali ke bot lalu tekan <b>Cek Status</b>. "
+        "Bot juga memeriksa status otomatis setiap menit."
+    )
+    keyboard = InlineKeyboardMarkup(
+        [
+            [InlineKeyboardButton("🔗 Bayar Sekarang", url=result["url"])],
+            [nokos_kb.btn("🔄 Cek Status", f"nks:dpayck:{order_id}")],
+            [nokos_kb.btn("⬅️ Metode Lain", f"nks:pay:{order_id}")],
+        ]
+    )
+    await _render(update, text, keyboard)
+
+
+async def _check_doku_payment(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, order_id: int
+) -> None:
+    db = get_db(context)
+    order = await db.fetchone(
+        "SELECT * FROM nokos_orders WHERE id = ? AND user_telegram_id = ?",
+        (order_id, int(update.effective_user.id)),
+    )
+    if not order:
+        await helpers.safe_answer(
+            update.callback_query, "Pesanan nokos tidak ditemukan.", True
+        )
+        return
+
+    try:
+        result = await doku.check_payment(db, order)
+    except doku.DokuError as exc:
+        await helpers.safe_answer(update.callback_query, str(exc), True)
+        return
+
+    status = str(result.get("status") or "UNKNOWN")
+    if status in doku.PAID_STATUSES:
+        paid_amount = result.get("amount")
+        if paid_amount is not None and int(paid_amount) != int(order["total_price"]):
+            await helpers.safe_answer(
+                update.callback_query,
+                "Nominal pembayaran tidak sesuai. Hubungi admin.",
+                True,
+            )
+            return
+        ok, message = await nokos_service.confirm_online_payment(
+            context.bot, db, order_id, "DOKU Checkout"
+        )
+        await helpers.safe_answer(update.callback_query, message, True)
+    else:
+        await helpers.safe_answer(
+            update.callback_query,
+            f"Status DOKU: {status or 'PENDING'}. Belum lunas.",
+            True,
+        )
+    await _show_order_detail(update, context, order_id)
 
 
 # ------------------------------------------------------------------ riwayat
@@ -875,6 +989,14 @@ async def cb_nokos(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     if action == "pay" and len(parts) > 2 and parts[2].isdigit():
         await _show_nokos_pay(update, context, int(parts[2]))
+        return
+
+    if action == "dpay" and len(parts) > 2 and parts[2].isdigit():
+        await _start_doku_payment(update, context, int(parts[2]))
+        return
+
+    if action == "dpayck" and len(parts) > 2 and parts[2].isdigit():
+        await _check_doku_payment(update, context, int(parts[2]))
         return
 
     if action == "pm" and len(parts) > 3 and parts[2].isdigit() and parts[3].isdigit():

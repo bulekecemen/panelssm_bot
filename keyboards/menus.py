@@ -189,9 +189,13 @@ def confirm_order(service_id: int) -> InlineKeyboardMarkup:
 
 
 def payment_methods(
-    order_id: int, methods: Sequence[Mapping[str, Any]]
+    order_id: int, methods: Sequence[Mapping[str, Any]], online: bool = False
 ) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
+    if online:
+        rows.append(
+            [_green("⚡ Bayar Online (QRIS/VA/E-Wallet)", f"dpay:{order_id}")]
+        )
     rows.extend(
         [
             [_green(f"💳 {row['label']}", f"pm:{order_id}:{row['id']}")]

@@ -32,6 +32,7 @@ from services import (  # noqa: E402
     catalog,
     channel,
     chatlog,
+    doku,
     nokos as nokos_service,
     notify as notify_service,
     orders as order_service,
@@ -171,7 +172,7 @@ def _unrouted_callbacks(root: Path = ROOT) -> "list[tuple[str, str]]":
     order_actions = _actions_in(_handler_source(user_source, "cb_order"))
     nokos_actions = _actions_in(_handler_source(nokos_source, "cb_nokos"))
     catalog_prefixes = {"cat", "ig", "c", "s", "d", "buy", "srch"}
-    order_prefixes = {"co", "pm", "ck", "od", "h", "pay"}
+    order_prefixes = {"co", "pm", "ck", "od", "h", "pay", "dpay", "dpayck"}
 
     missing: "list[tuple[str, str]]" = []
     for callback in sorted(_keyboard_callbacks(root / "keyboards")):
@@ -724,7 +725,7 @@ async def run() -> None:
             smm_api.httpx.AsyncClient = original_client
 
         # ------------------------------------------------- anti-duplikasi update
-        print("\n[10] Anti-duplikasi update & kunci idempoten")
+        print("\n[10] Anti-duplikasi update & kredensial DOKU")
         check(await db.claim_update(424242) is True, "update baru berhasil diklaim")
         check(
             await db.claim_update(424242) is False,
@@ -738,12 +739,27 @@ async def run() -> None:
                 "dedup update bertahan setelah koneksi dibuka ulang (restart)",
             )
             check(
-                await reopened.claim_event("payment:INV-1:paid") is True
-                and await reopened.claim_event("payment:INV-1:paid") is False,
+                await reopened.claim_event("doku:INV-1:paid") is True
+                and await reopened.claim_event("doku:INV-1:paid") is False,
                 "kunci idempoten pembayaran hanya lolos sekali",
             )
         finally:
             await reopened.close()
+
+        timestamp_error = "Header Request-Timestamp is not in +- 60 second of now"
+        check(doku.is_timestamp_error(timestamp_error), "pesan timestamp DOKU dikenali")
+        check(
+            doku.credentials_accepted(400, timestamp_error) is False,
+            "jam melenceng tidak dianggap kredensial valid",
+        )
+        check(
+            doku.credentials_accepted(404, "Transaction not found") is True,
+            "404 invoice uji tetap dianggap kredensial lolos",
+        )
+        check(
+            doku.DokuClient("BRN-1", "SK-1").base_url == "https://api.doku.com",
+            "klien DOKU selalu memakai endpoint produksi",
+        )
 
         # ------------------------------------------------------ bendera & Instagram
         print("\n[11] Bendera negara nokos & kategori Instagram")
@@ -1271,6 +1287,11 @@ async def run() -> None:
         await db.release_event(retry_key)
         await db.set_setting("channel_id", "")
 
+        recon_source = (ROOT / "services/reconciliation.py").read_text(encoding="utf-8")
+        check(
+            "\\\\n" not in recon_source,
+            "notifikasi rekonsiliasi DOKU memakai baris baru asli",
+        )
         check(
             "delete_webhook" in (ROOT / "main.py").read_text(encoding="utf-8"),
             "mode polling menghapus webhook lama agar tidak 409 Conflict",

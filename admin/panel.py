@@ -19,6 +19,7 @@ from database import Database
 from keyboards import admin_kb
 from services import (
     catalog,
+    doku as doku_service,
     jobs as jobs_service,
     notify,
     orders as order_service,
@@ -59,6 +60,15 @@ SETTING_HINTS = {
     "guide_text": "Kirim teks panduan pembelian (boleh beberapa baris).",
     "payment_timeout_minutes": "Kirim batas waktu pembayaran dalam menit (5 - 10080).",
     "status_sync_interval": "Kirim interval sinkronisasi status dalam detik (60 - 86400).",
+    "doku_enabled": "Kirim 1 untuk mengaktifkan pembayaran online DOKU, 0 untuk menonaktifkan.",
+    "doku_client_id": (
+        "Kirim Client ID DOKU (contoh: BRN-0239-1736742088036). Disimpan terpisah "
+        "dari Secret Key, dan pesannya dihapus otomatis setelah disimpan."
+    ),
+    "doku_secret_key": (
+        "Kirim Secret Key DOKU dari Dashboard → Settings → API Keys. Disimpan "
+        "terpisah dari Client ID, pesannya dihapus otomatis."
+    ),
 }
 
 KIND_LABELS = {
@@ -103,7 +113,7 @@ async def _reply(update: Update, text: str, kb=None) -> None:
 
 
 async def _delete_secret_input(update: Update) -> bool:
-    """Hapus pesan admin yang berisi rahasia (mis. API key provider).
+    """Hapus pesan admin yang berisi rahasia (mis. Secret DOKU).
 
     Telegram bisa menolak penghapusan pesan lama atau pesan di chat tertentu,
     jadi kegagalan di sini hanya dicatat dan tidak menggagalkan alur. Nilai
@@ -1068,6 +1078,18 @@ async def _show_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     settings = await db.get_settings()
     banner = str(settings.get("menu_banner") or "").strip()
     banner_status = "Tersimpan ✅" if banner else "Bawaan proyek (assets/banner.jpg)"
+    doku_ready = (
+        str(settings.get("doku_enabled") or "0") == "1"
+        and bool(str(settings.get("doku_client_id") or "").strip())
+        and bool(str(settings.get("doku_secret_key") or "").strip())
+    )
+    doku_status = "Aktif ✅" if doku_ready else "Nonaktif"
+    doku_client = str(settings.get("doku_client_id") or "").strip()
+    doku_client_status = (
+        f"<code>{esc(mask_key(doku_client))}</code> ({len(doku_client)} karakter)"
+        if doku_client
+        else "Belum diisi"
+    )
     text = (
         "⚙️ <b>Pengaturan Bot</b>\n\n"
         f"🏷️ Nama Toko: <b>{esc(settings.get('bot_name'))}</b>\n"
@@ -1076,11 +1098,103 @@ async def _show_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         f"📞 Kontak Admin: <b>{esc(settings.get('contact_admin'))}</b>\n"
         f"⏰ Batas Bayar: <b>{esc(settings.get('payment_timeout_minutes'))} menit</b>\n"
         f"🔄 Interval Sinkron Status: <b>{esc(settings.get('status_sync_interval'))} detik</b>\n"
+        f"⚡ DOKU Checkout: <b>{doku_status}</b> (Produksi)\n"
+        f"🆔 Client ID DOKU: <b>{doku_client_status}</b>\n"
+        f"🗝️ Secret Key DOKU: <b>{'Tersimpan ✅' if str(settings.get('doku_secret_key') or '').strip() else 'Belum diisi'}</b>\n"
 
         f"📝 Info Toko:\n<pre>{esc(helpers.clip(settings.get('store_info'), 400))}</pre>\n\n"
         f"📖 Panduan:\n<pre>{esc(helpers.clip(settings.get('guide_text'), 500))}</pre>"
     )
     await helpers.render(update.callback_query, text, admin_kb.settings_menu())
+
+
+async def _test_doku_credentials(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """Uji Client ID + Secret Key ke DOKU produksi tanpa membuat transaksi."""
+
+    db = get_db(context)
+    uid = int(update.effective_user.id)
+    settings = await db.get_settings()
+    client_id = str(settings.get("doku_client_id") or "").strip()
+    secret_key = str(settings.get("doku_secret_key") or "").strip()
+    masked_id = mask_key(client_id)
+    id_line = f"Client ID terpasang: <code>{esc(masked_id)}</code> ({len(client_id)} karakter)\n"
+    back = admin_kb.back_admin("adm:set", "⬅️ Pengaturan")
+
+    if not client_id or not secret_key:
+        await helpers.render(
+            update.callback_query,
+            "🧪 <b>Tes Kredensial DOKU</b>\n\n"
+            "Isi dulu <b>🆔 Client ID DOKU</b> dan <b>🗝️ Secret Key DOKU</b> "
+            "sebelum mengetes.",
+            back,
+        )
+        return
+
+    client = doku_service.DokuClient(client_id, secret_key)
+    try:
+        result = await client.check_credentials()
+    except doku_service.DokuError as exc:
+        await db.audit(uid, "doku_credential_test", "koneksi gagal")
+        await helpers.render(
+            update.callback_query,
+            "🧪 <b>Tes Kredensial DOKU</b>\n\n"
+            f"Endpoint: <code>{esc(client.base_url)}</code> (produksi)\n"
+            f"{id_line}\n"
+            f"❌ Gagal menghubungi DOKU:\n<pre>{esc(str(exc))}</pre>",
+            back,
+        )
+        return
+
+    code = result["status_code"]
+    message = esc(helpers.clip(result["message"], 400))
+    await db.audit(
+        uid,
+        "doku_credential_test",
+        f"{'ok' if result['ok'] else 'ditolak'} (HTTP {code})",
+    )
+    hint = doku_service.credential_hint(result["message"])
+    if doku_service.is_timestamp_error(result["message"]):
+        text = (
+            "🧪 <b>Tes Kredensial DOKU</b>\n\n"
+            f"Endpoint: <code>{esc(client.base_url)}</code> (produksi)\n"
+            f"{id_line}"
+            f"HTTP: {code}\n\n"
+            "⏱️ <b>Jam perangkat bot melenceng.</b> Pesan dari DOKU:\n"
+            f"<pre>{message}</pre>\n\n"
+            "DOKU menolak request karena <code>Request-Timestamp</code> di luar "
+            "±60 detik, jadi signature belum diperiksa. Hasil ini <b>belum "
+            "membuktikan Client ID/Secret Key valid</b>.\n\n"
+            "Sinkronkan jam lalu tes lagi:\n"
+            "• Android/Termux: Pengaturan → Tanggal & waktu → aktifkan "
+            "<i>Set time automatically</i>, cek dengan <code>date -u</code>.\n"
+            "• VPS: <code>sudo timedatectl set-ntp true</code>."
+        )
+    elif result["ok"]:
+        text = (
+            "🧪 <b>Tes Kredensial DOKU</b>\n\n"
+            f"Endpoint: <code>{esc(client.base_url)}</code> (produksi)\n"
+            f"{id_line}\n"
+            "✅ <b>Client ID dan Secret Key valid.</b>\n"
+            f"DOKU menerima signature (HTTP {code}) saat invoice uji acak "
+            "ditanyakan:\n"
+            f"<pre>{message}</pre>\n"
+            "Silakan buat pesanan lalu coba ⚡ Bayar Online."
+        )
+    else:
+        text = (
+            "🧪 <b>Tes Kredensial DOKU</b>\n\n"
+            f"Endpoint: <code>{esc(client.base_url)}</code> (produksi)\n"
+            f"{id_line}"
+            f"HTTP: {code}\n\n"
+            "❌ <b>Kredensial ditolak DOKU.</b> Pesan dari DOKU:\n"
+            f"<pre>{message}</pre>\n"
+            + (f"💡 {esc(hint)}\n\n" if hint else "")
+            + "Periksa: Client ID/Secret Key harus dari akun DOKU produksi "
+            "dan ditempel utuh tanpa spasi."
+        )
+    await helpers.render(update.callback_query, text, back)
 
 
 # ------------------------------------------------------- struk transaksi lama
@@ -1468,6 +1582,39 @@ async def _route(
             await db.set_setting("menu_banner", "")
             await db.audit(uid, "menu_banner_reset")
             await _show_settings(update, context)
+            return
+        if args and args[0] == "dokutest":
+            await _test_doku_credentials(update, context)
+            return
+        if args and args[0] == "dokureset":
+            context.user_data.pop("admin_input", None)
+            context.user_data.pop("state", None)
+            await helpers.render(
+                update.callback_query,
+                "🗑️ <b>Hapus Kredensial DOKU</b>\n\n"
+                "Client ID dan Secret Key yang tersimpan akan dihapus dari "
+                "database, lalu kamu bisa mengisi pasangan kredensial baru.\n\n"
+                "Lanjutkan?",
+                admin_kb.doku_reset_confirm(),
+            )
+            return
+        if args and args[0] == "dokureset_yes":
+            await db.set_setting("doku_client_id", "")
+            await db.set_setting("doku_secret_key", "")
+            await db.audit(uid, "doku_credentials_reset")
+            context.user_data.pop("admin_input", None)
+            context.user_data.pop("state", None)
+            await helpers.render(
+                update.callback_query,
+                "🗑️ <b>Kredensial DOKU Dihapus</b>\n\n"
+                "Client ID DOKU: <b>Belum diisi</b>\n"
+                "Secret Key DOKU: <b>Belum diisi</b>\n\n"
+                "Sekarang isi keduanya dengan kredensial baru dari Dashboard DOKU "
+                "→ Settings → API Keys (pakai tombol Reveal/Regenerate untuk "
+                "mendapatkan Secret Key baru).\n\n"
+                "Setelah Client ID dan Secret Key terisi, tekan ✅ Tes Kredensial DOKU.",
+                admin_kb.doku_credentials_empty(),
+            )
             return
         if args and args[0] == "k" and len(args) >= 2:
             key = args[1]
@@ -2230,7 +2377,55 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         if key not in SETTING_HINTS:
             await fail("Pengaturan tidak dikenal.")
             return True
-        if key == "payment_timeout_minutes":
+        if key in ("doku_client_id", "doku_secret_key"):
+            # Client ID dan Secret Key DOKU diisi terpisah dan tidak pernah
+            # ditampilkan sebagai pesan chat: begitu diterima, pesannya dihapus
+            # dari riwayat.
+            label = {
+                "doku_client_id": "Client ID DOKU",
+                "doku_secret_key": "Secret Key DOKU",
+            }[key]
+            # Tolak lebih awal nilai yang jelas milik kolom lain (mis. Secret
+            # Key atau API Key di kolom Client ID) supaya salah tempel tidak
+            # baru ketahuan saat pembayaran gagal.
+            problem = doku_service.credential_mismatch(
+                "client_id" if key == "doku_client_id" else "secret_key",
+                text,
+            )
+            if problem is None and (
+                len(text) < 4 or len(text) > 200 or any(ch.isspace() for ch in text)
+            ):
+                problem = (
+                    f"{label} tidak valid. Tempel nilainya dari Dashboard DOKU "
+                    "tanpa spasi, lalu tekan tombolnya lagi."
+                )
+            if problem:
+                await _delete_secret_input(update)
+                context.user_data.pop("admin_input", None)
+                context.user_data.pop("state", None)
+                await context.bot.send_message(
+                    update.effective_message.chat_id,
+                    f"❌ {problem}",
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=admin_kb.back_admin("adm:set", "⬅️ Pengaturan"),
+                )
+                return True
+            await db.set_setting(key, text)
+            await db.audit(uid, f"setting_{key}", "diperbarui")
+            await _finish_secret_input(
+                update,
+                context,
+                label,
+                admin_kb.back_admin("adm:set", "⬅️ Pengaturan"),
+            )
+            return True
+        if key == "doku_enabled":
+            if text not in ("0", "1"):
+                await fail("Kirim 1 untuk aktif atau 0 untuk nonaktif.")
+                return True
+            await db.set_setting(key, text)
+            await db.audit(uid, f"setting_{key}", text)
+        elif key == "payment_timeout_minutes":
             value = validators.parse_positive_int(text, 5, 10080)
             if value is None:
                 await fail("Batas waktu harus angka 5 - 10080 menit.")

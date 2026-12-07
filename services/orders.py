@@ -402,6 +402,124 @@ async def approve_payment(bot: Bot, db: Database, order_id: int, admin_id: int) 
     return True, message
 
 
+async def confirm_online_payment(
+    bot: Bot, db: Database, order_id: int, label: str = "DOKU Checkout"
+) -> "tuple[bool, str]":
+    """Tandai pesanan lunas dari pembayaran online, lalu kirim ke provider.
+
+    Dipakai oleh sinkronisasi status DOKU. Klaim dilakukan dengan UPDATE
+    bersyarat sehingga tidak mungkin memproses satu invoice dua kali.
+    """
+
+    now = utc_iso()
+    async with db.transaction() as conn:
+        cursor = await conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,))
+        row = await cursor.fetchone()
+        await cursor.close()
+        if row is None:
+            return False, "Pesanan tidak ditemukan."
+        order = dict(row)
+
+        if order["payment_status"] == "paid":
+            return False, "Pembayaran pesanan ini sudah lunas."
+        if order["payment_status"] not in ("pending_payment", "awaiting_verification"):
+            return False, (
+                f"Status pembayaran saat ini: {payment_label(order['payment_status'])}."
+            )
+
+        # Pembayaran online juga menimpa bukti manual yang masih menunggu review,
+        # supaya satu invoice tidak diverifikasi dua kali.
+        cursor = await conn.execute(
+            "UPDATE orders SET payment_status = 'paid', order_status = 'queued', "
+            "paid_at = ?, updated_at = ?, admin_note = NULL "
+            "WHERE id = ? AND payment_status IN "
+            "('pending_payment', 'awaiting_verification')",
+            (now, now, order_id),
+        )
+        if cursor.rowcount != 1:
+            await cursor.close()
+            return False, "Pesanan sudah diproses sebelumnya."
+        await cursor.close()
+
+        await conn.execute(
+            "UPDATE payments SET status = 'verified', reviewed_at = ?, "
+            "note = ? WHERE order_id = ? AND status = 'waiting'",
+            (now, f"Digantikan pembayaran online via {label}", order_id),
+        )
+        await conn.execute(
+            """
+            INSERT INTO payments(
+                order_id, method_id, method_label, amount, proof_type,
+                status, submitted_at, reviewed_at, note, idempotency_key
+            ) VALUES(?, NULL, ?, ?, 'online', 'verified', ?, ?, ?, ?)
+            """,
+            (
+                order_id,
+                label,
+                int(order["total_price"]),
+                now,
+                now,
+                f"Dibayar otomatis via {label}",
+                order.get("idempotency_key"),
+            ),
+        )
+        await conn.execute(
+            "INSERT INTO audit_log(actor_id, action, detail, created_at) VALUES(?, ?, ?, ?)",
+            (
+                order["user_telegram_id"],
+                "payment_online",
+                f"{order['invoice']} via {label} total={order['total_price']}",
+                now,
+            ),
+        )
+
+    order["payment_status"] = "paid"
+    order["order_status"] = "queued"
+
+    await notify.notify_user(
+        bot,
+        order["user_telegram_id"],
+        (
+            "✅ <b>Pembayaran Diterima</b>\n\n"
+            f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+            f"Layanan: {esc(order['service_name'])}\n"
+            f"Total: <b>{format_rupiah(order['total_price'])}</b>\n"
+            f"Metode: {esc(label)}\n\n"
+            "Pesanan kamu sedang diteruskan ke provider. "
+            "Kami akan mengirim notifikasi ketika status pesanan berubah.\n"
+            f"Progress: {order_progress('paid', 'queued')}"
+        ),
+    )
+    await notify.notify_admins(
+        bot,
+        "💳 <b>Pembayaran Online Diterima</b>\n\n"
+        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+        f"Total: <b>{format_rupiah(order['total_price'])}</b>\n"
+        f"Metode: {esc(label)}",
+    )
+    await channel.notify(
+        bot,
+        db,
+        "payments",
+        "✅ <b>Pembayaran Online Diterima</b>\n\n"
+        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+        f"Total: <b>{format_rupiah(order['total_price'])}</b>\n"
+        f"Metode: {esc(label)}",
+        event_key=f"chan:online:{order['invoice']}",
+    )
+
+    ok, message = await submit_to_provider(bot, db, order_id)
+    if not ok:
+        await notify.notify_admins(
+            bot,
+            "⚠️ <b>Pembayaran online terverifikasi, tetapi pengiriman gagal</b>\n\n"
+            f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+            f"Alasan: {esc(message)}\n\n"
+            "Buka Panel Admin → Daftar Pesanan untuk mencoba kirim ulang.",
+        )
+    return True, message
+
+
 async def reject_payment(
     bot: Bot, db: Database, order_id: int, admin_id: int, reason: str = ""
 ) -> "tuple[bool, str]":

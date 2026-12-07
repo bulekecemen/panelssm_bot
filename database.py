@@ -132,6 +132,10 @@ CREATE TABLE IF NOT EXISTS orders (
     payment_deadline     TEXT,
     paid_at              TEXT,
     submitted_at         TEXT,
+    payment_url          TEXT,
+    payment_ref          TEXT,
+    payment_expires_at   TEXT,
+    doku_checked_at      TEXT,
     updated_at           TEXT NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id),
     FOREIGN KEY (service_id) REFERENCES services(id)
@@ -187,6 +191,10 @@ CREATE TABLE IF NOT EXISTS nokos_orders (
     payment_deadline   TEXT,
     paid_at            TEXT,
     submitted_at       TEXT,
+    payment_url        TEXT,
+    payment_ref        TEXT,
+    payment_expires_at TEXT,
+    doku_checked_at    TEXT,
     updated_at         TEXT NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id)
 );
@@ -314,6 +322,10 @@ DEFAULT_SETTINGS = {
     "markup_fixed": DEFAULT_MARKUP_FIXED,
     "payment_timeout_minutes": PAYMENT_TIMEOUT_MINUTES,
     "status_sync_interval": STATUS_SYNC_INTERVAL,
+    # Pembayaran online DOKU Checkout produksi (opsional, dari panel admin).
+    "doku_enabled": "0",
+    "doku_client_id": "",
+    "doku_secret_key": "",
     # Channel Telegram untuk struk & notifikasi toko (diatur dari panel admin).
     "channel_id": "",
     "channel_receipts_enabled": "1",
@@ -377,7 +389,21 @@ class Database:
             await self.conn.commit()
             logger.info("Migrasi database: kolom providers.api_secret ditambahkan.")
 
-        # Kunci idempotensi pada tabel payments (pembayaran manual).
+        # Kunci idempotensi pembayaran online (DOKU) per pesanan.
+        for table in ("orders", "nokos_orders"):
+            cursor = await self.conn.execute(f"PRAGMA table_info({table})")
+            columns = {row["name"] for row in await cursor.fetchall()}
+            await cursor.close()
+            if "idempotency_key" not in columns:
+                await self.conn.execute(
+                    f"ALTER TABLE {table} ADD COLUMN idempotency_key TEXT"
+                )
+                await self.conn.commit()
+                logger.info(
+                    "Migrasi database: kolom %s.idempotency_key ditambahkan.", table
+                )
+
+        # Kunci idempotensi pada tabel payments (pembayaran online/manual).
         cursor = await self.conn.execute("PRAGMA table_info(payments)")
         columns = {row["name"] for row in await cursor.fetchall()}
         await cursor.close()
@@ -388,7 +414,7 @@ class Database:
             await self.conn.commit()
             logger.info("Migrasi database: kolom payments.idempotency_key ditambahkan.")
 
-        # Sisa kolom pembayaran online DOKU pada database lama dibuang.
+        # Kolom pembayaran online DOKU untuk pesanan SMM & nokos.
         for table in ("orders", "nokos_orders"):
             cursor = await self.conn.execute(f"PRAGMA table_info({table})")
             columns = {row["name"] for row in await cursor.fetchall()}
@@ -398,22 +424,16 @@ class Database:
                 "payment_ref",
                 "payment_expires_at",
                 "doku_checked_at",
-                "idempotency_key",
             ):
-                if column not in columns:
+                if column in columns:
                     continue
-                try:
-                    await self.conn.execute(
-                        f"ALTER TABLE {table} DROP COLUMN {column}"
-                    )
-                    await self.conn.commit()
-                    logger.info(
-                        "Migrasi database: kolom %s.%s DOKU dihapus.", table, column
-                    )
-                except Exception:  # noqa: BLE001 - SQLite lama belum mendukung
-                    logger.warning(
-                        "Kolom %s.%s tidak bisa dihapus otomatis.", table, column
-                    )
+                await self.conn.execute(
+                    f"ALTER TABLE {table} ADD COLUMN {column} TEXT"
+                )
+                await self.conn.commit()
+                logger.info(
+                    "Migrasi database: kolom %s.%s ditambahkan.", table, column
+                )
 
         # Identitas pengirim bukti pembayaran (chat_id Telegram pengirim).
         cursor = await self.conn.execute("PRAGMA table_info(payments)")
@@ -436,16 +456,15 @@ class Database:
             await self.conn.commit()
             logger.info("Migrasi database: kolom chat_logs.message_id ditambahkan.")
 
-        # Semua pengaturan pembayaran online DOKU tidak dipakai lagi.
+        # Field API Key DOKU tidak dipakai: hapus sisa nilainya bila pernah ada.
         cursor = await self.conn.execute(
-            "DELETE FROM settings WHERE key IN ('doku_enabled', 'doku_production', "
-            "'doku_client_id', 'doku_secret_key', 'doku_api_key')"
+            "DELETE FROM settings WHERE key = 'doku_api_key'"
         )
         deleted = cursor.rowcount
         await cursor.close()
         await self.conn.commit()
         if deleted:
-            logger.info("Migrasi database: %s baris setting DOKU dihapus.", deleted)
+            logger.info("Migrasi database: baris setting doku_api_key dihapus.")
 
     async def _seed_settings(self) -> None:
         now = utc_iso()
@@ -578,7 +597,7 @@ class Database:
             return cursor.rowcount == 1
 
     async def claim_event(self, key: str) -> bool:
-        """Klaim kunci idempoten (mis. ``payment:<invoice>:paid``)."""
+        """Klaim kunci idempoten (mis. ``doku:<invoice>:paid``)."""
 
         async with self._lock:
             cursor = await self.conn.execute(

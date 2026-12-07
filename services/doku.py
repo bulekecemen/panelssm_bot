@@ -1,0 +1,565 @@
+"""Klien DOKU Checkout (Jokul, non-SNAP).
+
+Alur yang dipakai bot:
+1. ``create_payment_for()`` membuat sesi pembayaran dan menyimpan ``payment.url``.
+2. Pelanggan membayar di halaman DOKU.
+3. ``check_payment()`` menanyakan status transaksi ke Check Status API.
+
+Karena status diambil dengan polling, bot tidak membutuhkan domain publik,
+webhook, atau port yang terbuka — aman dijalankan di Termux/Pterodactyl.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import logging
+import re
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any, Mapping
+
+import httpx
+
+from config import HTTP_TIMEOUT
+from utils.helpers import now_utc, parse_dt, utc_iso
+
+logger = logging.getLogger(__name__)
+
+# Bot hanya memakai endpoint produksi DOKU; tidak ada mode sandbox.
+BASE_URL = "https://api.doku.com"
+CHECKOUT_PATH = "/checkout/v1/payment"
+STATUS_PATH = "/orders/v1/status/{reference}"
+
+# Status transaksi DOKU yang dianggap lunas.
+PAID_STATUSES = {"SUCCESS"}
+
+
+class DokuError(Exception):
+    """Kesalahan DOKU dengan pesan yang aman ditampilkan ke pengguna."""
+
+
+def is_enabled(settings: Mapping[str, Any]) -> bool:
+    """True jika pembayaran online DOKU aktif dan kredensialnya lengkap."""
+
+    return (
+        str(settings.get("doku_enabled") or "0") == "1"
+        and bool(str(settings.get("doku_client_id") or "").strip())
+        and bool(str(settings.get("doku_secret_key") or "").strip())
+    )
+
+
+def payment_reference(invoice: str) -> str:
+    """Nomor invoice yang dikirim ke DOKU.
+
+    DOKU membatasi 64 karakter dan tidak mengizinkan simbol untuk kanal Kartu
+    Kredit Indonesia, jadi hanya huruf/angka yang dipakai.
+    """
+
+    reference = "".join(char for char in str(invoice) if char.isalnum())
+    return reference[:64] or uuid.uuid4().hex[:20]
+
+
+def signature(
+    client_id: str,
+    request_id: str,
+    timestamp: str,
+    target: str,
+    secret_key: str,
+    digest: "str | None" = None,
+) -> str:
+    """Signature non-SNAP: HMAC-SHA256 base64 dari komponen header."""
+
+    components = [
+        f"Client-Id:{client_id}",
+        f"Request-Id:{request_id}",
+        f"Request-Timestamp:{timestamp}",
+        f"Request-Target:{target}",
+    ]
+    if digest is not None:
+        components.append(f"Digest:{digest}")
+    raw = "\n".join(components)
+    mac = hmac.new(
+        secret_key.encode("utf-8"), raw.encode("utf-8"), hashlib.sha256
+    ).digest()
+    return "HMACSHA256=" + base64.b64encode(mac).decode("ascii")
+
+
+def _digest(body: str) -> str:
+    return base64.b64encode(
+        hashlib.sha256(body.encode("utf-8")).digest()
+    ).decode("ascii")
+
+
+def _timestamp() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _parse_expired(value: Any) -> "str | None":
+    """Ubah ``expired_date`` DOKU (yyyyMMddHHmmss WIB) menjadi ISO UTC."""
+
+    raw = str(value or "").strip()
+    if len(raw) < 14 or not raw[:14].isdigit():
+        return None
+    try:
+        wib = datetime.strptime(raw[:14], "%Y%m%d%H%M%S").replace(
+            tzinfo=timezone(timedelta(hours=7))
+        )
+    except ValueError:
+        return None
+    return utc_iso(wib.astimezone(timezone.utc))
+
+
+CREDENTIAL_ERROR_WORDS = (
+    "signature",
+    "client id",
+    "clientid",
+    "api key",
+    "apikey",
+    "unauthorized",
+    "unauthenticated",
+    "credential",
+)
+
+
+def _normalized(message: str) -> str:
+    """Huruf kecil, tanpa tanda hubung/garis bawah, spasi dirapikan."""
+
+    return " ".join(
+        str(message or "").lower().replace("-", " ").replace("_", " ").split()
+    )
+
+
+def is_timestamp_error(message: str) -> bool:
+    """True bila DOKU menolak request karena ``Request-Timestamp`` melenceng.
+
+    Kesalahan ini terjadi sebelum signature diperiksa, jadi TIDAK boleh
+    dianggap sebagai bukti bahwa Client ID/Secret Key valid.
+    """
+
+    normalized = _normalized(message)
+    return (
+        "request timestamp" in normalized
+        or "timestamp is not in" in normalized
+        or "not in +- 60 second" in normalized
+    )
+
+
+def credentials_accepted(status_code: int, message: str) -> bool:
+    """Tafsirkan balasan DOKU saat tes kredensial.
+
+    Hanya 401/403 atau pesan yang menyebut Client ID/signature/API key yang
+    dianggap kredensial ditolak. HTTP 400 lain (misalnya format invoice uji
+    tidak dikenal) berarti signature sudah diterima, dan 404 hanya berarti
+    invoice uji tidak ada. Penolakan karena ``Request-Timestamp`` di luar
+    ±60 detik juga dianggap belum lolos: DOKU berhenti di pemeriksaan waktu,
+    sehingga signature belum diverifikasi. Tanda hubung dinormalisasi lebih
+    dulu supaya ``Invalid Client-Id`` terbaca sama dengan ``invalid client id``.
+    """
+
+    if status_code in (401, 403):
+        return False
+    if is_timestamp_error(message):
+        return False
+    normalized = _normalized(message)
+    if any(word in normalized for word in CREDENTIAL_ERROR_WORDS):
+        return False
+    return True
+
+
+def is_client_id_error(message: str) -> bool:
+    """True bila pesan DOKU menunjuk Client ID yang tidak dikenali."""
+
+    normalized = _normalized(message)
+    return "client id" in normalized or "clientid" in normalized
+
+
+def credential_hint(message: str) -> str:
+    """Saran perbaikan saat DOKU menolak Client ID atau signature."""
+
+    normalized = _normalized(message)
+    if is_timestamp_error(message):
+        return (
+            "Jam server/perangkat bot melenceng lebih dari 60 detik dari jam "
+            "DOKU. Sinkronkan jam dulu (Android: Set time automatically; VPS: "
+            "timedatectl set-ntp true), lalu tekan ✅ Tes Kredensial DOKU lagi. "
+            "Selama jam belum benar, status kredensial belum bisa dipastikan."
+        )
+    if is_client_id_error(message):
+        return (
+            "Client ID tidak dikenali DOKU. Bot memakai endpoint produksi "
+            "(api.doku.com), jadi salin ulang Client ID akun produksi dari "
+            "dashboard.doku.com: Panel Admin → ⚙️ Pengaturan Bot → "
+            "🆔 Client ID DOKU, lalu tekan ✅ Tes Kredensial DOKU."
+        )
+    if "signature" in normalized:
+        return (
+            "Signature ditolak: Secret Key tidak cocok dengan Client ID. Pastikan "
+            "keduanya berasal dari akun DOKU produksi yang sama."
+        )
+    return ""
+
+
+CLIENT_ID_RE = re.compile(r"^(?:BRN|MCH)-[0-9A-Za-z]+(?:-[0-9A-Za-z]+)*$")
+SECRET_KEY_RE = re.compile(r"^SK-[0-9A-Za-z_-]{8,}$")
+MASK_MARKERS = ("*", "…", "•", "...")
+
+
+def _looks_like_public_key(value: str) -> bool:
+    upper = value.upper()
+    return "PUBLIC KEY" in upper or "PRIVATE KEY" in upper
+
+
+def credential_mismatch(kind: str, value: str) -> "str | None":
+    """Pesan singkat bila nilai jelas bukan untuk kolom ``kind``.
+
+    ``kind`` bernilai ``"client_id"`` atau ``"secret_key"``. Pemeriksaan ini
+    sengaja longgar: tujuannya menangkap salah tempel yang jelas (Secret Key,
+    API Key, atau public key di kolom yang keliru, serta nilai tersamarkan),
+    bukan memvalidasi kredensial ke DOKU.
+    """
+
+    text = str(value or "").strip()
+    if kind == "client_id":
+        if _looks_like_public_key(text):
+            return (
+                "Itu public key DOKU, bukan Client ID, dan bot tidak memakainya. "
+                "Isi Client ID (BRN-…) lewat tombol 🆔 Client ID DOKU."
+            )
+        if text.lower().startswith("doku_key_"):
+            return (
+                "Itu API Key (doku_key_…) yang tidak dipakai DOKU Checkout. "
+                "Isi Client ID (BRN-…) lewat tombol 🆔 Client ID DOKU."
+            )
+        if text.upper().startswith("SK-"):
+            return (
+                "Itu Secret Key. Tempel lewat tombol 🗝️ Secret Key DOKU, lalu "
+                "isi Client ID (BRN-…) di tombol 🆔 Client ID DOKU."
+            )
+        if not CLIENT_ID_RE.match(text):
+            return (
+                "Client ID DOKU berbentuk BRN-… (mis. BRN-0239-1736742088036). "
+                "Tekan tombol 🆔 Client ID DOKU lalu tempel ulang."
+            )
+        return None
+
+    if _looks_like_public_key(text):
+        return (
+            "Itu public key DOKU, bukan Secret Key, dan bot tidak memakainya. "
+            "Isi Secret Key (SK-…) lewat tombol 🗝️ Secret Key DOKU."
+        )
+    if text.lower().startswith("doku_key_"):
+        return (
+            "Itu API Key (doku_key_…) yang tidak dipakai DOKU Checkout. Isi "
+            "Secret Key (SK-…) lewat tombol 🗝️ Secret Key DOKU."
+        )
+    if text.upper().startswith(("BRN-", "MCH-")):
+        return (
+            "Itu Client ID. Tempel lewat tombol 🆔 Client ID DOKU, lalu isi "
+            "Secret Key (SK-…) di tombol 🗝️ Secret Key DOKU."
+        )
+    if any(marker in text for marker in MASK_MARKERS):
+        return (
+            "Itu Secret Key versi tersamarkan, bukan nilai lengkapnya. Klik "
+            "Reveal Key + OTP, lalu Copy Secret Key dan tempel lagi."
+        )
+    if not SECRET_KEY_RE.match(text):
+        return (
+            "Secret Key DOKU diawali SK-… dan panjangnya puluhan karakter. "
+            "Tekan tombol 🗝️ Secret Key DOKU lalu tempel nilai lengkapnya."
+        )
+    return None
+
+
+def _error_message(payload: Any, fallback: str) -> str:
+    """Ambil alasan penolakan dari bentuk respons DOKU yang didokumentasikan.
+
+    Respons sukses memakai ``message`` (daftar), sedangkan respons gagal
+    (HTTP 400) memakai ``error_messages``. Keduanya dibaca supaya pesan asli
+    DOKU seperti ``Invalid Client-Id`` tetap tampil di panel dan petunjuk
+    perbaikannya bisa dipilih.
+    """
+
+    if isinstance(payload, Mapping):
+        message = payload.get("message")
+        if isinstance(message, list):
+            text = "; ".join(str(item) for item in message if str(item).strip())
+            if text:
+                return text
+        errors = payload.get("error_messages")
+        if isinstance(errors, list):
+            text = "; ".join(str(item) for item in errors if str(item).strip())
+            if text:
+                return text
+        error = payload.get("error")
+        if isinstance(error, Mapping):
+            text = str(error.get("message") or "").strip()
+            if text:
+                return text
+    return fallback
+
+
+class DokuClient:
+    """Pembungkus tipis dua endpoint DOKU yang dipakai bot."""
+
+    def __init__(
+        self,
+        client_id: str,
+        secret_key: str,
+        timeout: float = HTTP_TIMEOUT,
+    ) -> None:
+        self.client_id = client_id.strip()
+        self.secret_key = secret_key.strip()
+        self.base_url = BASE_URL
+        self.timeout = timeout
+
+    def _headers(
+        self, request_id: str, timestamp: str, target: str, digest: "str | None" = None
+    ) -> "dict[str, str]":
+        headers = {
+            "Client-Id": self.client_id,
+            "Request-Id": request_id,
+            "Request-Timestamp": timestamp,
+            "Signature": signature(
+                self.client_id,
+                request_id,
+                timestamp,
+                target,
+                self.secret_key,
+                digest,
+            ),
+        }
+        if digest is not None:
+            headers["Digest"] = digest
+        return headers
+
+    async def create_payment(
+        self,
+        reference: str,
+        amount: int,
+        minutes: int = 60,
+    ) -> "dict[str, Any]":
+        """Buat sesi DOKU Checkout dan kembalikan URL pembayarannya."""
+
+        body = {
+            "order": {
+                "amount": int(amount),
+                "invoice_number": reference,
+            },
+            "payment": {
+                "payment_due_date": max(1, min(int(minutes), 10080)),
+            },
+        }
+        raw_body = json.dumps(body, separators=(",", ":"))
+        request_id = str(uuid.uuid4())
+        timestamp = _timestamp()
+        digest = _digest(raw_body)
+        headers = self._headers(request_id, timestamp, CHECKOUT_PATH, digest)
+        headers["Content-Type"] = "application/json"
+
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                response = await client.post(
+                    self.base_url + CHECKOUT_PATH,
+                    content=raw_body.encode("utf-8"),
+                    headers=headers,
+                )
+        except httpx.HTTPError as exc:
+            logger.warning("Gagal menghubungi DOKU: %s", exc)
+            raise DokuError(
+                "Tidak dapat menghubungi DOKU. Periksa koneksi server lalu coba lagi."
+            ) from exc
+
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = {}
+
+        if response.status_code >= 400:
+            message = _error_message(
+                payload, f"DOKU menolak permintaan (HTTP {response.status_code})."
+            )
+            logger.warning("DOKU create payment gagal: %s", message)
+            raise DokuError(message)
+
+        payment = (payload.get("response") or {}).get("payment") or {}
+        url = str(payment.get("url") or "").strip()
+        if not url:
+            raise DokuError(
+                _error_message(payload, "DOKU tidak mengembalikan URL pembayaran.")
+            )
+        return {
+            "url": url,
+            "token_id": str(payment.get("token_id") or ""),
+            "expires_at": _parse_expired(payment.get("expired_date")),
+        }
+
+    async def check_credentials(self) -> "dict[str, Any]":
+        """Uji Client ID + Secret Key tanpa membuat transaksi.
+
+        Check Status API dipanggil dengan nomor invoice acak: signature yang
+        salah ditolak dengan HTTP 401/403, sedangkan kredensial yang benar
+        berujung pada 404 "not found" karena invoice tersebut tidak ada.
+        Pesan DOKU dikembalikan apa adanya agar bisa ditampilkan di panel.
+        """
+
+        reference = "CREDTEST" + datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+        target = STATUS_PATH.format(reference=reference)
+        request_id = str(uuid.uuid4())
+        timestamp = _timestamp()
+        headers = self._headers(request_id, timestamp, target)
+
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                response = await client.get(self.base_url + target, headers=headers)
+        except httpx.HTTPError as exc:
+            logger.warning("Gagal menghubungi DOKU saat tes kredensial: %s", exc)
+            raise DokuError(
+                "Tidak dapat menghubungi DOKU. Periksa koneksi server lalu coba lagi."
+            ) from exc
+
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = {}
+
+        code = int(response.status_code)
+        message = _error_message(payload, f"DOKU membalas HTTP {code} tanpa pesan.")
+        return {
+            "ok": credentials_accepted(code, message),
+            "status_code": code,
+            "message": message,
+            "base_url": self.base_url,
+        }
+
+    async def check_status(self, reference: str) -> "dict[str, Any]":
+        """Ambil status transaksi berdasarkan nomor invoice DOKU."""
+
+        target = STATUS_PATH.format(reference=reference)
+        request_id = str(uuid.uuid4())
+        timestamp = _timestamp()
+        headers = self._headers(request_id, timestamp, target)
+
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                response = await client.get(self.base_url + target, headers=headers)
+        except httpx.HTTPError as exc:
+            logger.warning("Gagal cek status DOKU: %s", exc)
+            raise DokuError("Tidak dapat menghubungi DOKU untuk cek status.") from exc
+
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = {}
+
+        if response.status_code >= 400:
+            raise DokuError(
+                _error_message(
+                    payload, f"DOKU menolak cek status (HTTP {response.status_code})."
+                )
+            )
+
+        transaction = payload.get("transaction") or {}
+        order = payload.get("order") or {}
+        amount_raw = order.get("amount")
+        try:
+            amount = int(float(amount_raw))
+        except (TypeError, ValueError):
+            amount = None
+        return {
+            "status": str(transaction.get("status") or "").upper(),
+            "order_status": str(order.get("status") or "").upper(),
+            "amount": amount,
+            "channel": str((payload.get("channel") or {}).get("id") or ""),
+            "raw": payload,
+        }
+
+
+def client_from_settings(settings: Mapping[str, Any]) -> DokuClient:
+    """Bangun klien dari pengaturan panel admin; lempar DokuError bila kosong."""
+
+    if not is_enabled(settings):
+        raise DokuError(
+            "Pembayaran online DOKU belum diaktifkan admin. "
+            "Gunakan transfer manual atau hubungi admin."
+        )
+    return DokuClient(
+        str(settings.get("doku_client_id") or ""),
+        str(settings.get("doku_secret_key") or ""),
+    )
+
+
+def _remaining_minutes(order: Mapping[str, Any]) -> int:
+    deadline = parse_dt(order.get("payment_deadline"))
+    if deadline is None:
+        return 60
+    seconds = (deadline - now_utc()).total_seconds()
+    return max(1, min(int(seconds // 60) or 1, 1440))
+
+
+async def create_payment_for(
+    db, table: str, order: Mapping[str, Any]
+) -> "dict[str, Any]":
+    """Buat (atau pakai ulang) link pembayaran DOKU untuk satu pesanan.
+
+    ``table`` hanya boleh ``orders`` atau ``nokos_orders`` (konstanta internal,
+    bukan input pengguna).
+    """
+
+    if table not in ("orders", "nokos_orders"):
+        raise DokuError("Tabel pesanan tidak dikenal.")
+
+    existing_url = str(order.get("payment_url") or "").strip()
+    existing_expiry = parse_dt(order.get("payment_expires_at"))
+    if existing_url and (existing_expiry is None or existing_expiry > now_utc()):
+        return {
+            "url": existing_url,
+            "expires_at": existing_expiry,
+            "reference": str(order.get("payment_ref") or ""),
+            "reused": True,
+        }
+
+    settings = await db.get_settings()
+    client = client_from_settings(settings)
+    reference = payment_reference(str(order["invoice"]))
+    # Kunci idempotensi per pembuatan sesi pembayaran (untuk audit/retry).
+    idempotency_key = str(uuid.uuid4())
+    result = await client.create_payment(
+        reference, int(order["total_price"]), _remaining_minutes(order)
+    )
+    await db.execute(
+        f"UPDATE {table} SET payment_url = ?, payment_ref = ?, "
+        "payment_expires_at = ?, idempotency_key = ?, updated_at = ? "
+        "WHERE id = ? AND payment_status = 'pending_payment'",
+        (
+            result["url"],
+            reference,
+            result.get("expires_at"),
+            idempotency_key,
+            utc_iso(),
+            int(order["id"]),
+        ),
+    )
+    await db.audit(
+        None,
+        "doku_payment_created",
+        f"{order['invoice']} ref={reference} total={order['total_price']}",
+    )
+    result["reference"] = reference
+    result["reused"] = False
+    return result
+
+
+async def check_payment(db, order: Mapping[str, Any]) -> "dict[str, Any]":
+    """Cek status transaksi DOKU untuk satu pesanan."""
+
+    reference = str(order.get("payment_ref") or "").strip() or payment_reference(
+        str(order["invoice"])
+    )
+    settings = await db.get_settings()
+    client = client_from_settings(settings)
+    result = await client.check_status(reference)
+    result["reference"] = reference
+    return result

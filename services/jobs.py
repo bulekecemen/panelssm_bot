@@ -7,7 +7,7 @@ import logging
 from telegram.ext import ContextTypes
 
 from config import BACKUP_INTERVAL_HOURS
-from services import chatlog, nokos as nokos_service, orders, receipts
+from services import chatlog, doku, nokos as nokos_service, orders, receipts, reconciliation
 from utils.helpers import utc_iso
 
 logger = logging.getLogger(__name__)
@@ -86,6 +86,76 @@ async def nokos_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         logger.exception("Job sinkronisasi nokos gagal.")
 
 
+async def doku_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Cek status invoice yang dibayar lewat DOKU Checkout.
+
+    Tanpa webhook: status ditanyakan berkala ke Check Status API. Semua invoice
+    pending yang punya link DOKU ikut dicek pada setiap putaran, diurutkan dari
+    yang paling lama tidak dicek (``doku_checked_at``), supaya tidak ada invoice
+    yang tertinggal hanya karena jumlahnya lebih dari satu batch. Invoice yang
+    sudah SUCCESS langsung ditandai lunas lalu diteruskan ke provider.
+    """
+
+    db = context.application.bot_data["db"]
+    try:
+        settings = await db.get_settings()
+        if not doku.is_enabled(settings):
+            return
+        for table, service in (
+            ("orders", orders),
+            ("nokos_orders", nokos_service),
+        ):
+            rows = await db.fetchall(
+                f"SELECT * FROM {table} WHERE payment_status = 'pending_payment' "
+                "AND payment_url IS NOT NULL AND payment_url <> '' "
+                "ORDER BY COALESCE(doku_checked_at, '') ASC, id ASC"
+            )
+            for row in rows:
+                try:
+                    result = await doku.check_payment(db, row)
+                    if result["status"] not in doku.PAID_STATUSES:
+                        continue
+                    paid_amount = result.get("amount")
+                    if paid_amount is not None and int(paid_amount) != int(
+                        row["total_price"]
+                    ):
+                        logger.warning(
+                            "Nominal DOKU %s tidak cocok: %s != %s",
+                            row["invoice"],
+                            paid_amount,
+                            row["total_price"],
+                        )
+                        await db.audit(
+                            None,
+                            "doku_amount_mismatch",
+                            f"{row['invoice']} doku={paid_amount} order={row['total_price']}",
+                        )
+                        continue
+                    await service.confirm_online_payment(
+                        context.bot, db, int(row["id"]), "DOKU Checkout"
+                    )
+                except doku.DokuError as exc:
+                    logger.info("Cek status DOKU %s: %s", row["invoice"], exc)
+                except Exception:  # noqa: BLE001 - satu invoice gagal, lanjut
+                    logger.exception(
+                        "Sinkronisasi pembayaran DOKU %s gagal.", row["invoice"]
+                    )
+                finally:
+                    # Catat waktu cek (berhasil maupun gagal) supaya invoice
+                    # yang bermasalah tidak selalu didahulukan tiap putaran.
+                    try:
+                        await db.execute(
+                            f"UPDATE {table} SET doku_checked_at = ? WHERE id = ?",
+                            (utc_iso(), int(row["id"])),
+                        )
+                    except Exception:  # noqa: BLE001
+                        logger.exception(
+                            "Gagal mencatat waktu cek DOKU %s.", row["invoice"]
+                        )
+    except Exception:  # noqa: BLE001
+        logger.exception("Job sinkronisasi DOKU gagal.")
+
+
 async def receipt_retry_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     """Kirim ulang struk yang belum terkirim (setelah restart / gangguan)."""
 
@@ -114,6 +184,20 @@ async def cleanup_job(context: ContextTypes.DEFAULT_TYPE) -> None:
             logger.info("%s riwayat chat lama dibersihkan.", old_logs)
     except Exception:  # noqa: BLE001
         logger.exception("Job pembersihan riwayat chat gagal.")
+
+
+async def doku_reconcile_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Rekonsiliasi status pembayaran DOKU vs. data internal."""
+
+    db = context.application.bot_data["db"]
+    try:
+        summary = await reconciliation.reconcile_doku(db, context.bot)
+        if summary.get("confirmed") or summary.get("amount_mismatch") or summary.get(
+            "status_mismatch"
+        ):
+            logger.info("Rekonsiliasi DOKU: %s", summary)
+    except Exception:  # noqa: BLE001
+        logger.exception("Job rekonsiliasi DOKU gagal.")
 
 
 async def backup_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -163,6 +247,9 @@ def setup_jobs(application, sync_interval: int = 300) -> None:
         nokos_sync_job, interval=60, first=75, name="nokos_sync"
     )
     job_queue.run_repeating(
+        doku_sync_job, interval=60, first=30, name="doku_sync"
+    )
+    job_queue.run_repeating(
         receipt_retry_job, interval=120, first=100, name="receipt_retry"
     )
     job_queue.run_repeating(
@@ -173,5 +260,8 @@ def setup_jobs(application, sync_interval: int = 300) -> None:
         interval=max(1, int(BACKUP_INTERVAL_HOURS)) * 3600,
         first=600,
         name="auto_backup",
+    )
+    job_queue.run_repeating(
+        doku_reconcile_job, interval=6 * 3600, first=300, name="doku_reconcile"
     )
     logger.info("Job berkala terdaftar.")
