@@ -14,8 +14,10 @@ Jalankan:  python tools/selfcheck.py
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
+import re
 import sys
 import tempfile
 from decimal import Decimal
@@ -27,6 +29,9 @@ from database import Database  # noqa: E402
 from services import catalog, doku, orders as order_service, pricing, smm_api  # noqa: E402
 from utils import flags, validators  # noqa: E402
 from utils.helpers import utc_iso  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+KEYBOARD_DIR = ROOT / "keyboards"
 
 PASSED = 0
 FAILED: "list[str]" = []
@@ -40,6 +45,149 @@ def check(condition: bool, label: str) -> None:
     else:
         FAILED.append(label)
         print(f"  ❌ {label}")
+
+
+# ------------------------------------------------- audit callback keyboard
+def _handler_source(path: Path, name: str) -> str:
+    """Ambil source satu fungsi handler (sampai def berikutnya)."""
+
+    text = path.read_text(encoding="utf-8")
+    match = re.search(
+        rf"(?:async )?def {re.escape(name)}\(.*?(?=\n(?:async )?def |\Z)",
+        text,
+        re.S,
+    )
+    return match.group(0) if match else ""
+
+
+def _actions_in(text: str, var: str = "action") -> "set[str]":
+    """Aksi yang dibandingkan handler: `action == "x"` / `action in ("x", …)`."""
+
+    found = set(re.findall(rf'\b{var}\s*==\s*"([a-z0-9_]+)"', text))
+    for block in re.findall(rf"\b{var}\s+in\s+\(([^)]*)\)", text):
+        found.update(re.findall(r'"([a-z0-9_]+)"', block))
+    return found
+
+
+def _router_prefixes(text: str) -> "set[str]":
+    """Prefix dari `CallbackQueryHandler(pattern=r"^…")` di main.py."""
+
+    prefixes: "set[str]" = set()
+    for raw in re.findall(r'pattern=r?"([^"]+)"', text):
+        body = raw.strip("^$").rstrip(":")
+        if body.startswith("(") and body.endswith(")"):
+            prefixes.update(p.strip() for p in body[1:-1].split("|") if p.strip())
+        elif body:
+            prefixes.add(body)
+    return prefixes
+
+
+def _static_callback(node: ast.AST) -> "str | None":
+    """Teks callback yang bisa ditentukan statis; f-string jadi ``{}``."""
+
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.JoinedStr):
+        parts: "list[str]" = []
+        for value in node.values:
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                parts.append(value.value)
+            else:
+                parts.append("{}")
+        return "".join(parts)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left = _static_callback(node.left)
+        right = _static_callback(node.right)
+        if left is not None and right is not None:
+            return left + right
+    return None
+
+
+def _looks_like_callback(text: str) -> bool:
+    """Bentuk ``prefix:isi`` tanpa spasi — ciri callback_data."""
+
+    return bool(re.fullmatch(r"[a-z][a-z0-9_]{0,15}:[A-Za-z0-9_:{}]*", text))
+
+
+def _keyboard_callbacks(directory: Path = KEYBOARD_DIR) -> "set[str]":
+    """Semua callback_data di keyboards/*.py, termasuk f-string dan default."""
+
+    callbacks: "set[str]" = set()
+    for path in sorted(directory.glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            data: "ast.AST | None" = None
+            if isinstance(node, ast.Call):
+                name = getattr(node.func, "id", None) or getattr(
+                    node.func, "attr", None
+                )
+                if name == "btn" and len(node.args) >= 2:
+                    data = node.args[1]
+                elif name == "InlineKeyboardButton":
+                    for keyword in node.keywords:
+                        if keyword.arg == "callback_data":
+                            data = keyword.value
+            elif (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and _looks_like_callback(node.value)
+            ):
+                callbacks.add(node.value)
+            if data is not None:
+                text = _static_callback(data)
+                if text and ":" in text:
+                    callbacks.add(text)
+    return callbacks
+
+
+def _unrouted_callbacks(root: Path = ROOT) -> "list[tuple[str, str]]":
+    """Callback keyboard yang tidak punya cabang handler mana pun."""
+
+    prefixes = _router_prefixes((root / "main.py").read_text(encoding="utf-8"))
+    admin_sections = _actions_in(
+        _handler_source(root / "admin/panel.py", "_route"), "section"
+    )
+    nokos_heads = _actions_in(
+        _handler_source(root / "admin/nokos_panel.py", "route"), "head"
+    )
+    user_source = root / "handlers/user.py"
+    nokos_source = root / "handlers/nokos.py"
+    menu_actions = _actions_in(_handler_source(user_source, "cb_menu"))
+    catalog_actions = _actions_in(_handler_source(user_source, "cb_catalog"))
+    order_actions = _actions_in(_handler_source(user_source, "cb_order"))
+    nokos_actions = _actions_in(_handler_source(nokos_source, "cb_nokos"))
+    catalog_prefixes = {"cat", "ig", "c", "s", "d", "buy", "srch"}
+    order_prefixes = {"co", "pm", "ck", "od", "h", "pay", "dpay", "dpayck"}
+
+    missing: "list[tuple[str, str]]" = []
+    for callback in sorted(_keyboard_callbacks(root / "keyboards")):
+        parts = callback.split(":")
+        prefix = parts[0]
+        if prefix not in prefixes:
+            missing.append((callback, "tidak ada CallbackQueryHandler di main.py"))
+        elif prefix == "adm":
+            section = parts[1] if len(parts) > 1 else ""
+            if section == "nks":
+                head = parts[2] if len(parts) > 2 else ""
+                # ``{}`` = segmen dinamis (mis. nomor halaman) yang dicek
+                # oleh ``head.isdigit()`` di panel nokos.
+                if head and head != "{}" and not head.isdigit() and head not in nokos_heads:
+                    missing.append((callback, "aksi panel nokos tidak dikenali"))
+            elif section and section not in admin_sections:
+                missing.append((callback, "section _route admin tidak dikenali"))
+        elif prefix == "nks":
+            action = parts[1] if len(parts) > 1 else ""
+            if action and action != "{}" and action not in nokos_actions:
+                missing.append((callback, "aksi cb_nokos tidak dikenali"))
+        elif prefix == "m":
+            action = parts[1] if len(parts) > 1 else ""
+            if action and action != "{}" and action not in menu_actions:
+                missing.append((callback, "aksi cb_menu tidak dikenali"))
+        elif prefix in catalog_prefixes and prefix not in catalog_actions:
+            missing.append((callback, "aksi cb_catalog tidak dikenali"))
+        elif prefix in order_prefixes and prefix not in order_actions:
+            missing.append((callback, "aksi cb_order tidak dikenali"))
+    return missing
 
 
 class FakeBot:
@@ -617,6 +765,18 @@ async def run() -> None:
             any(row["provider_service_id"] == "IG-TEST-1" for row in ig_services),
             "layanan Instagram ikut tampil di daftar gabungan",
         )
+
+        # ------------------------------------------------ router tombol keyboard
+        print("\n[12] Setiap callback_data keyboard punya handler")
+        callbacks = _keyboard_callbacks()
+        unrouted = _unrouted_callbacks()
+        check(len(callbacks) >= 40, f"{len(callbacks)} callback terbaca dari keyboards/")
+        check(
+            not unrouted,
+            "semua callback punya cabang di main.py / _route admin / panel nokos",
+        )
+        for callback, reason in unrouted:
+            print(f"     ❌ {callback} — {reason}")
 
         await db.close()
 
