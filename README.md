@@ -864,6 +864,23 @@ automatically**; VPS → `sudo timedatectl set-ntp true`.
 3. Tekan **✅ Tes Kredensial DOKU** lagi — baru setelah itu status kredensial
    bisa dipastikan.
 
+### Kalau muncul `PAYMENT CHANNEL IS INACTIVE`
+
+Artinya layanan **QRIS belum aktif di akun DOKU merchant**. Bot hanya mengirim
+`payment_method_types = ["QRIS"]`, jadi DOKU menolak membuat pembayaran. Ini
+masalah aktivasi layanan di sisi DOKU, bukan Client ID/Secret Key, dan tidak
+bisa diperbaiki dari kode bot.
+
+1. Buka [DOKU Dashboard](https://dashboard.doku.com) → aktifkan layanan QRIS
+   ([panduan resmi](https://docs.doku.com/get-started/manage-business/activate-services)).
+   Aktivasi QRIS butuh persetujuan akuisisi/acquirer, jadi tidak langsung aktif.
+2. Tunggu status layanan QRIS aktif di dashboard (bisa beberapa hari kerja).
+   Pastikan juga **Checkout Page** aktif di *Setting → Checkout Page*.
+3. Tekan **✅ Tes Kredensial DOKU** untuk memastikan Client ID/Secret Key, lalu
+   buat pesanan dan coba **⚡ Bayar Online** lagi.
+4. Selama QRIS belum aktif, pelanggan tetap bisa membayar lewat transfer manual;
+   bot menampilkan pesan yang menjelaskan hal ini, bukan error mentah DOKU.
+
 ### Cara kerja
 
 1. Pelanggan menekan **⚡ Bayar Online** → bot memanggil

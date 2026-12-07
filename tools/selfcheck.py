@@ -762,6 +762,15 @@ async def run() -> None:
             doku.DokuClient("BRN-1", "SK-1").base_url == "https://api.doku.com",
             "klien DOKU selalu memakai endpoint produksi",
         )
+        channel_error = "PAYMENT CHANNEL IS INACTIVE"
+        check(
+            doku.is_channel_inactive(channel_error),
+            "penolakan kanal QRIS tidak aktif dikenali",
+        )
+        check(
+            "aktifkan layanan QRIS" in doku.credential_hint(channel_error),
+            "petunjuk aktivasi QRIS ditampilkan",
+        )
 
         class _DokuResponse:
             def __init__(self, status_code=200, payload=None, headers=None) -> None:
@@ -886,6 +895,25 @@ async def run() -> None:
         )
         doku.reset_clock()
         check(abs(doku.clock_offset()) < 0.001, "koreksi jam bisa direset")
+
+        _DokuHttpStub.calls = []
+        _DokuHttpStub.responses = [
+            _DokuResponse(400, {"error_messages": [channel_error]})
+        ]
+        doku.httpx.AsyncClient = _DokuHttpStub
+        try:
+            channel_message = ""
+            try:
+                await doku.DokuClient("BRN-1", "SK-1").create_payment("INV3", 1000)
+            except doku.DokuError as exc:
+                channel_message = str(exc)
+        finally:
+            doku.httpx.AsyncClient = original_doku_http
+        check(
+            "belum aktif di akun DOKU" in channel_message
+            and channel_error in channel_message,
+            "error kanal tidak aktif diterjemahkan untuk pelanggan",
+        )
 
         # ------------------------------------------------------ bendera & Instagram
         print("\n[11] Bendera negara nokos & kategori Instagram")

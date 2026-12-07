@@ -228,6 +228,17 @@ def credentials_accepted(status_code: int, message: str) -> bool:
     return True
 
 
+def is_channel_inactive(message: str) -> bool:
+    """True bila DOKU menolak karena kanal QRIS belum aktif di akun merchant."""
+
+    normalized = _normalized(message)
+    return (
+        "payment channel is inactive" in normalized
+        or "channel is inactive" in normalized
+        or "belum aktif di akun doku" in normalized
+    )
+
+
 def is_client_id_error(message: str) -> bool:
     """True bila pesan DOKU menunjuk Client ID yang tidak dikenali."""
 
@@ -246,6 +257,16 @@ def credential_hint(message: str) -> str:
             "DOKU dan mengulang request, tetapi masih ditolak. Sinkronkan jam "
             "perangkat (Android: Set time automatically; VPS: timedatectl "
             "set-ntp true), lalu tekan ✅ Tes Kredensial DOKU lagi."
+        )
+    if is_channel_inactive(message):
+        return (
+            "Kanal QRIS belum aktif di akun DOKU merchant, jadi DOKU menolak "
+            "pembuatan pembayaran. Buka DOKU Dashboard → aktifkan layanan QRIS "
+            "(panduan: https://docs.doku.com/get-started/manage-business/"
+            "activate-services). Aktivasi QRIS butuh persetujuan akuisisi dan "
+            "bisa memakan waktu; setelah aktif, tekan ✅ Tes Kredensial DOKU "
+            "lalu coba ⚡ Bayar Online lagi. Sementara itu pelanggan tetap bisa "
+            "memakai transfer manual."
         )
     if is_client_id_error(message):
         return (
@@ -478,6 +499,11 @@ class DokuClient:
                 payload, f"DOKU menolak permintaan (HTTP {response.status_code})."
             )
             logger.warning("DOKU create payment gagal: %s", message)
+            if is_channel_inactive(message):
+                message = (
+                    "QRIS belum aktif di akun DOKU merchant, jadi pembayaran "
+                    f"online tidak bisa dibuat. (DOKU: {message})"
+                )
             raise DokuError(message)
 
         payment = (payload.get("response") or {}).get("payment") or {}
