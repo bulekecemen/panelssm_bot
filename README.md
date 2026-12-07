@@ -755,6 +755,11 @@ yang benar, dan pesan berisi nilai itu langsung dihapus dari chat.
 > layar pengaturan — hanya status **Tersimpan ✅**. Kalau perlu mengganti, tekan
 > tombolnya lagi dan tempel nilai baru.
 >
+> Tombol **🗑️ Hapus Kredensial DOKU** mengosongkan Client ID dan Secret Key
+> sekaligus setelah konfirmasi, lalu menampilkan tombol untuk mengisi pasangan
+> kredensial baru. Selama salah satu nilai kosong, ⚡ Bayar Online otomatis
+> nonaktif sampai keduanya terisi lagi.
+>
 > Aturan yang sama berlaku untuk **API Key/Secret Key provider** (tombol
 > **🔑 Tambah API Key** / **🗝️ Tambah Secret Key**) dan **API Key 5SIM**:
 > pesan berisi kunci dihapus otomatis setelah disimpan, dan konfirmasinya

@@ -1415,6 +1415,36 @@ async def _route(
         if args and args[0] == "dokutest":
             await _test_doku_credentials(update, context)
             return
+        if args and args[0] == "dokureset":
+            context.user_data.pop("admin_input", None)
+            context.user_data.pop("state", None)
+            await helpers.render(
+                update.callback_query,
+                "🗑️ <b>Hapus Kredensial DOKU</b>\n\n"
+                "Client ID dan Secret Key yang tersimpan akan dihapus dari "
+                "database, lalu kamu bisa mengisi pasangan kredensial baru.\n\n"
+                "Lanjutkan?",
+                admin_kb.doku_reset_confirm(),
+            )
+            return
+        if args and args[0] == "dokureset_yes":
+            await db.set_setting("doku_client_id", "")
+            await db.set_setting("doku_secret_key", "")
+            await db.audit(uid, "doku_credentials_reset")
+            context.user_data.pop("admin_input", None)
+            context.user_data.pop("state", None)
+            await helpers.render(
+                update.callback_query,
+                "🗑️ <b>Kredensial DOKU Dihapus</b>\n\n"
+                "Client ID DOKU: <b>Belum diisi</b>\n"
+                "Secret Key DOKU: <b>Belum diisi</b>\n\n"
+                "Sekarang isi keduanya dengan kredensial baru dari Dashboard DOKU "
+                "→ Settings → API Keys (pakai tombol Reveal/Regenerate untuk "
+                "mendapatkan Secret Key baru).\n\n"
+                "Setelah Client ID dan Secret Key terisi, tekan ✅ Tes Kredensial DOKU.",
+                admin_kb.doku_credentials_empty(),
+            )
+            return
         if args and args[0] == "k" and len(args) >= 2:
             key = args[1]
             if key not in SETTING_HINTS:

@@ -388,11 +388,31 @@ def settings_menu() -> InlineKeyboardMarkup:
             [btn("🗝️ Secret Key DOKU", "adm:set:k:doku_secret_key")],
             [btn("🧪 Mode DOKU (Sandbox/Produksi)", "adm:set:k:doku_production")],
             [btn("✅ Tes Kredensial DOKU", "adm:set:dokutest")],
+            [btn("🗑️ Hapus Kredensial DOKU", "adm:set:dokureset")],
             [
                 btn("⏰ Batas Bayar", "adm:set:k:payment_timeout_minutes"),
                 btn("🔄 Interval Status", "adm:set:k:status_sync_interval"),
             ],
             [btn("⬅️ Panel Admin", "adm:home")],
+        ]
+    )
+
+
+def doku_reset_confirm() -> InlineKeyboardMarkup:
+    return kb(
+        [
+            [btn("🗑️ Ya, hapus Client ID & Secret Key", "adm:set:dokureset_yes")],
+            [btn("⬅️ Batal", "adm:set")],
+        ]
+    )
+
+
+def doku_credentials_empty() -> InlineKeyboardMarkup:
+    return kb(
+        [
+            [btn("🆔 Isi Client ID DOKU", "adm:set:k:doku_client_id")],
+            [btn("🗝️ Isi Secret Key DOKU", "adm:set:k:doku_secret_key")],
+            [btn("⬅️ Pengaturan", "adm:set")],
         ]
     )
 
