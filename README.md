@@ -211,19 +211,38 @@ Isi `BOT_TOKEN` dan `ADMIN_IDS`, simpan (`Ctrl+O`, Enter, `Ctrl+X`).
 ### 5.5 Jalankan
 
 ```bash
-python main.py
+sh deploy/termux-supervisor.sh
 ```
 
-Hentikan dengan `Ctrl+C`. Bot akan berhenti dengan aman (database ditutup).
+Supervisor menjalankan `python main.py`, mencatat setiap kematian ke
+`logs/supervisor.log`, dan menyalakan bot lagi otomatis (jeda 5 detik, naik
+sampai 60 detik bila bot langsung mati berulang). Hentikan dengan `Ctrl+C`.
+
+Untuk menjalankan tanpa supervisor (misalnya saat mengetes), pakai
+`python main.py`; hentikan dengan `Ctrl+C` agar database ditutup dengan aman.
 
 ### 5.6 Menjalankan ulang & menjaga tetap hidup
 
 ```bash
 termux-wake-lock                # cegah Android mematikan proses
 tmux new -s penelssm            # buat sesi tmux
-python main.py
+sh deploy/termux-supervisor.sh
 # tekan Ctrl+B lalu D untuk keluar dari sesi tanpa mematikan bot
 ```
+
+Baris `Killed` di terminal **bukan** crash Python, melainkan SIGKILL dari
+Android (phantom process killer / penghemat baterai). Supervisor akan
+menyalakannya lagi selama sesi Termux masih hidup. Supaya tidak dibunuh sama
+sekali:
+
+- jalankan `termux-wake-lock` (sudah otomatis oleh supervisor);
+- nonaktifkan optimasi baterai untuk Termux di pengaturan Android;
+- di Android 12+, matikan phantom process killer lewat ADB:
+  `adb shell settings put global settings_enable_monitor_phantom_procs false`
+  (kembalikan dengan nilai `true` bila tidak diperlukan lagi).
+
+Log: `logs/supervisor.log` (riwayat start/stop dan kode keluar),
+`logs/console.log` (output terminal bot), `logs/bot.log` (log aplikasi).
 
 - Melihat bot: `tmux attach -t penelssm`
 - Menghentikan bot: masuk sesi lalu `Ctrl+C`, atau `tmux kill-session -t penelssm`
@@ -237,7 +256,7 @@ cat > ~/.termux/boot/start-penelssm.sh <<'EOF'
 #!/data/data/com.termux/files/usr/bin/sh
 termux-wake-lock
 cd ~/PENELSSMSTORE
-tmux new-session -d -s penelssm 'python main.py'
+tmux new-session -d -s penelssm 'sh deploy/termux-supervisor.sh'
 EOF
 chmod +x ~/.termux/boot/start-penelssm.sh
 ```
