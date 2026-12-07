@@ -194,7 +194,7 @@ def payment_methods(
     rows: list[list[InlineKeyboardButton]] = []
     if online:
         rows.append(
-            [_green("⚡ Bayar Online (QRIS)", f"dpay:{order_id}")]
+            [_green("⚡ Bayar Online (QRIS/VA BRI)", f"dpay:{order_id}")]
         )
     rows.extend(
         [

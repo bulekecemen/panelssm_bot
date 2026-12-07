@@ -771,7 +771,8 @@ Semua pengaturan di atas dapat diubah dari **Panel Admin → Pengaturan Bot →
 
 Selain transfer manual, bot bisa menerima pembayaran otomatis lewat
 [DOKU Checkout](https://docs.doku.com/accept-payments/integration-tools/doku-checkout)
-(khusus **QRIS**; kanal lain yang aktif di akun tidak ditampilkan). Bot **hanya
+(**QRIS** dan **Virtual Account BRI**; kanal lain yang aktif di akun tidak
+ditampilkan). Bot **hanya
 memanggil endpoint produksi** `https://api.doku.com/checkout/v1/payment` — tidak
 ada mode sandbox dan tidak ada pilihan environment. Alur manual tetap tersedia
 sebagai cadangan.
@@ -825,7 +826,7 @@ yang benar, dan pesan berisi nilai itu langsung dihapus dari chat.
 > pesan berisi kunci dihapus otomatis setelah disimpan, dan konfirmasinya
 > dikirim sebagai pesan baru tanpa menampilkan nilainya.
 
-4. Buka invoice mana pun; tombol **⚡ Bayar Online (QRIS)** muncul di halaman
+4. Buka invoice mana pun; tombol **⚡ Bayar Online (QRIS/VA BRI)** muncul di halaman
    pembayaran SMM maupun nokos.
 
 ### Kalau muncul `Invalid Client-Id`
@@ -868,27 +869,36 @@ automatically**; VPS → `sudo timedatectl set-ntp true`.
 
 ### Kalau muncul `PAYMENT CHANNEL IS INACTIVE`
 
-Artinya layanan **QRIS belum aktif di akun DOKU merchant**. Bot hanya mengirim
-`payment_method_types = ["QRIS"]`, jadi DOKU menolak membuat pembayaran. Ini
-masalah aktivasi layanan di sisi DOKU, bukan Client ID/Secret Key, dan tidak
-bisa diperbaiki dari kode bot.
+Artinya kanal yang diminta belum aktif di akun DOKU merchant. Bot mengirim
+`payment_method_types = ["QRIS", "VIRTUAL_ACCOUNT_BRI"]`, dan bila DOKU menolak
+karena salah satu kanal belum aktif, bot otomatis mengulang sekali dengan
+`["VIRTUAL_ACCOUNT_BRI"]` saja. Jadi selama **Virtual Account BRI** aktif,
+pembayaran online tetap bisa dibuat walau QRIS masih `UPDATING`. Pesan error ini
+baru muncul bila **kedua** kanal belum aktif. Ini masalah aktivasi layanan di
+sisi DOKU, bukan Client ID/Secret Key, dan tidak bisa diperbaiki dari kode bot.
 
-1. Buka [DOKU Dashboard](https://dashboard.doku.com) → aktifkan layanan QRIS
+1. Buka [DOKU Dashboard](https://dashboard.doku.com) → **Settings → Service**,
+   aktifkan layanan QRIS dan/atau Virtual Account BRI
    ([panduan resmi](https://docs.doku.com/get-started/manage-business/activate-services)).
-   Aktivasi QRIS butuh persetujuan akuisisi/acquirer, jadi tidak langsung aktif.
-2. Tunggu status layanan QRIS aktif di dashboard (bisa beberapa hari kerja).
-   Pastikan juga **Checkout Page** aktif di *Setting → Checkout Page*.
+   Aktivasi QRIS butuh persetujuan akuisisi/acquirer, jadi statusnya bisa
+   `UPDATING` beberapa hari kerja; VA BRI biasanya langsung `ACTIVE`.
+2. Tunggu status layanan yang dipakai berubah `ACTIVE` di dashboard. Pastikan
+   juga **Checkout Page** aktif di *Setting → Checkout Page*.
 3. Tekan **✅ Tes Kredensial DOKU** untuk memastikan Client ID/Secret Key, lalu
    buat pesanan dan coba **⚡ Bayar Online** lagi.
-4. Selama QRIS belum aktif, pelanggan tetap bisa membayar lewat transfer manual;
-   bot menampilkan pesan yang menjelaskan hal ini, bukan error mentah DOKU.
+4. Selama semua kanal online belum aktif, pelanggan tetap bisa membayar lewat
+   transfer manual; bot menampilkan pesan yang menjelaskan hal ini, bukan error
+   mentah DOKU.
 
 ### Cara kerja
 
 1. Pelanggan menekan **⚡ Bayar Online** → bot memanggil
    `POST https://api.doku.com/checkout/v1/payment` dengan
-   `payment.payment_method_types = ["QRIS"]`, sehingga halaman Checkout hanya
-   menampilkan QRIS, lalu bot menampilkan tombol **🔗 Bayar Sekarang**.
+   `payment.payment_method_types = ["QRIS", "VIRTUAL_ACCOUNT_BRI"]`, sehingga
+   halaman Checkout hanya menampilkan QRIS dan Virtual Account BRI, lalu bot
+   menampilkan tombol **🔗 Bayar Sekarang**. Bila DOKU menjawab
+   `PAYMENT CHANNEL IS INACTIVE` (mis. QRIS masih `UPDATING`), request diulang
+   sekali dengan `["VIRTUAL_ACCOUNT_BRI"]` saja.
 2. Pelanggan membayar di halaman DOKU, lalu kembali ke bot.
 3. Bot memeriksa status lewat `GET /orders/v1/status/{invoice}`:
    - otomatis setiap **60 detik** untuk invoice online yang belum lunas, dan
@@ -926,7 +936,7 @@ yang diizinkan sebelum memakai nominal besar.
       akun provider.
 - [ ] **3. Buat invoice.** Dari akun pelanggan: pilih kategori → layanan →
       target/jumlah → konfirmasi. Invoice baru berstatus belum dibayar dan
-      menampilkan tombol **⚡ Bayar Online (QRIS)**.
+      menampilkan tombol **⚡ Bayar Online (QRIS/VA BRI)**.
 - [ ] **4. Buat link.** Tekan tombol itu; bot membalas tombol **🔗 Bayar Sekarang**
       dengan URL `doku.com`. Pastikan nominal di halaman DOKU **sama** dengan
       total invoice.

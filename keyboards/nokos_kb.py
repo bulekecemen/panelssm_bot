@@ -83,7 +83,7 @@ def payment_methods(
         rows.append(
             [
                 btn(
-                    "⚡ Bayar Online (QRIS)",
+                    "⚡ Bayar Online (QRIS/VA BRI)",
                     f"nks:dpay:{order_id}",
                     style="success",
                 )

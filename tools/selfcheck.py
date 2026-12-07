@@ -783,6 +783,7 @@ async def run() -> None:
 
         class _DokuHttpStub:
             body: "dict" = {}
+            bodies: "list[dict]" = []
             url = ""
             calls: "list[dict]" = []
             responses: "list[_DokuResponse]" = []
@@ -817,6 +818,7 @@ async def run() -> None:
             async def post(self, url, content=None, headers=None):
                 _DokuHttpStub.url = url
                 _DokuHttpStub.body = json.loads(content or b"{}")
+                _DokuHttpStub.bodies.append(_DokuHttpStub.body)
                 return await self._next(url, headers)
 
             async def get(self, url, headers=None):
@@ -831,10 +833,41 @@ async def run() -> None:
             )
         finally:
             doku.httpx.AsyncClient = original_doku_http
-        payment_body = _DokuHttpStub.body.get("payment") or {}
+        payment_body = _DokuHttpStub.bodies[-1].get("payment") or {}
         check(
-            payment_body.get("payment_method_types") == ["QRIS"],
-            "checkout DOKU hanya mengirim kanal QRIS",
+            payment_body.get("payment_method_types")
+            == ["QRIS", "VIRTUAL_ACCOUNT_BRI"],
+            "checkout DOKU mengirim QRIS dan Virtual Account BRI",
+        )
+
+        # QRIS belum aktif (UPDATING): DOKU menolak, bot mengulang sekali hanya
+        # dengan Virtual Account BRI sehingga pembayaran tetap bisa dibuat.
+        _DokuHttpStub.bodies = []
+        _DokuHttpStub.responses = [
+            _DokuResponse(400, {"error_messages": [channel_error]})
+        ]
+        doku.httpx.AsyncClient = _DokuHttpStub
+        try:
+            fallback_result = await doku.DokuClient(
+                "BRN-1", "SK-1"
+            ).create_payment("INV0", 1000)
+        finally:
+            doku.httpx.AsyncClient = original_doku_http
+        check(
+            len(_DokuHttpStub.bodies) == 2
+            and (_DokuHttpStub.bodies[0].get("payment") or {}).get(
+                "payment_method_types"
+            )
+            == ["QRIS", "VIRTUAL_ACCOUNT_BRI"]
+            and (_DokuHttpStub.bodies[1].get("payment") or {}).get(
+                "payment_method_types"
+            )
+            == ["VIRTUAL_ACCOUNT_BRI"],
+            "kanal tidak aktif diulang dengan Virtual Account BRI saja",
+        )
+        check(
+            fallback_result["url"] == "https://doku.test/checkout",
+            "pembayaran tetap dibuat lewat Virtual Account BRI",
         )
         check(
             _DokuHttpStub.url == "https://api.doku.com/checkout/v1/payment",
@@ -898,7 +931,8 @@ async def run() -> None:
 
         _DokuHttpStub.calls = []
         _DokuHttpStub.responses = [
-            _DokuResponse(400, {"error_messages": [channel_error]})
+            _DokuResponse(400, {"error_messages": [channel_error]}),
+            _DokuResponse(400, {"error_messages": [channel_error]}),
         ]
         doku.httpx.AsyncClient = _DokuHttpStub
         try:

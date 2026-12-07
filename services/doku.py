@@ -33,9 +33,14 @@ logger = logging.getLogger(__name__)
 BASE_URL = "https://api.doku.com"
 CHECKOUT_PATH = "/checkout/v1/payment"
 STATUS_PATH = "/orders/v1/status/{reference}"
-# Bot hanya menawarkan QRIS. Nilai ini dikirim di ``payment.payment_method_types``
-# agar halaman Checkout DOKU tidak menampilkan kanal lain yang aktif di akun.
-PAYMENT_METHOD_TYPES = ["QRIS"]
+# Kanal yang ditawarkan di halaman Checkout DOKU. Nilai ini dikirim di
+# ``payment.payment_method_types`` agar kanal lain yang aktif di akun tidak
+# ikut ditampilkan. QRIS jadi pilihan utama, ditambah Virtual Account BRI.
+PAYMENT_METHOD_TYPES = ["QRIS", "VIRTUAL_ACCOUNT_BRI"]
+# Dipakai bila DOKU menolak karena salah satu kanal di daftar utama belum aktif
+# (misalnya QRIS masih berstatus UPDATING di dashboard). Request diulang sekali
+# hanya dengan kanal ini supaya pembayaran tetap bisa dibuat.
+FALLBACK_PAYMENT_METHOD_TYPES = ["VIRTUAL_ACCOUNT_BRI"]
 
 # Selisih jam perangkat terhadap jam server DOKU (detik). DOKU menolak
 # ``Request-Timestamp`` di luar ±60 detik, jadi nilai ini dihitung ulang dari
@@ -229,7 +234,7 @@ def credentials_accepted(status_code: int, message: str) -> bool:
 
 
 def is_channel_inactive(message: str) -> bool:
-    """True bila DOKU menolak karena kanal QRIS belum aktif di akun merchant."""
+    """True bila DOKU menolak karena kanal pembayaran belum aktif di akun merchant."""
 
     normalized = _normalized(message)
     return (
@@ -260,13 +265,14 @@ def credential_hint(message: str) -> str:
         )
     if is_channel_inactive(message):
         return (
-            "Kanal QRIS belum aktif di akun DOKU merchant, jadi DOKU menolak "
-            "pembuatan pembayaran. Buka DOKU Dashboard → aktifkan layanan QRIS "
-            "(panduan: https://docs.doku.com/get-started/manage-business/"
-            "activate-services). Aktivasi QRIS butuh persetujuan akuisisi dan "
-            "bisa memakan waktu; setelah aktif, tekan ✅ Tes Kredensial DOKU "
-            "lalu coba ⚡ Bayar Online lagi. Sementara itu pelanggan tetap bisa "
-            "memakai transfer manual."
+            "Kanal pembayaran online (QRIS / Virtual Account BRI) belum aktif "
+            "di akun DOKU merchant, jadi DOKU menolak pembuatan pembayaran. "
+            "Buka DOKU Dashboard → aktifkan layanan QRIS dan/atau Virtual "
+            "Account BRI (panduan: https://docs.doku.com/get-started/"
+            "manage-business/activate-services). Aktivasi QRIS butuh "
+            "persetujuan akuisisi dan bisa memakan waktu; setelah aktif, tekan "
+            "✅ Tes Kredensial DOKU lalu coba ⚡ Bayar Online lagi. Sementara "
+            "itu pelanggan tetap bisa memakai transfer manual."
         )
     if is_client_id_error(message):
         return (
@@ -481,34 +487,56 @@ class DokuClient:
     ) -> "dict[str, Any]":
         """Buat sesi DOKU Checkout dan kembalikan URL pembayarannya."""
 
-        body = {
-            "order": {
-                "amount": int(amount),
-                "invoice_number": reference,
-            },
-            "payment": {
-                "payment_due_date": max(1, min(int(minutes), 10080)),
-                "payment_method_types": list(PAYMENT_METHOD_TYPES),
-            },
-        }
-        raw_body = json.dumps(body, separators=(",", ":"))
-        response = await self._request(
-            "POST",
-            CHECKOUT_PATH,
-            raw_body,
-            "Tidak dapat menghubungi DOKU. Periksa koneksi server lalu coba lagi.",
+        network_error = (
+            "Tidak dapat menghubungi DOKU. Periksa koneksi server lalu coba lagi."
         )
-        payload = _read_payload(response)
+        candidates = [PAYMENT_METHOD_TYPES]
+        if FALLBACK_PAYMENT_METHOD_TYPES != PAYMENT_METHOD_TYPES:
+            candidates.append(FALLBACK_PAYMENT_METHOD_TYPES)
 
-        if response.status_code >= 400:
+        response = None
+        payload: "dict[str, Any]" = {}
+        message = ""
+        for index, methods in enumerate(candidates):
+            body = {
+                "order": {
+                    "amount": int(amount),
+                    "invoice_number": reference,
+                },
+                "payment": {
+                    "payment_due_date": max(1, min(int(minutes), 10080)),
+                    "payment_method_types": list(methods),
+                },
+            }
+            raw_body = json.dumps(body, separators=(",", ":"))
+            response = await self._request(
+                "POST", CHECKOUT_PATH, raw_body, network_error
+            )
+            payload = _read_payload(response)
+            if response.status_code < 400:
+                break
             message = _error_message(
                 payload, f"DOKU menolak permintaan (HTTP {response.status_code})."
             )
-            logger.warning("DOKU create payment gagal: %s", message)
+            logger.warning(
+                "DOKU create payment gagal (%s): %s", ", ".join(methods), message
+            )
+            if not is_channel_inactive(message) or index == len(candidates) - 1:
+                break
+            logger.warning(
+                "Kanal %s belum aktif; request diulang dengan %s",
+                ", ".join(methods),
+                ", ".join(FALLBACK_PAYMENT_METHOD_TYPES),
+            )
+
+        if response is None:
+            raise DokuError(network_error)
+
+        if response.status_code >= 400:
             if is_channel_inactive(message):
                 message = (
-                    "QRIS belum aktif di akun DOKU merchant, jadi pembayaran "
-                    f"online tidak bisa dibuat. (DOKU: {message})"
+                    "Kanal pembayaran online (QRIS / Virtual Account BRI) belum "
+                    f"aktif di akun DOKU merchant. (DOKU: {message})"
                 )
             raise DokuError(message)
 
