@@ -1,0 +1,395 @@
+"""Lapisan database SQLite (aiosqlite).
+
+Semua query ditulis eksplisit, memakai parameter terikat, dan penulisan
+dilakukan di dalam transaksi agar data tidak korup saat bot restart.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, AsyncIterator, Iterable
+
+import aiosqlite
+
+from config import (
+    BACKUP_DIR,
+    BACKUP_KEEP,
+    DB_PATH,
+    DEFAULT_MARKUP_FIXED,
+    DEFAULT_MARKUP_PERCENT,
+    PAYMENT_TIMEOUT_MINUTES,
+    STATUS_SYNC_INTERVAL,
+)
+from utils.helpers import now_utc, utc_iso
+
+logger = logging.getLogger(__name__)
+
+PRAGMAS = (
+    "PRAGMA journal_mode=WAL",
+    "PRAGMA synchronous=NORMAL",
+    "PRAGMA foreign_keys=ON",
+    "PRAGMA busy_timeout=5000",
+)
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    telegram_id        INTEGER NOT NULL UNIQUE,
+    username           TEXT,
+    full_name          TEXT,
+    is_blocked         INTEGER NOT NULL DEFAULT 0,
+    created_at         TEXT NOT NULL,
+    last_seen          TEXT
+);
+
+CREATE TABLE IF NOT EXISTS providers (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    name               TEXT NOT NULL,
+    api_url            TEXT NOT NULL,
+    api_key            TEXT NOT NULL,
+    api_secret         TEXT,
+    adapter            TEXT NOT NULL DEFAULT 'standard',
+    extra_config       TEXT NOT NULL DEFAULT '{}',
+    is_active          INTEGER NOT NULL DEFAULT 1,
+    is_default         INTEGER NOT NULL DEFAULT 0,
+    balance            TEXT,
+    currency           TEXT DEFAULT 'IDR',
+    last_checked       TEXT,
+    created_at         TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS categories (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    provider_id        INTEGER NOT NULL,
+    name               TEXT NOT NULL,
+    markup_percent     TEXT,
+    markup_fixed       TEXT,
+    is_active          INTEGER NOT NULL DEFAULT 1,
+    sort_order         INTEGER NOT NULL DEFAULT 0,
+    created_at         TEXT NOT NULL,
+    UNIQUE (provider_id, name),
+    FOREIGN KEY (provider_id) REFERENCES providers(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS services (
+    id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+    provider_id          INTEGER NOT NULL,
+    category_id          INTEGER NOT NULL,
+    provider_service_id  TEXT NOT NULL,
+    name                 TEXT NOT NULL,
+    type                 TEXT,
+    description          TEXT,
+    provider_rate        TEXT NOT NULL,
+    min_order            INTEGER NOT NULL DEFAULT 1,
+    max_order            INTEGER NOT NULL DEFAULT 1000000,
+    avg_time             TEXT,
+    markup_percent       TEXT,
+    markup_fixed         TEXT,
+    manual_price         TEXT,
+    is_active            INTEGER NOT NULL DEFAULT 1,
+    updated_at           TEXT NOT NULL,
+    UNIQUE (provider_id, provider_service_id),
+    FOREIGN KEY (provider_id) REFERENCES providers(id) ON DELETE CASCADE,
+    FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS payment_methods (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind               TEXT NOT NULL DEFAULT 'bank',
+    label              TEXT NOT NULL,
+    details            TEXT NOT NULL,
+    image_file_id      TEXT,
+    is_active          INTEGER NOT NULL DEFAULT 1,
+    sort_order         INTEGER NOT NULL DEFAULT 0,
+    created_at         TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS orders (
+    id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+    invoice              TEXT NOT NULL UNIQUE,
+    user_id              INTEGER NOT NULL,
+    user_telegram_id     INTEGER NOT NULL,
+    service_id           INTEGER NOT NULL,
+    provider_id          INTEGER NOT NULL,
+    provider_service_id  TEXT NOT NULL,
+    service_name         TEXT NOT NULL,
+    target               TEXT NOT NULL,
+    quantity             INTEGER NOT NULL,
+    provider_rate        TEXT NOT NULL,
+    provider_cost        INTEGER NOT NULL DEFAULT 0,
+    unit_price           TEXT NOT NULL,
+    total_price          INTEGER NOT NULL,
+    payment_status       TEXT NOT NULL,
+    order_status         TEXT NOT NULL,
+    provider_order_id    TEXT,
+    provider_message     TEXT,
+    admin_note           TEXT,
+    created_at           TEXT NOT NULL,
+    payment_deadline     TEXT,
+    paid_at              TEXT,
+    submitted_at         TEXT,
+    updated_at           TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id),
+    FOREIGN KEY (service_id) REFERENCES services(id)
+);
+
+CREATE TABLE IF NOT EXISTS payments (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id           INTEGER NOT NULL,
+    method_id          INTEGER,
+    method_label       TEXT,
+    amount             INTEGER NOT NULL,
+    proof_file_id      TEXT,
+    proof_chat_id      INTEGER,
+    proof_message_id   INTEGER,
+    proof_type         TEXT,
+    status             TEXT NOT NULL DEFAULT 'waiting',
+    submitted_at       TEXT NOT NULL,
+    reviewed_at        TEXT,
+    reviewed_by        INTEGER,
+    note               TEXT,
+    FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key    TEXT PRIMARY KEY,
+    value  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS audit_log (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor_id           INTEGER,
+    action             TEXT NOT NULL,
+    detail             TEXT,
+    created_at         TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_orders_user        ON orders(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_orders_payment     ON orders(payment_status);
+CREATE INDEX IF NOT EXISTS idx_orders_status      ON orders(order_status);
+CREATE INDEX IF NOT EXISTS idx_orders_created     ON orders(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_services_category  ON services(category_id, is_active);
+CREATE INDEX IF NOT EXISTS idx_services_active    ON services(is_active);
+CREATE INDEX IF NOT EXISTS idx_payments_order     ON payments(order_id);
+CREATE INDEX IF NOT EXISTS idx_users_telegram     ON users(telegram_id);
+"""
+
+DEFAULT_SETTINGS = {
+    "bot_name": "PENELSSMSTORE",
+    "store_info": (
+        "PENELSSMSTORE adalah layanan SMM Panel profesional untuk kebutuhan "
+        "social media marketing: followers, likes, views, komentar, dan lainnya."
+    ),
+    "contact_admin": "@admin_penelssmstore",
+    "guide_text": (
+        "PANDUAN PEMBELIAN\n"
+        "1. Pilih menu Beli Layanan / Kategori Layanan.\n"
+        "2. Pilih layanan, lalu baca detail harga, minimal & maksimal order.\n"
+        "3. Masukkan link/username target dan jumlah pesanan.\n"
+        "4. Periksa ringkasan, lalu tekan Konfirmasi Pesanan.\n"
+        "5. Bayar sesuai invoice melalui metode pembayaran yang tersedia.\n"
+        "6. Kirim FOTO bukti transfer ke chat bot ini.\n"
+        "7. Admin akan memverifikasi pembayaran, lalu pesanan dikirim otomatis "
+        "ke provider.\n"
+        "8. Pantau status melalui menu Cek Pesanan / Riwayat Transaksi.\n\n"
+        "Catatan: pesanan tidak akan diproses sebelum pembayaran diverifikasi admin."
+    ),
+    "markup_percent": DEFAULT_MARKUP_PERCENT,
+    "markup_fixed": DEFAULT_MARKUP_FIXED,
+    "payment_timeout_minutes": PAYMENT_TIMEOUT_MINUTES,
+    "status_sync_interval": STATUS_SYNC_INTERVAL,
+}
+
+
+class Database:
+    """Wrapper aiosqlite dengan satu koneksi & lock untuk transaksi tulis."""
+
+    def __init__(self, path: str = DB_PATH) -> None:
+        self.path = str(Path(path).expanduser())
+        self._conn: "aiosqlite.Connection | None" = None
+        self._lock = asyncio.Lock()
+
+    # ------------------------------------------------------------------ koneksi
+    async def connect(self) -> None:
+        if self._conn is not None:
+            return
+        Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        self._conn = await aiosqlite.connect(self.path)
+        self._conn.row_factory = aiosqlite.Row
+        for pragma in PRAGMAS:
+            await self._conn.execute(pragma)
+        await self._conn.executescript(SCHEMA)
+        await self._conn.commit()
+        await self._migrate()
+        await self._seed_settings()
+        logger.info("Database siap: %s", self.path)
+
+    @property
+    def conn(self) -> aiosqlite.Connection:
+        if self._conn is None:
+            raise RuntimeError("Database belum dikoneksikan.")
+        return self._conn
+
+    async def close(self) -> None:
+        if self._conn is not None:
+            await self._conn.close()
+            self._conn = None
+            logger.info("Koneksi database ditutup.")
+
+    async def _migrate(self) -> None:
+        """Tambahkan kolom baru pada database lama tanpa kehilangan data."""
+
+        cursor = await self.conn.execute("PRAGMA table_info(providers)")
+        columns = {row["name"] for row in await cursor.fetchall()}
+        await cursor.close()
+        if "api_secret" not in columns:
+            await self.conn.execute("ALTER TABLE providers ADD COLUMN api_secret TEXT")
+            await self.conn.commit()
+            logger.info("Migrasi database: kolom providers.api_secret ditambahkan.")
+
+    async def _seed_settings(self) -> None:
+        now = utc_iso()
+        async with self._lock:
+            for key, value in DEFAULT_SETTINGS.items():
+                await self.conn.execute(
+                    "INSERT INTO settings(key, value) VALUES(?, ?) "
+                    "ON CONFLICT(key) DO NOTHING",
+                    (key, str(value)),
+                )
+            await self.conn.execute(
+                "INSERT INTO audit_log(actor_id, action, detail, created_at) "
+                "VALUES(?, ?, ?, ?)",
+                (None, "database_ready", f"schema {now}", now),
+            )
+            await self.conn.commit()
+
+    # ------------------------------------------------------------------- query
+    async def execute(self, sql: str, params: Iterable[Any] = ()) -> int:
+        async with self._lock:
+            cursor = await self.conn.execute(sql, tuple(params))
+            await self.conn.commit()
+            return cursor.rowcount
+
+    async def execute_many(self, sql: str, rows: Iterable[Iterable[Any]]) -> int:
+        async with self._lock:
+            cursor = await self.conn.executemany(sql, [tuple(r) for r in rows])
+            await self.conn.commit()
+            return cursor.rowcount
+
+    async def fetchone(self, sql: str, params: Iterable[Any] = ()) -> "dict[str, Any] | None":
+        async with self._lock:
+            cursor = await self.conn.execute(sql, tuple(params))
+            row = await cursor.fetchone()
+            await cursor.close()
+        return dict(row) if row is not None else None
+
+    async def fetchall(self, sql: str, params: Iterable[Any] = ()) -> "list[dict[str, Any]]":
+        async with self._lock:
+            cursor = await self.conn.execute(sql, tuple(params))
+            rows = await cursor.fetchall()
+            await cursor.close()
+        return [dict(row) for row in rows]
+
+    async def scalar(self, sql: str, params: Iterable[Any] = (), default: Any = 0) -> Any:
+        async with self._lock:
+            cursor = await self.conn.execute(sql, tuple(params))
+            row = await cursor.fetchone()
+            await cursor.close()
+        if row is None:
+            return default
+        value = row[0]
+        return default if value is None else value
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[aiosqlite.Connection]:
+        """Transaksi tulis eksklusif.
+
+        Di dalam blok ini gunakan `conn` langsung (jangan panggil `execute` /
+        `fetchone` milik Database agar tidak deadlock).
+        """
+
+        async with self._lock:
+            conn = self.conn
+            await conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield conn
+            except Exception:
+                await conn.rollback()
+                raise
+            else:
+                await conn.commit()
+
+    # ---------------------------------------------------------------- settings
+    async def get_settings(self) -> "dict[str, str]":
+        rows = await self.fetchall("SELECT key, value FROM settings")
+        settings = dict(DEFAULT_SETTINGS)
+        settings.update({row["key"]: row["value"] for row in rows})
+        return settings
+
+    async def get_setting(self, key: str, default: "str | None" = None) -> "str | None":
+        value = await self.scalar(
+            "SELECT value FROM settings WHERE key = ?", (key,), default=None
+        )
+        if value is None:
+            return DEFAULT_SETTINGS.get(key, default)
+        return str(value)
+
+    async def set_setting(self, key: str, value: str) -> None:
+        await self.execute(
+            "INSERT INTO settings(key, value) VALUES(?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, str(value)),
+        )
+
+    async def int_setting(self, key: str, default: int) -> int:
+        raw = await self.get_setting(key)
+        try:
+            return int(str(raw).strip())
+        except (TypeError, ValueError):
+            return default
+
+    # ------------------------------------------------------------------ audit
+    async def audit(self, actor_id: "int | None", action: str, detail: str = "") -> None:
+        try:
+            await self.execute(
+                "INSERT INTO audit_log(actor_id, action, detail, created_at) "
+                "VALUES(?, ?, ?, ?)",
+                (actor_id, action, detail[:1000], utc_iso()),
+            )
+        except Exception:  # noqa: BLE001 - audit tidak boleh menghentikan bot
+            logger.exception("Gagal menulis audit log: %s", action)
+
+    # ------------------------------------------------------------------ backup
+    async def backup(self, backup_dir: Path = BACKUP_DIR, keep: int = BACKUP_KEEP) -> Path:
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        stamp = now_utc().astimezone().strftime("%Y%m%d-%H%M%S")
+        destination = backup_dir / f"penelssmstore-{stamp}.db"
+        async with self._lock:
+            target = await aiosqlite.connect(str(destination))
+            try:
+                await self.conn.backup(target)
+            finally:
+                await target.close()
+        self._rotate_backups(backup_dir, keep)
+        logger.info("Backup database dibuat: %s", destination)
+        return destination
+
+    @staticmethod
+    def _rotate_backups(backup_dir: Path, keep: int) -> None:
+        if keep <= 0:
+            return
+        files = sorted(backup_dir.glob("penelssmstore-*.db"), key=lambda p: p.stat().st_mtime)
+        for old in files[:-keep]:
+            try:
+                old.unlink()
+            except OSError:
+                logger.warning("Gagal menghapus backup lama: %s", old)
+
+
+async def open_database(path: str = DB_PATH) -> Database:
+    db = Database(path)
+    await db.connect()
+    return db

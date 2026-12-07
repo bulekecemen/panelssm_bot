@@ -1,0 +1,77 @@
+"""Konfigurasi terpusat PENELSSMSTORE.
+
+Semua nilai rahasia (token bot, API key provider) TIDAK disimpan di file ini,
+melainkan dibaca dari file .env di root proyek.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+BASE_DIR = Path(__file__).resolve().parent
+load_dotenv(BASE_DIR / ".env")
+
+
+def _clean(value: "str | None", default: str = "") -> str:
+    if value is None:
+        return default
+    value = value.strip()
+    return value or default
+
+
+def _parse_admin_ids() -> list[int]:
+    raw = _clean(os.getenv("ADMIN_IDS"))
+    result: list[int] = []
+    for part in raw.replace(";", ",").replace(" ", ",").split(","):
+        part = part.strip()
+        if part.lstrip("-").isdigit():
+            admin_id = int(part)
+            if admin_id not in result:
+                result.append(admin_id)
+    return result
+
+
+BOT_TOKEN: str = _clean(os.getenv("BOT_TOKEN"))
+ADMIN_IDS: list[int] = _parse_admin_ids()
+BOT_NAME: str = _clean(os.getenv("BOT_NAME"), "PENELSSMSTORE")
+TIMEZONE: str = _clean(os.getenv("TIMEZONE"), "Asia/Jakarta")
+LOG_LEVEL: str = _clean(os.getenv("LOG_LEVEL"), "INFO").upper()
+CURRENCY: str = _clean(os.getenv("CURRENCY"), "IDR")
+
+def _resolve_path(raw: "str | None", default: str) -> Path:
+    path = Path(_clean(raw, default)).expanduser()
+    if not path.is_absolute():
+        path = BASE_DIR / path
+    return path
+
+
+DB_PATH: str = str(_resolve_path(os.getenv("DB_PATH"), "data/penelssmstore.db"))
+LOG_DIR: Path = _resolve_path(os.getenv("LOG_DIR"), "logs")
+BACKUP_DIR: Path = _resolve_path(os.getenv("BACKUP_DIR"), "backups")
+
+HTTP_TIMEOUT: float = float(_clean(os.getenv("HTTP_TIMEOUT"), "30"))
+DEFAULT_MARKUP_PERCENT: str = _clean(os.getenv("DEFAULT_MARKUP_PERCENT"), "20")
+DEFAULT_MARKUP_FIXED: str = _clean(os.getenv("DEFAULT_MARKUP_FIXED"), "0")
+PAYMENT_TIMEOUT_MINUTES: str = _clean(os.getenv("PAYMENT_TIMEOUT_MINUTES"), "120")
+STATUS_SYNC_INTERVAL: str = _clean(os.getenv("STATUS_SYNC_INTERVAL"), "300")
+BACKUP_INTERVAL_HOURS: str = _clean(os.getenv("BACKUP_INTERVAL_HOURS"), "24")
+
+# Batas jumlah backup yang disimpan agar disk tidak penuh.
+BACKUP_KEEP: int = int(_clean(os.getenv("BACKUP_KEEP"), "14"))
+
+
+def is_admin(telegram_id: "int | None") -> bool:
+    """True jika telegram_id terdaftar sebagai admin di .env."""
+
+    return bool(telegram_id) and int(telegram_id) in ADMIN_IDS
+
+
+def ensure_directories() -> None:
+    """Membuat folder data/logs/backups bila belum ada."""
+
+    Path(DB_PATH).expanduser().parent.mkdir(parents=True, exist_ok=True)
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)

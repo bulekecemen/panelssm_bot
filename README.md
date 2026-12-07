@@ -1,0 +1,651 @@
+# PENELSSMSTORE — Bot Telegram SMM Panel
+
+Bot Telegram profesional untuk berjualan layanan **SMM Panel** (followers, likes, views, komentar, dll) dengan **pembayaran manual yang diverifikasi admin**, terhubung ke API provider SMM, dan dapat berjalan 24 jam di **Termux Android** maupun **VPS Linux**.
+
+> Prinsip utama: **pesanan tidak pernah dikirim ke provider sebelum admin memverifikasi pembayaran.** Setiap invoice hanya bisa diproses satu kali.
+
+---
+
+## Daftar Isi
+
+1. [Ringkasan Fitur](#1-ringkasan-fitur)
+2. [Struktur Folder](#2-struktur-folder)
+3. [Persyaratan](#3-persyaratan)
+4. [Instalasi di VPS (Ubuntu/Debian)](#4-instalasi-di-vps-ubuntudebian)
+5. [Instalasi di Termux Android](#5-instalasi-di-termux-android)
+6. [Menjalankan Bot 24 Jam](#6-menjalankan-bot-24-jam)
+7. [Konfigurasi `.env`](#7-konfigurasi-env)
+8. [Konfigurasi Admin](#8-konfigurasi-admin)
+9. [Konfigurasi API Provider](#9-konfigurasi-api-provider)
+10. [Konfigurasi Metode Pembayaran](#10-konfigurasi-metode-pembayaran)
+11. [Alur Pembelian & Verifikasi](#11-alur-pembelian--verifikasi)
+12. [Sistem Harga & Markup](#12-sistem-harga--markup)
+13. [Status Pesanan](#13-status-pesanan)
+14. [Panel Admin](#14-panel-admin)
+15. [Notifikasi Otomatis](#15-notifikasi-otomatis)
+16. [Database, Transaksi & Backup](#16-database-transaksi--backup)
+17. [Keamanan](#17-keamanan)
+18. [Pengujian](#18-pengujian)
+19. [Troubleshooting](#19-troubleshooting)
+
+---
+
+## 1. Ringkasan Fitur
+
+| Kebutuhan | Implementasi |
+|---|---|
+| Bahasa & library | Python 3, `python-telegram-bot` v21 (async), `httpx`, `aiosqlite`, `python-dotenv` |
+| Struktur | Modular: `handlers/` (pelanggan), `admin/` (panel admin), `services/` (logika bisnis), `keyboards/`, `utils/` |
+| Katalog | Ambil kategori & layanan dari API provider, tampilkan nama, ID, harga jual, deskripsi, min/max order, estimasi pengerjaan |
+| Pencarian | Tombol 🔍 Cari Layanan + command `/search` |
+| Harga | Markup global %, markup nominal, markup per kategori, markup per layanan, harga manual per layanan, semua memakai `Decimal` |
+| Pembelian | Kategori → layanan → detail → link target → jumlah → validasi → ringkasan → konfirmasi → invoice |
+| Pembayaran | Manual: transfer bank, QRIS (dengan gambar), e-wallet, lainnya. Tanpa deposit/saldo |
+| Verifikasi | Bukti foto diteruskan ke admin, admin pilih **Verifikasi** / **Tolak** |
+| Pengiriman | Otomatis ke API provider **hanya setelah** verifikasi; idempoten (tidak mungkin dobel) |
+| Status | Menunggu Pembayaran, Menunggu Verifikasi, Ditolak, Sedang Diproses, Pending, Processing, Completed, Partial, Canceled, Failed |
+| Panel admin | Dashboard, statistik, pesanan, verifikasi, layanan, kategori, markup, provider, pembayaran, pengguna, broadcast, pengaturan, laporan, backup |
+| Notifikasi | Ke pelanggan dan admin pada setiap perubahan penting (lihat [bagian 15](#15-notifikasi-otomatis)) |
+| Data | SQLite dengan WAL + transaksi, backup otomatis & manual |
+| Keamanan | Token/API key hanya di `.env`, panel admin berbasis Telegram ID, validasi input, harga dihitung dari database, kunci status atomik |
+
+## 2. Struktur Folder
+
+```
+PENELSSMSTORE/
+├── main.py                  # Entry point, registrasi handler, polling
+├── config.py                # Konfigurasi dari .env
+├── database.py              # Skema SQLite, transaksi, settings, backup
+├── requirements.txt
+├── .env.example
+├── .gitignore
+├── README.md
+├── handlers/
+│   ├── __init__.py
+│   ├── user.py              # Menu, katalog, pembelian, bukti bayar, riwayat
+│   └── common.py            # Router teks/foto, /cancel, /id, error handler
+├── admin/
+│   ├── __init__.py
+│   └── panel.py             # Dashboard, pesanan, verifikasi, layanan, provider,
+│                            # pembayaran, pengguna, broadcast, pengaturan
+├── services/
+│   ├── __init__.py
+│   ├── smm_api.py           # Adapter API SMM (standard/perfectpanel/custom)
+│   ├── catalog.py           # Sinkronisasi & query layanan
+│   ├── pricing.py           # Markup, harga jual, modal, keuntungan
+│   ├── orders.py            # State machine pesanan & pembayaran
+│   ├── notify.py            # Notifikasi & broadcast
+│   └── jobs.py              # Expiry invoice, sinkron status, backup
+├── keyboards/
+│   ├── __init__.py
+│   ├── menus.py             # Keyboard pelanggan
+│   └── admin_kb.py          # Keyboard admin
+├── utils/
+│   ├── __init__.py
+│   ├── helpers.py           # Format uang/waktu, pagination, render aman
+│   ├── validators.py        # Validasi link, jumlah, markup, nominal
+│   └── logger.py            # Logging console + file rotasi
+├── deploy/
+│   └── penelssmstore.service
+├── tools/
+│   └── selfcheck.py         # Uji alur pembayaran tanpa Telegram/internet
+├── logs/                    # bot.log (dibuat otomatis)
+├── backups/                 # backup .db (dibuat otomatis)
+└── data/                    # penelssmstore.db (dibuat otomatis)
+```
+
+## 3. Persyaratan
+
+- Python **3.10+** (disarankan 3.11/3.12 — sudah diuji di Python 3.12).
+- Token bot dari [@BotFather](https://t.me/BotFather).
+- Telegram ID admin (bisa dilihat dengan command `/id` di bot).
+- API key & URL SMM Panel yang kompatibel dengan API standar SMM.
+- Koneksi internet stabil.
+
+Instal dependensi:
+
+```bash
+python3 -m venv venv
+source venv/bin/activate        # Windows: venv\Scripts\activate
+pip install --upgrade pip
+pip install -r requirements.txt
+```
+
+## 4. Instalasi di VPS (Ubuntu/Debian)
+
+### 4.1 Siapkan sistem
+
+```bash
+sudo apt update && sudo apt upgrade -y
+sudo apt install -y python3 python3-venv python3-pip sqlite3 rsync
+```
+
+### 4.2 Buat user & folder
+
+```bash
+sudo adduser --disabled-password --gecos "" penelssm
+sudo mkdir -p /opt/PENELSSMSTORE
+sudo chown -R penelssm:penelssm /opt/PENELSSMSTORE
+```
+
+### 4.3 Upload proyek
+
+Dari komputer lokal (ganti IP & path):
+
+```bash
+rsync -avz --exclude venv --exclude .env ./PENELSSMSTORE/ user@IP_VPS:/opt/PENELSSMSTORE/
+```
+
+Atau clone dari Git:
+
+```bash
+sudo -u penelssm git clone URL_REPO /opt/PENELSSMSTORE
+```
+
+### 4.4 Instal dependensi
+
+```bash
+cd /opt/PENELSSMSTORE
+sudo -u penelssm python3 -m venv venv
+sudo -u penelssm venv/bin/pip install --upgrade pip
+sudo -u penelssm venv/bin/pip install -r requirements.txt
+```
+
+### 4.5 Konfigurasi
+
+```bash
+sudo -u penelssm cp .env.example .env
+sudo -u penelssm nano .env       # isi BOT_TOKEN & ADMIN_IDS
+sudo chmod 600 .env
+```
+
+### 4.6 Uji jalankan
+
+```bash
+sudo -u penelssm venv/bin/python main.py
+```
+
+Buka Telegram, kirim `/start` ke bot. Jika muncul menu, tekan `Ctrl+C` lalu lanjut ke [bagian 6](#6-menjalankan-bot-24-jam) untuk menjalankan sebagai service.
+
+## 5. Instalasi di Termux Android
+
+### 5.1 Update & install paket
+
+```bash
+pkg update -y && pkg upgrade -y
+pkg install -y python git nano sqlite tmux
+```
+
+### 5.2 Ambil proyek
+
+Salin folder proyek ke Termux (via Git, file manager, atau `termux-setup-storage` + `cp`):
+
+```bash
+termux-setup-storage          # izinkan akses penyimpanan (opsional)
+cd ~
+git clone URL_REPO PENELSSMSTORE   # atau: cp -r /sdcard/PENELSSMSTORE ~/
+cd ~/PENELSSMSTORE
+```
+
+### 5.3 Install dependensi
+
+```bash
+pip install --upgrade pip
+pip install -r requirements.txt
+```
+
+> Jika `pip` mengeluh soal `externally-managed-environment`, jalankan `pip install --break-system-packages -r requirements.txt` atau gunakan virtualenv (`python -m venv venv && source venv/bin/activate`).
+
+### 5.4 Konfigurasi `.env`
+
+```bash
+cp .env.example .env
+nano .env
+```
+
+Isi `BOT_TOKEN` dan `ADMIN_IDS`, simpan (`Ctrl+O`, Enter, `Ctrl+X`).
+
+### 5.5 Jalankan
+
+```bash
+python main.py
+```
+
+Hentikan dengan `Ctrl+C`. Bot akan berhenti dengan aman (database ditutup).
+
+### 5.6 Menjalankan ulang & menjaga tetap hidup
+
+```bash
+termux-wake-lock                # cegah Android mematikan proses
+tmux new -s penelssm            # buat sesi tmux
+python main.py
+# tekan Ctrl+B lalu D untuk keluar dari sesi tanpa mematikan bot
+```
+
+- Melihat bot: `tmux attach -t penelssm`
+- Menghentikan bot: masuk sesi lalu `Ctrl+C`, atau `tmux kill-session -t penelssm`
+- Menjalankan lagi: `tmux new -s penelssm 'python main.py'`
+
+**Autostart setelah HP restart (butuh aplikasi Termux:Boot):**
+
+```bash
+mkdir -p ~/.termux/boot
+cat > ~/.termux/boot/start-penelssm.sh <<'EOF'
+#!/data/data/com.termux/files/usr/bin/sh
+termux-wake-lock
+cd ~/PENELSSMSTORE
+tmux new-session -d -s penelssm 'python main.py'
+EOF
+chmod +x ~/.termux/boot/start-penelssm.sh
+```
+
+Nonaktifkan optimasi baterai untuk Termux agar proses tidak dimatikan Android.
+
+## 6. Menjalankan Bot 24 Jam
+
+### 6.1 VPS dengan systemd (disarankan)
+
+Unit contoh tersedia di `deploy/penelssmstore.service` (sudah memakai `/opt/PENELSSMSTORE` dan user `penelssm` — sesuaikan bila berbeda):
+
+```bash
+sudo cp deploy/penelssmstore.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now penelssmstore
+```
+
+Perintah operasional:
+
+```bash
+sudo systemctl status penelssmstore      # status
+sudo systemctl restart penelssmstore     # restart
+sudo systemctl stop penelssmstore        # berhenti
+journalctl -u penelssmstore -f           # log realtime
+tail -f logs/bot.log                     # log aplikasi
+```
+
+Service memakai `Restart=always`, sehingga bot otomatis hidup lagi setelah crash dan otomatis aktif setelah VPS reboot (`enable`).
+
+### 6.2 Alternatif process manager
+
+- **pm2**: `pm2 start "venv/bin/python main.py" --name penelssmstore && pm2 save && pm2 startup`
+- **supervisor**: program `command=/opt/PENELSSMSTORE/venv/bin/python /opt/PENELSSMSTORE/main.py`, `directory=/opt/PENELSSMSTORE`, `autostart=true`, `autorestart=true`
+- **screen/tmux** untuk penggunaan sederhana.
+
+> Jangan menjalankan dua instance dengan token yang sama — Telegram akan menolak dengan error `Conflict: terminated by other getUpdates`.
+
+## 7. Konfigurasi `.env`
+
+| Variabel | Wajib | Default | Keterangan |
+|---|---|---|---|
+| `BOT_TOKEN` | ✅ | — | Token dari @BotFather |
+| `ADMIN_IDS` | ✅ | — | Telegram ID admin, pisahkan koma: `123,456` |
+| `BOT_NAME` | — | `PENELSSMSTORE` | Nama toko (dipakai saat pertama inisialisasi DB) |
+| `TIMEZONE` | — | `Asia/Jakarta` | Zona waktu tampilan tanggal |
+| `CURRENCY` | — | `IDR` | Label mata uang |
+| `DB_PATH` | — | `data/penelssmstore.db` | Path database (relatif ke folder proyek) |
+| `LOG_LEVEL` | — | `INFO` | `DEBUG` untuk diagnosis |
+| `DEFAULT_MARKUP_PERCENT` | — | `20` | Markup awal saat database pertama dibuat |
+| `DEFAULT_MARKUP_FIXED` | — | `0` | Markup nominal awal |
+| `PAYMENT_TIMEOUT_MINUTES` | — | `120` | Batas bayar awal (menit) |
+| `STATUS_SYNC_INTERVAL` | — | `300` | Interval cek status ke provider (detik) |
+| `HTTP_TIMEOUT` | — | `30` | Timeout request API provider |
+| `BACKUP_INTERVAL_HOURS` | — | `24` | Interval backup otomatis |
+| `BACKUP_KEEP` | — | `14` | Jumlah file backup yang disimpan |
+
+**Penting:** nilai `DEFAULT_MARKUP_*`, `PAYMENT_TIMEOUT_MINUTES`, dan `STATUS_SYNC_INTERVAL` hanya dipakai saat database **pertama kali** dibuat. Setelah itu ubah melalui panel admin.
+
+Jangan pernah membagikan isi `.env` atau meng-commit-nya (sudah masuk `.gitignore`).
+
+## 8. Konfigurasi Admin
+
+1. Jalankan bot, kirim `/start`, lalu `/id` → catat **Telegram ID** kamu.
+2. Isi `ADMIN_IDS` di `.env`, contoh `ADMIN_IDS=123456789` (boleh lebih dari satu, pisahkan koma).
+3. Restart bot.
+4. Kirim `/admin` atau tekan tombol **🛠️ Panel Admin** di menu utama.
+
+Akses panel dicek pada setiap callback dan setiap input admin — pengguna lain tidak bisa membuka panel meski menekan tombol lama. API key provider selalu ditampilkan tersamarkan.
+
+## 9. Konfigurasi API Provider
+
+### 9.1 Menambah provider
+
+Panel Admin → **🔌 API Provider** → **➕ Tambah Provider**, lalu kirim:
+
+```
+Nama|URL|API_KEY|SECRET_KEY|adapter|config_json
+```
+
+- `SECRET_KEY`: hanya untuk provider yang memerlukannya, contohnya **PusatPanelSMM**. Boleh dikosongkan untuk provider lain.
+- `adapter`: `standard` (default), `perfectpanel`, `pusatpanel`, atau `custom`. Jika dikosongkan, URL `pusatpanelsmm.com` otomatis memakai `pusatpanel`.
+- `config_json`: opsional, lihat contoh di bawah.
+
+Format lama `Nama|URL|API_KEY|adapter|config_json` tetap didukung.
+
+Setelah tersimpan:
+
+1. Buka provider → **🧪 Tes Koneksi** (membaca saldo dan/atau daftar layanan).
+2. Buka provider → **🔄 Sinkron Layanan** (mengisi kategori & layanan ke database).
+3. Cek **💰 Cek Saldo** bila endpoint saldo didukung.
+
+### 9.2 Format API standar yang didukung
+
+Adapter `standard` mengirim `POST` form-urlencoded:
+
+| Aksi | Parameter |
+|---|---|
+| Daftar layanan | `key`, `action=services` |
+| Tambah pesanan | `key`, `action=add`, `service`, `link`, `quantity` |
+| Cek status | `key`, `action=status`, `order` |
+| Saldo | `key`, `action=balance` |
+
+Respons wajib JSON. Format yang dikenali: array layanan, `{"services": [...]}`, `{"data": [...]}`, atau objek berisi layanan. Error `{"error": "..."}` akan ditampilkan ke admin/pelanggan dengan rapi.
+
+### 9.3 Menyesuaikan provider yang berbeda
+
+**Jangan mengasumsikan semua provider identik.** Sesuaikan lewat `config_json` (di menu provider → **🧩 Ubah Adapter/Config**):
+
+```json
+{
+  "method": "POST",
+  "auth": {"mode": "header", "header": "X-API-KEY"},
+  "actions": {
+    "services": "listServices",
+    "add": "newOrder",
+    "status": "orderStatus",
+    "balance": "getBalance"
+  },
+  "extra_params": {"format": "json"},
+  "service_fields": {"id": "service_id", "name": "title", "rate": "price"}
+}
+```
+
+Pilihan `auth.mode`:
+
+- `body` (default): key dikirim sebagai field body (`{"param": "key"}` untuk nama field lain).
+- `header`: key dikirim di header (`{"header": "X-API-KEY"}`).
+- `query`: key dikirim sebagai query string (`{"param": "api_key"}`).
+
+Pilihan lain:
+
+- `"method": "GET"` bila provider memakai GET.
+- `"service_fields"` untuk memetakan nama field respons (`id`, `name`, `rate`, `category`, `min`, `max`, `description`, `avg_time`).
+- `"extra_params"` untuk parameter tambahan yang diwajibkan provider.
+
+Jika provider memakai bentuk payload yang sama sekali berbeda (bukan form/query standar), tambahkan adapter baru di `services/smm_api.py` lalu daftarkan di `ADAPTERS`. Struktur `SMMAdapter` sudah memisahkan transport (`_request`) dari normalisasi data, sehingga mudah diperluas tanpa menyentuh handler.
+
+### 9.4 PusatPanelSMM (api_key + secret_key)
+
+Bot sudah menyertakan adapter bawaan **`pusatpanel`** untuk API:
+
+```
+POST https://pusatpanelsmm.com/api/json.php
+Field: api_key, secret_key, action
+Respons: {"status": true|false, "data": ...}
+```
+
+Cara menambahkan:
+
+1. Ambil **API KEY** dan **SECRET KEY** di halaman *Profil Saya* PusatPanelSMM.
+2. Panel Admin → **🔌 API Provider** → **➕ Tambah Provider**, lalu kirim:
+
+```
+PusatPanel|https://pusatpanelsmm.com/api/json.php|API_KEY|SECRET_KEY|pusatpanel
+```
+
+3. Buka provider → **🧪 Tes Koneksi** (adapter memanggil `action=profile` untuk saldo dan `action=services` untuk daftar layanan).
+4. Buka provider → **🔄 Sinkron Layanan**.
+5. Jika key berubah, gunakan **🔑 Ubah API Key** dan **🗝️ Ubah Secret Key**.
+
+Pemetaan aksi yang dipakai bot:
+
+| Kebutuhan bot | Aksi PusatPanelSMM | Parameter |
+|---|---|---|
+| Daftar layanan | `services` | `api_key`, `secret_key` |
+| Buat pesanan | `order` | `service`, `data` (link/username target), `quantity` |
+| Cek status | `status` | `id` |
+| Saldo / profil | `profile` | - |
+| Batalkan pesanan | `cancel` | `order` |
+
+Catatan:
+
+- Field layanan `price` dibaca sebagai harga provider per 1.000 unit, `note` sebagai deskripsi, dan `category` sebagai kategori.
+- Jika provider membalas `{"status": false, "data": {"msg": ...}}`, pesan `msg` ditampilkan apa adanya ke admin/pelanggan dan pesanan ditandai gagal dikirim (tidak pernah dianggap sukses).
+- Secret key disimpan di database dan hanya ditampilkan tersamarkan di panel admin.
+
+### 9.5 Perilaku sinkronisasi
+
+- Kategori baru dibuat otomatis dari field kategori layanan (API SMM standar tidak menyediakan endpoint kategori terpisah).
+- Nama, harga provider, min/max, deskripsi, estimasi diperbarui.
+- **Markup & status aktif yang diatur admin tidak diubah** saat sinkronisasi.
+- Layanan yang tidak lagi dikembalikan provider otomatis dinonaktifkan (tidak dijual) tetapi riwayat pesanan lama tetap utuh.
+
+## 10. Konfigurasi Metode Pembayaran
+
+Panel Admin → **💳 Metode Pembayaran** → **➕ Tambah Metode**:
+
+```
+jenis|label|detail
+```
+
+Contoh:
+
+```
+bank|BCA|No. Rek 1234567890 a.n. Nama Pemilik
+qris|QRIS All Payment|Scan QRIS di bawah ini
+ewallet|DANA|08123456789 a.n. Nama Pemilik
+```
+
+- **Ubah nomor rekening/informasi**: buka metode → **✏️ Ubah Label & Detail**.
+- **Ganti gambar QRIS**: buka metode → **🖼️ Ganti Gambar QRIS**, lalu kirim foto. Gambar akan dikirim otomatis saat pelanggan memilih QRIS.
+- **Aktif/nonaktif**: tombol 🟢/🔴 pada detail metode.
+- **Batas waktu pembayaran**: Panel Admin → **⚙️ Pengaturan Bot** → **⏰ Batas Bayar** (5–10080 menit).
+
+Bot **tidak** memakai deposit/saldo dan **tidak** memakai Telegram Payments/Stars: pelanggan membayar langsung per invoice, lalu admin memverifikasi bukti transfer. Ini sesuai ketentuan pembayaran manual.
+
+## 11. Alur Pembelian & Verifikasi
+
+1. Pelanggan memilih kategori.
+2. Memilih layanan.
+3. Bot menampilkan detail (harga/1K, min/max, estimasi, deskripsi).
+4. Pelanggan memasukkan link/username target.
+5. Pelanggan memasukkan jumlah pesanan.
+6. Bot memvalidasi link dan jumlah (min/max layanan).
+7. Bot menampilkan ringkasan pembelian.
+8. Pelanggan menekan **Konfirmasi Pesanan**.
+9. Bot membuat invoice (`INV-YYYYMMDD-XXXX`) dengan batas waktu.
+10. Pelanggan memilih metode dan melakukan pembayaran.
+11. Pelanggan mengirim **foto bukti transfer** ke bot.
+12. Bot meneruskan bukti + ringkasan ke semua admin, dengan tombol Verifikasi/Tolak.
+13. Admin memeriksa mutasi pembayaran.
+14. Admin menekan **Verifikasi** atau **Tolak** (dengan alasan).
+15. Jika **Verifikasi**: status pembayaran menjadi `paid`, pesanan berstatus `queued`.
+16. Bot mengirim pesanan ke API provider secara otomatis.
+17. Bot menyimpan ID pesanan provider.
+18. Bot memberi notifikasi ke pelanggan dan admin.
+
+Pengamanan:
+
+- Tombol konfirmasi tidak membawa harga — harga selalu dihitung ulang dari database.
+- Bukti kedua untuk invoice yang sama ditolak.
+- Invoice kedaluwarsa tidak bisa dibayar dan tidak diproses.
+- Pembayaran ditolak → tidak ada pengiriman ke provider.
+- Verifikasi memakai klaim atomik (`UPDATE ... WHERE payment_status = 'awaiting_verification'`), jadi klik ganda atau dua admin bersamaan hanya menghasilkan satu pengiriman.
+- Pengiriman provider memakai klaim atomik kedua (`order_status IN ('queued','submission_failed')`).
+- Jika API provider gagal, status menjadi `submission_failed`; admin bisa **🚀 Kirim ke Provider** untuk mencoba lagi (tetap satu kali per percobaan sukses).
+
+## 12. Sistem Harga & Markup
+
+Rumus:
+
+```
+harga jual / 1.000 = harga provider × (1 + markup_persen/100) + markup_nominal
+total bayar        = ceil(harga jual / 1.000 × jumlah)
+modal provider     = ceil(harga provider / 1.000 × jumlah)
+keuntungan         = total bayar − modal provider
+```
+
+Urutan prioritas markup:
+
+1. **Harga manual** layanan (menimpa semua).
+2. **Markup layanan** (persen & nominal).
+3. **Markup kategori**.
+4. **Markup global**.
+
+Semua perhitungan memakai `Decimal`; harga per 1.000 disimpan 2 desimal, total dibulatkan **ke atas** ke rupiah sehingga tidak ada kerugian akibat pembulatan.
+
+Contoh: harga provider Rp 10.000/1K, markup layanan 5%, markup nominal global Rp 750:
+
+- harga jual = 10.000 × 1,05 + 750 = **Rp 11.250 / 1K**
+- pesanan 2.500 unit = 11.250 × 2,5 = **Rp 28.125**
+- modal = 10.000 × 2,5 = Rp 25.000 → keuntungan **Rp 3.125**
+
+Pengaturan tersedia di Panel Admin → **🏷️ Harga & Markup** (global), **📂 Kelola Kategori** (per kategori), **🛍️ Kelola Layanan** (per layanan, termasuk aktif/nonaktif dan reset markup).
+
+## 13. Status Pesanan
+
+**Status pembayaran** (`payment_status`):
+
+| Nilai | Tampilan |
+|---|---|
+| `pending_payment` | Menunggu Pembayaran |
+| `awaiting_verification` | Menunggu Verifikasi Admin |
+| `paid` | Pembayaran Diterima |
+| `rejected` | Pembayaran Ditolak |
+| `expired` | Kedaluwarsa |
+
+**Status pesanan** (`order_status`):
+
+| Nilai | Tampilan |
+|---|---|
+| `waiting_payment` | Menunggu Pembayaran |
+| `waiting_verification` | Menunggu Verifikasi Admin |
+| `payment_rejected` | Pembayaran Ditolak |
+| `payment_expired` | Kedaluwarsa |
+| `queued` / `submitting` | Sedang Diproses |
+| `submission_failed` | Gagal Dikirim ke Provider |
+| `pending` | Pending |
+| `processing` | Processing |
+| `completed` | Completed |
+| `partial` | Partial |
+| `canceled` | Canceled |
+| `failed` | Failed |
+
+Status provider dinormalisasi otomatis (`In progress` → processing, `Cancelled` → canceled, dll). Pelanggan dapat memperbarui status lewat menu **🔎 Cek Pesanan** → **🔄 Cek Status**; bot juga menyinkronkan otomatis setiap `STATUS_SYNC_INTERVAL` detik.
+
+## 14. Panel Admin
+
+Buka dengan `/admin`. Menu:
+
+- **📊 Dashboard** — pengguna, total pesanan, antrean verifikasi, pesanan berjalan, pendapatan & keuntungan bulan ini, jumlah layanan/kategori/provider/metode, plus peringatan konfigurasi.
+- **📈 Statistik & 📑 Laporan Transaksi** — hari ini / 7 hari / 30 hari / semua: pendapatan, modal, keuntungan, rata-rata transaksi, layanan terlaris, rincian status.
+- **🧾 Daftar Pesanan** — filter semua/verifikasi/diproses/selesai; detail lengkap, bukti transfer, keuntungan per pesanan.
+- **💳 Verifikasi Pembayaran** — antrean bukti; **Verifikasi** / **Tolak** (alasan).
+- **🛍️ Kelola Layanan** — cari, lihat detail, aktif/nonaktif, markup persen/nominal, harga manual, reset markup.
+- **📂 Kelola Kategori** — aktif/nonaktif, markup per kategori.
+- **🏷️ Harga & Markup** — markup global dan penjelasan prioritas.
+- **🔌 API Provider** — tambah/ubah URL/API key/secret key/config, tes koneksi, sinkron layanan, cek saldo, jadikan default, aktif/nonaktif.
+- **💳 Metode Pembayaran** — tambah/ubah/hapus, gambar QRIS, aktif/nonaktif.
+- **👥 Kelola Pengguna** — daftar, jumlah pesanan, total pembayaran, blokir/buka blokir.
+- **📢 Broadcast** — kirim pesan ke semua pengguna aktif dengan jeda anti flood.
+- **⚙️ Pengaturan Bot** — nama toko, info toko, kontak admin, panduan, batas bayar, interval sinkron status (langsung diterapkan).
+- **💾 Backup** — backup manual database.
+- Pada detail pesanan: verifikasi/tolak, kirim ulang ke provider, sinkron status, ubah status manual (pending/processing/completed/partial/canceled/failed), dan batalkan pesanan dengan alasan.
+
+## 15. Notifikasi Otomatis
+
+**Ke pelanggan:** pesanan dibuat (invoice), bukti sedang diverifikasi, pembayaran disetujui, pembayaran ditolak, pesanan sedang diproses (ID provider), perubahan status, selesai/partial/canceled/failed, invoice kedaluwarsa, pembatalan oleh admin.
+
+**Ke admin:** pesanan baru, bukti pembayaran masuk (foto diteruskan + ringkasan), antrean verifikasi, pembayaran terverifikasi tetapi pengiriman gagal, pesanan berhasil dikirim ke provider, perubahan status akhir, dan error API yang membuat pengiriman gagal.
+
+## 16. Database, Transaksi & Backup
+
+SQLite dalam mode **WAL** dengan `foreign_keys` dan `busy_timeout`. Semua penulisan penting dibungkus `BEGIN IMMEDIATE` + commit/rollback.
+
+Tabel: `users`, `providers`, `categories`, `services`, `payment_methods`, `orders`, `payments`, `settings`, `audit_log`.
+
+- Data bertahan setelah restart (file `data/penelssmstore.db`).
+- Bukti transfer disimpan sebagai `file_id` Telegram + referensi pesan; gambar tetap tersedia di chat.
+- **Backup otomatis** setiap `BACKUP_INTERVAL_HOURS` ke `backups/`, menyimpan `BACKUP_KEEP` file terakhir.
+- **Backup manual**: Panel Admin → 💾.
+- **Restore**:
+
+```bash
+sudo systemctl stop penelssmstore
+cp data/penelssmstore.db data/penelssmstore.db.sebelum-restore
+cp backups/penelssmstore-YYYYMMDD-HHMMSS.db data/penelssmstore.db
+rm -f data/penelssmstore.db-wal data/penelssmstore.db-shm
+sudo systemctl start penelssmstore
+```
+
+Selalu hentikan bot sebelum menyalin file database secara manual; gunakan tombol backup untuk salinan yang konsisten saat bot berjalan.
+
+## 17. Keamanan
+
+- Token bot & API key hanya di `.env` (tidak pernah dikirim ke pengguna; API key ditampilkan tersamarkan di panel admin).
+- Panel admin & semua aksi admin diverifikasi terhadap `ADMIN_IDS` di setiap callback/input.
+- Semua query memakai parameter terikat (anti SQL injection).
+- Input divalidasi: link/username, jumlah (min/max), markup, nominal, harga, URL, JSON config.
+- Harga tidak pernah diambil dari callback/data pelanggan — selalu dihitung dari layanan di database.
+- Satu invoice hanya bisa punya satu bukti aktif dan satu verifikasi; pengiriman provider idempoten.
+- Status pesanan tidak bisa dikirim ke provider kecuali `payment_status = 'paid'`.
+- Aktivitas penting dicatat di `audit_log` dan `logs/bot.log` (rotasi 5 × 5 MB).
+- Batasi permission file:
+
+```bash
+chmod 600 .env
+chmod 700 data backups
+```
+
+- Jangan jalankan bot sebagai root; gunakan user khusus (`penelssm`).
+
+## 18. Pengujian
+
+Tersedia pemeriksaan mandiri tanpa Telegram/internet:
+
+```bash
+python tools/selfcheck.py
+```
+
+Hasil pada build ini: **44 pemeriksaan lulus**, mencakup:
+
+- perhitungan markup, prioritas markup, harga manual, pembulatan ke atas;
+- validasi link & jumlah;
+- pesanan **tidak** dikirim ke provider sebelum verifikasi;
+- bukti pembayaran, penolakan bukti ganda;
+- verifikasi mengirim tepat satu kali, verifikasi/pengiriman ulang ditolak;
+- pembayaran ditolak & invoice kedaluwarsa tidak diproses;
+- invoice unik, backup & restore baca ulang;
+- sinkronisasi katalog & penonaktifan layanan yang hilang dari API;
+- race condition dua admin → hanya satu pengiriman.
+
+Selain itu sudah diverifikasi: seluruh file berhasil dikompilasi, semua modul dapat di-import, `build_application()` berhasil mendaftarkan seluruh handler, dan setiap keyboard dapat dirender.
+
+## 19. Troubleshooting
+
+| Gejala | Penyebab & solusi |
+|---|---|
+| Bot tidak merespons | Token salah/kosong, atau bot tidak jalan. Cek `logs/bot.log`. |
+| `Conflict: terminated by other getUpdates` | Ada instance lain dengan token sama. Hentikan salah satu (`systemctl stop`, `tmux kill-session`). |
+| `ModuleNotFoundError` | Virtualenv belum aktif / dependensi belum di-install. Jalankan `source venv/bin/activate` lalu `pip install -r requirements.txt`. |
+| Peringatan timezone | `pip install tzdata`, lalu set `TIMEZONE=Asia/Jakarta`, restart. |
+| Panel admin tidak bisa dibuka | `ADMIN_IDS` belum diisi / belum restart. Gunakan `/id` untuk melihat ID. |
+| "Belum ada layanan" | Tambahkan provider, tes koneksi, lalu sinkron layanan. |
+| "Format daftar layanan provider tidak dikenali" | Sesuaikan `actions`/`service_fields` di config provider (bagian 9.3). |
+| API error 401/403 | API key salah atau IP VPS belum di-whitelist provider. |
+| Harga tidak berubah | Lakukan sinkron layanan; markup admin tidak ditimpa sync. |
+| Pelanggan tidak bisa bayar | Pastikan minimal satu metode pembayaran aktif. |
+| `database is locked` | Jangan buka database dengan tool lain saat bot berjalan; gunakan fitur backup. |
+| Gambar QRIS tidak muncul | `file_id` hanya valid untuk bot yang sama; upload ulang gambar setelah mengganti token. |
+| Bot mati setelah keluar Termux | Gunakan `termux-wake-lock`, tmux, dan nonaktifkan optimasi baterai; lihat bagian 5.6. |
+| Service gagal start | Cek path di unit (`/opt/PENELSSMSTORE`), user `penelssm`, dan permission `logs/`. Lihat `journalctl -u penelssmstore -n 50`. |
+
+---
+
+### Catatan Pengembangan
+
+- Kode sepenuhnya async; error pada satu transaksi tidak menghentikan bot (`add_error_handler` global + penanganan per job).
+- Semua handler, keyboard, dan service dipisah per fungsi agar mudah dikembangkan.
+- Untuk menambah metode pembayaran baru, cukup tambah `kind` di `admin/panel.py` (`KIND_LABELS`) — data pelanggan tidak terpengaruh.
+- Untuk menambah format provider baru, tambahkan kelas adapter di `services/smm_api.py` dan daftarkan di `ADAPTERS`.
+
+**PENELSSMSTORE** — siap dijalankan di Termux maupun VPS, dengan alur pembayaran manual yang aman dan pengiriman pesanan yang tidak mungkin dobel.

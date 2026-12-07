@@ -1,0 +1,989 @@
+"""Handler sisi pelanggan."""
+
+from __future__ import annotations
+
+import logging
+from typing import Any, Mapping, Sequence
+
+from telegram import Update
+from telegram.constants import ParseMode
+from telegram.ext import ContextTypes
+
+from config import ADMIN_IDS, is_admin
+from database import Database
+from keyboards import admin_kb, menus
+from services import catalog, notify, orders as order_service, pricing
+from services.orders import is_final_status, order_label, payment_label
+from utils import helpers, validators
+from utils.helpers import esc, fmt_dt, format_price, format_rupiah, paginate, utc_iso
+
+logger = logging.getLogger(__name__)
+
+PER_PAGE = 8
+HISTORY_PER_PAGE = 6
+MAX_TARGET_LEN = 500
+
+
+def get_db(context: ContextTypes.DEFAULT_TYPE) -> Database:
+    return context.application.bot_data["db"]
+
+
+async def upsert_user(db: Database, tg_user) -> "dict[str, Any]":
+    now = utc_iso()
+    await db.execute(
+        """
+        INSERT INTO users(telegram_id, username, full_name, created_at, last_seen)
+        VALUES(?, ?, ?, ?, ?)
+        ON CONFLICT(telegram_id) DO UPDATE SET
+            username  = excluded.username,
+            full_name = excluded.full_name,
+            last_seen = excluded.last_seen
+        """,
+        (
+            int(tg_user.id),
+            (tg_user.username or "")[:64] or None,
+            (tg_user.full_name or "")[:120] or None,
+            now,
+            now,
+        ),
+    )
+    user = await db.fetchone(
+        "SELECT * FROM users WHERE telegram_id = ?", (int(tg_user.id),)
+    )
+    if user is None:  # pragma: no cover - proteksi tambahan
+        raise RuntimeError("Gagal menyimpan data pengguna.")
+    return user
+
+
+def _is_blocked(user: Mapping[str, Any]) -> bool:
+    return bool(user.get("is_blocked"))
+
+
+def _enrich_prices(
+    rows: Sequence[Mapping[str, Any]], settings: Mapping[str, Any]
+) -> "list[dict[str, Any]]":
+    enriched: "list[dict[str, Any]]" = []
+    for row in rows:
+        item = dict(row)
+        item["sell_price"] = pricing.service_unit_price(item, settings)
+        enriched.append(item)
+    return enriched
+
+
+def _main_text(settings: Mapping[str, Any]) -> str:
+    name = settings.get("bot_name") or "PENELSSMSTORE"
+    info = settings.get("store_info") or ""
+    return (
+        f"<b>{esc(name)}</b>\n"
+        "Selamat datang di layanan SMM Panel.\n\n"
+        f"{esc(info)}\n\n"
+        "Silakan pilih menu di bawah ini 👇"
+    )
+
+
+async def show_main(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    db = get_db(context)
+    settings = await db.get_settings()
+    text = _main_text(settings)
+    kb = menus.main_menu(is_admin(update.effective_user.id if update.effective_user else None))
+    if update.callback_query:
+        await helpers.render(update.callback_query, text, kb)
+    else:
+        await update.effective_message.reply_text(
+            text, reply_markup=kb, parse_mode=ParseMode.HTML
+        )
+
+
+# ------------------------------------------------------------------ commands
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    db = get_db(context)
+    context.user_data.clear()
+    user = await upsert_user(db, update.effective_user)
+    if _is_blocked(user):
+        await update.effective_message.reply_text(
+            "🚫 Akun kamu diblokir. Hubungi admin untuk informasi lebih lanjut."
+        )
+        return
+    await show_main(update, context)
+
+
+async def guide_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    db = get_db(context)
+    settings = await db.get_settings()
+    await update.effective_message.reply_text(
+        esc(settings.get("guide_text") or "-"),
+        reply_markup=menus.back_menu(),
+        parse_mode=ParseMode.HTML,
+        disable_web_page_preview=True,
+    )
+
+
+async def search_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    db = get_db(context)
+    user = await upsert_user(db, update.effective_user)
+    if _is_blocked(user):
+        return
+    query = " ".join(context.args or []).strip()
+    if not query:
+        context.user_data["state"] = "await_search"
+        await update.effective_message.reply_text(
+            "🔍 Kirim kata kunci layanan yang ingin dicari.\n"
+            "Contoh: <code>followers instagram</code>",
+            reply_markup=menus.cancel_draft(),
+            parse_mode=ParseMode.HTML,
+        )
+        return
+    await _show_search(update, context, query, 0)
+
+
+# ------------------------------------------------------------------- helpers
+async def _get_category_name(db: Database, category_id: int) -> str:
+    row = await db.fetchone("SELECT name FROM categories WHERE id = ?", (category_id,))
+    return str(row["name"]) if row else "Kategori"
+
+
+async def _show_categories(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, page: int = 0
+) -> None:
+    db = get_db(context)
+    rows = await catalog.list_categories(db)
+    if not rows:
+        query = update.callback_query
+        text = (
+            "📂 <b>Kategori Layanan</b>\n\n"
+            "Belum ada layanan aktif. Admin perlu menambahkan provider dan "
+            "melakukan sinkronisasi layanan terlebih dahulu."
+        )
+        if query:
+            await helpers.render(query, text, menus.back_menu())
+        else:
+            await update.effective_message.reply_text(
+                text, reply_markup=menus.back_menu(), parse_mode=ParseMode.HTML
+            )
+        return
+
+    page_rows, safe_page, pages, total = paginate(rows, page, PER_PAGE)
+    text = (
+        "📂 <b>Kategori Layanan</b>\n\n"
+        f"Tersedia <b>{total}</b> kategori. Pilih kategori untuk melihat layanan:\n\n"
+        "💡 Harga yang tampil adalah harga jual final (per 1.000)."
+    )
+    kb = menus.categories(page_rows, safe_page, pages)
+    if update.callback_query:
+        await helpers.render(update.callback_query, text, kb)
+    else:
+        await update.effective_message.reply_text(
+            text, reply_markup=kb, parse_mode=ParseMode.HTML
+        )
+
+
+async def _show_services(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    category_id: int,
+    page: int = 0,
+) -> None:
+    db = get_db(context)
+    settings = await db.get_settings()
+    rows = await catalog.services_in_category(db, category_id)
+    category_name = await _get_category_name(db, category_id)
+
+    if not rows:
+        text = (
+            f"📁 <b>{esc(category_name)}</b>\n\n"
+            "Tidak ada layanan aktif pada kategori ini saat ini."
+        )
+        if update.callback_query:
+            await helpers.render(update.callback_query, text, menus.back_menu("📂 Kategori", "m:cats"))
+        else:
+            await update.effective_message.reply_text(
+                text,
+                reply_markup=menus.back_menu("📂 Kategori", "m:cats"),
+                parse_mode=ParseMode.HTML,
+            )
+        return
+
+    enriched = _enrich_prices(rows, settings)
+    page_rows, safe_page, pages, total = paginate(enriched, page, PER_PAGE)
+    text = (
+        f"📁 <b>{esc(category_name)}</b>\n\n"
+        f"Menampilkan {len(page_rows)} dari {total} layanan.\n"
+        "Pilih layanan untuk melihat detail harga & ketentuan."
+    )
+    kb = menus.services(page_rows, category_id, safe_page, pages)
+    if update.callback_query:
+        await helpers.render(update.callback_query, text, kb)
+    else:
+        await update.effective_message.reply_text(
+            text, reply_markup=kb, parse_mode=ParseMode.HTML
+        )
+
+
+def _service_detail_text(service: Mapping[str, Any], settings: Mapping[str, Any]) -> str:
+    unit = pricing.service_unit_price(service, settings)
+    percent, fixed = pricing.effective_markup(service, settings)
+    lines = [
+        "🛍️ <b>Detail Layanan</b>",
+        "",
+        f"Nama: <b>{esc(service['name'])}</b>",
+        f"ID Layanan: <code>{esc(service['provider_service_id'])}</code>",
+        f"Kategori: {esc(service.get('category_name') or '-')}",
+        f"Tipe: {esc(service.get('type') or '-')}",
+        f"Harga / 1.000: <b>{format_price(unit)}</b>",
+        f"Minimal Order: {int(service['min_order']):,}".replace(",", ".")
+        + f"\nMaksimal Order: {int(service['max_order']):,}".replace(",", "."),
+        f"Estimasi Pengerjaan: {esc(service.get('avg_time') or 'Tidak tersedia')}",
+    ]
+    if percent or fixed:
+        lines.append(f"Markup: {percent}% + {format_rupiah(fixed)}")
+    description = str(service.get("description") or "").strip()
+    if description:
+        lines.append("")
+        lines.append(f"Deskripsi:\n{helpers.clip_html(description, 500)}")
+    return "\n".join(lines)
+
+
+async def _show_service_detail(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, service_id: int
+) -> None:
+    db = get_db(context)
+    settings = await db.get_settings()
+    service = await catalog.get_service(db, service_id)
+    if not service:
+        await helpers.safe_answer(
+            update.callback_query, "Layanan tidak tersedia atau sedang dinonaktifkan.", True
+        )
+        return
+    text = _service_detail_text(service, settings)
+    kb = menus.service_detail(int(service["id"]), int(service["category_id"]))
+    await helpers.render(update.callback_query, text, kb)
+
+
+async def _show_search(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    query_text: str,
+    page: int = 0,
+) -> None:
+    db = get_db(context)
+    settings = await db.get_settings()
+    rows = await catalog.search_services(db, query_text)
+    if not rows:
+        text = (
+            "🔍 <b>Hasil Pencarian</b>\n\n"
+            f"Tidak ada layanan yang cocok dengan <b>{esc(query_text)}</b>.\n"
+            "Coba kata kunci lain, misalnya nama platform atau jenis layanan."
+        )
+        kb = menus.back_menu("🔍 Cari Lagi", "m:search")
+        if update.callback_query:
+            await helpers.render(update.callback_query, text, kb)
+        else:
+            await update.effective_message.reply_text(
+                text, reply_markup=kb, parse_mode=ParseMode.HTML
+            )
+        return
+
+    enriched = _enrich_prices(rows, settings)
+    page_rows, safe_page, pages, total = paginate(enriched, page, PER_PAGE)
+    text = (
+        "🔍 <b>Hasil Pencarian</b>\n\n"
+        f"Kata kunci: <b>{esc(query_text)}</b>\n"
+        f"Ditemukan {total} layanan. Pilih untuk melihat detail."
+    )
+    kb = menus.search_results(page_rows, safe_page, pages)
+    if update.callback_query:
+        await helpers.render(update.callback_query, text, kb)
+    else:
+        await update.effective_message.reply_text(
+            text, reply_markup=kb, parse_mode=ParseMode.HTML
+        )
+
+
+async def handle_search_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    text = (update.effective_message.text or "").strip()
+    if len(text) < 2:
+        await update.effective_message.reply_text(
+            "Kata kunci minimal 2 karakter. Coba lagi:",
+            reply_markup=menus.cancel_draft(),
+        )
+        return
+    context.user_data["search_query"] = text
+    context.user_data["state"] = None
+    await _show_search(update, context, text, 0)
+
+
+# ------------------------------------------------------------------ purchase
+async def _start_purchase(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, service_id: int
+) -> None:
+    db = get_db(context)
+    settings = await db.get_settings()
+    service = await catalog.get_service(db, service_id)
+    if not service:
+        await helpers.safe_answer(
+            update.callback_query, "Layanan tidak tersedia atau dinonaktifkan.", True
+        )
+        return
+    unit = pricing.service_unit_price(service, settings)
+    context.user_data["draft"] = {"service_id": int(service["id"])}
+    context.user_data["state"] = "await_link"
+    text = (
+        "🛒 <b>Pembelian Layanan</b>\n\n"
+        f"Layanan: <b>{esc(service['name'])}</b>\n"
+        f"Harga / 1.000: {format_price(unit)}\n"
+        f"Minimal: {int(service['min_order']):,}".replace(",", ".")
+        + f" • Maksimal: {int(service['max_order']):,}".replace(",", ".")
+        + "\n\n"
+        "Langkah 1 dari 3\n"
+        "Kirim <b>link / username target</b>.\n"
+        "Contoh: <code>https://instagram.com/namakamu</code>"
+    )
+    await helpers.render(update.callback_query, text, menus.cancel_draft())
+
+
+async def handle_link_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    db = get_db(context)
+    draft = context.user_data.get("draft") or {}
+    service = await catalog.get_service(db, int(draft.get("service_id") or 0))
+    if not service:
+        context.user_data.clear()
+        await update.effective_message.reply_text(
+            "Sesi pembelian berakhir karena layanan tidak lagi tersedia.",
+            reply_markup=menus.main_menu(),
+        )
+        return
+
+    target = validators.validate_target(update.effective_message.text)
+    if not target:
+        await update.effective_message.reply_text(
+            "❌ Link/username tidak valid.\n\n"
+            "Kirim link lengkap (http/https) atau username tanpa spasi.\n"
+            "Contoh: <code>https://instagram.com/namakamu</code>",
+            reply_markup=menus.cancel_draft(),
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    settings = await db.get_settings()
+    draft["target"] = target
+    context.user_data["draft"] = draft
+    context.user_data["state"] = "await_qty"
+    unit = pricing.service_unit_price(service, settings)
+    await update.effective_message.reply_text(
+        "✅ Target disimpan.\n\n"
+        "Langkah 2 dari 3\n"
+        f"Kirim <b>jumlah pesanan</b>.\n\n"
+        f"Harga: {format_price(unit)} / 1.000\n"
+        f"Minimal: {int(service['min_order']):,}".replace(",", ".")
+        + f" • Maksimal: {int(service['max_order']):,}".replace(",", ".")
+        + "\nContoh: <code>1000</code>",
+        reply_markup=menus.cancel_draft(),
+        parse_mode=ParseMode.HTML,
+    )
+
+
+async def handle_qty_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    db = get_db(context)
+    draft = context.user_data.get("draft") or {}
+    service = await catalog.get_service(db, int(draft.get("service_id") or 0))
+    if not service or not draft.get("target"):
+        context.user_data.clear()
+        await update.effective_message.reply_text(
+            "Sesi pembelian berakhir. Silakan mulai lagi dari menu.",
+            reply_markup=menus.main_menu(),
+        )
+        return
+
+    quantity, error = validators.parse_quantity(
+        update.effective_message.text, int(service["min_order"]), int(service["max_order"])
+    )
+    if error:
+        await update.effective_message.reply_text(
+            f"❌ {error}", reply_markup=menus.cancel_draft()
+        )
+        return
+
+    settings = await db.get_settings()
+    unit = pricing.service_unit_price(service, settings)
+    total = pricing.order_total(unit, int(quantity))
+    draft["quantity"] = int(quantity)
+    context.user_data["draft"] = draft
+    context.user_data["state"] = "await_confirm"
+
+    text = (
+        "🧾 <b>Ringkasan Pembelian</b>\n\n"
+        f"Layanan: <b>{esc(service['name'])}</b>\n"
+        f"ID Layanan: <code>{esc(service['provider_service_id'])}</code>\n"
+        f"Target: {esc(draft['target'])}\n"
+        f"Jumlah: {int(quantity):,}".replace(",", ".")
+        + f"\nHarga / 1.000: {format_price(unit)}\n"
+        f"<b>Total Bayar: {format_rupiah(total)}</b>\n\n"
+        f"Batas pembayaran: {settings.get('payment_timeout_minutes', '120')} menit "
+        "setelah pesanan dikonfirmasi.\n\n"
+        "Tekan <b>Konfirmasi Pesanan</b> untuk membuat invoice."
+    )
+    await update.effective_message.reply_text(
+        text,
+        reply_markup=menus.confirm_order(int(service["id"])),
+        parse_mode=ParseMode.HTML,
+    )
+
+
+async def _show_payment_methods(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, order: Mapping[str, Any]
+) -> None:
+    db = get_db(context)
+    methods = await db.fetchall(
+        "SELECT * FROM payment_methods WHERE is_active = 1 ORDER BY sort_order ASC, id ASC"
+    )
+    lines = [
+        "💳 <b>Pembayaran Invoice</b>",
+        "",
+        f"Invoice: <code>{esc(order['invoice'])}</code>",
+        f"Layanan: {esc(order['service_name'])}",
+        f"Total: <b>{format_rupiah(order['total_price'])}</b>",
+        f"Batas Bayar: {fmt_dt(order.get('payment_deadline'))}",
+        "",
+    ]
+    if methods:
+        lines.append("Pilih metode pembayaran di bawah ini untuk melihat detail:")
+        lines.append("\n".join(f"• {esc(m['label'])}" for m in methods))
+        lines.append("")
+        lines.append(
+            "Setelah melakukan pembayaran, kirim <b>FOTO bukti transfer</b> "
+            "ke chat ini. Pesanan diproses setelah admin memverifikasi pembayaran."
+        )
+    else:
+        lines.append(
+            "⚠️ Metode pembayaran belum diatur oleh admin. "
+            "Silakan hubungi admin untuk menyelesaikan pembayaran."
+        )
+    kb = menus.payment_methods(int(order["id"]), methods)
+    if update.callback_query:
+        await helpers.render(update.callback_query, "\n".join(lines), kb)
+    else:
+        await update.effective_message.reply_text(
+            "\n".join(lines), reply_markup=kb, parse_mode=ParseMode.HTML
+        )
+
+
+async def _confirm_order(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, service_id: int
+) -> None:
+    db = get_db(context)
+    query = update.callback_query
+    draft = context.user_data.get("draft") or {}
+    if (
+        int(draft.get("service_id") or 0) != service_id
+        or not draft.get("target")
+        or not draft.get("quantity")
+    ):
+        await helpers.safe_answer(
+            query, "Sesi pembelian berakhir. Silakan mulai lagi.", True
+        )
+        return
+
+    service = await catalog.get_service(db, service_id)
+    if not service:
+        await helpers.safe_answer(query, "Layanan tidak tersedia.", True)
+        return
+
+    user = await upsert_user(db, update.effective_user)
+    if _is_blocked(user):
+        await helpers.safe_answer(query, "Akun kamu diblokir.", True)
+        return
+
+    settings = await db.get_settings()
+    quantity = int(draft["quantity"])
+    quantity, error = validators.parse_quantity(
+        str(quantity), int(service["min_order"]), int(service["max_order"])
+    )
+    if error:
+        await helpers.safe_answer(query, error, True)
+        return
+
+    try:
+        order = await order_service.create_order(
+            db, user, service, int(quantity), str(draft["target"]), settings
+        )
+    except Exception:
+        logger.exception("Gagal membuat pesanan untuk user %s", user["telegram_id"])
+        await helpers.safe_answer(
+            query, "Gagal membuat pesanan. Silakan coba lagi.", True
+        )
+        return
+
+    context.user_data.clear()
+    context.user_data["proof_order_id"] = int(order["id"])
+    context.user_data["state"] = "await_proof"
+
+    await _show_payment_methods(update, context, order)
+    await notify.notify_admins(
+        context.bot,
+        "🆕 <b>Pesanan Baru</b>\n\n"
+        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+        f"Pelanggan: {esc(user.get('full_name') or '-')} "
+        f"(<code>{user['telegram_id']}</code>)\n"
+        f"Layanan: {esc(order['service_name'])}\n"
+        f"Target: {esc(order['target'])}\n"
+        f"Jumlah: {int(order['quantity']):,}".replace(",", ".")
+        + f"\nTotal: <b>{format_rupiah(order['total_price'])}</b>\n"
+        "Status: Menunggu Pembayaran",
+    )
+
+
+# ------------------------------------------------------------------ payments
+async def _payment_method_detail(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, order_id: int, method_id: int
+) -> None:
+    db = get_db(context)
+    order = await db.fetchone(
+        "SELECT * FROM orders WHERE id = ? AND user_telegram_id = ?",
+        (order_id, int(update.effective_user.id)),
+    )
+    if not order:
+        await helpers.safe_answer(update.callback_query, "Pesanan tidak ditemukan.", True)
+        return
+    if order["payment_status"] != "pending_payment":
+        await helpers.safe_answer(
+            update.callback_query,
+            f"Status pembayaran: {payment_label(order['payment_status'])}.",
+            True,
+        )
+        return
+    method = await db.fetchone(
+        "SELECT * FROM payment_methods WHERE id = ? AND is_active = 1", (method_id,)
+    )
+    if not method:
+        await helpers.safe_answer(
+            update.callback_query, "Metode pembayaran tidak tersedia.", True
+        )
+        return
+
+    context.user_data["payment_method_id"] = int(method["id"])
+    text = (
+        f"💳 <b>{esc(method['label'])}</b>\n\n"
+        f"{helpers.clip_html(method['details'], 900)}\n\n"
+        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+        f"Total: <b>{format_rupiah(order['total_price'])}</b>\n"
+        f"Batas Bayar: {fmt_dt(order.get('payment_deadline'))}\n\n"
+        "Setelah membayar, kirim <b>FOTO bukti transfer</b> ke chat ini."
+    )
+    kb = menus.back_menu("⬅️ Metode Lain", f"pay:{order_id}")
+
+    image = method.get("image_file_id")
+    if image:
+        try:
+            await update.callback_query.message.chat.send_photo(
+                photo=image,
+                caption=helpers.clip(text, 1000),
+                reply_markup=kb,
+                parse_mode=ParseMode.HTML,
+            )
+            await helpers.safe_answer(update.callback_query)
+            return
+        except Exception:  # noqa: BLE001 - gambar bisa kedaluwarsa
+            logger.warning("Gagal kirim gambar metode pembayaran %s", method["id"])
+
+    await helpers.render(update.callback_query, text, kb)
+
+
+async def handle_proof_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    db = get_db(context)
+    message = update.effective_message
+    user = await upsert_user(db, update.effective_user)
+    if _is_blocked(user):
+        return
+
+    order_id = context.user_data.get("proof_order_id")
+    order = None
+    if order_id:
+        order = await db.fetchone(
+            "SELECT * FROM orders WHERE id = ? AND user_telegram_id = ?",
+            (int(order_id), int(user["telegram_id"])),
+        )
+    if order is None:
+        order = await db.fetchone(
+            "SELECT * FROM orders WHERE user_telegram_id = ? AND payment_status = 'pending_payment' "
+            "ORDER BY created_at DESC LIMIT 1",
+            (int(user["telegram_id"]),),
+        )
+    if order is None:
+        await message.reply_text(
+            "Tidak ada invoice yang menunggu pembayaran.\n"
+            "Silakan buat pesanan terlebih dahulu melalui menu Beli Layanan.",
+            reply_markup=menus.main_menu(is_admin(update.effective_user.id)),
+        )
+        return
+
+    method = None
+    method_id = context.user_data.get("payment_method_id")
+    if method_id:
+        method = await db.fetchone(
+            "SELECT * FROM payment_methods WHERE id = ?", (int(method_id),)
+        )
+    if method is None:
+        method = await db.fetchone(
+            "SELECT * FROM payment_methods WHERE is_active = 1 ORDER BY sort_order, id LIMIT 1"
+        )
+
+    if message.photo:
+        file_id = message.photo[-1].file_id
+        proof_type = "photo"
+    elif message.document:
+        file_id = message.document.file_id
+        proof_type = "document"
+    else:
+        file_id = None
+        proof_type = "none"
+
+    ok, note, updated = await order_service.attach_proof(
+        db,
+        int(order["id"]),
+        method,
+        file_id,
+        message.chat_id,
+        message.message_id,
+        proof_type,
+    )
+    if not ok or updated is None:
+        await message.reply_text(f"❌ {note}", reply_markup=menus.main_menu())
+        return
+
+    # Teruskan bukti ke seluruh admin.
+    summary = (
+        "💳 <b>Bukti Pembayaran Baru</b>\n\n"
+        f"Invoice: <code>{esc(updated['invoice'])}</code>\n"
+        f"Pelanggan: {esc(user.get('full_name') or '-')} "
+        f"(<code>{user['telegram_id']}</code>)\n"
+        f"Layanan: {esc(updated['service_name'])}\n"
+        f"Jumlah: {int(updated['quantity']):,}".replace(",", ".")
+        + f"\nTotal: <b>{format_rupiah(updated['total_price'])}</b>\n"
+        f"Metode: {esc(method['label']) if method else 'Transfer Manual'}\n"
+        f"Waktu: {fmt_dt(updated['updated_at'])}\n\n"
+        "Periksa mutasi rekening, lalu pilih Verifikasi atau Tolak."
+    )
+    for admin_id in ADMIN_IDS:
+        try:
+            await context.bot.forward_message(
+                chat_id=admin_id,
+                from_chat_id=message.chat_id,
+                message_id=message.message_id,
+            )
+            await context.bot.send_message(
+                chat_id=admin_id,
+                text=summary,
+                reply_markup=admin_kb.payment_review(int(updated["id"])),
+                parse_mode=ParseMode.HTML,
+            )
+        except Exception:  # noqa: BLE001 - satu admin gagal tidak menghentikan
+            logger.warning("Gagal meneruskan bukti pembayaran ke admin %s", admin_id)
+
+    context.user_data.pop("proof_order_id", None)
+    context.user_data.pop("payment_method_id", None)
+    context.user_data["state"] = None
+    await message.reply_text(
+        "📨 <b>Bukti pembayaran diterima</b>\n\n"
+        f"Invoice: <code>{esc(updated['invoice'])}</code>\n"
+        f"Total: {format_rupiah(updated['total_price'])}\n"
+        "Status: Menunggu Verifikasi Admin\n\n"
+        "Admin akan memeriksa pembayaranmu. Pesanan otomatis diproses setelah "
+        "pembayaran diverifikasi.",
+        reply_markup=menus.main_menu(is_admin(update.effective_user.id)),
+        parse_mode=ParseMode.HTML,
+    )
+
+
+# ------------------------------------------------------------------- history
+def _order_line(order: Mapping[str, Any]) -> "dict[str, Any]":
+    return {
+        "id": order["id"],
+        "invoice": order["invoice"],
+        "headline": f"{format_rupiah(order['total_price'])} • {payment_label(order['payment_status'])}",
+    }
+
+
+async def _show_active_orders(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    db = get_db(context)
+    uid = int(update.effective_user.id)
+    rows = await db.fetchall(
+        "SELECT * FROM orders WHERE user_telegram_id = ? "
+        "AND order_status NOT IN ('completed','partial','canceled','failed','payment_expired') "
+        "ORDER BY created_at DESC LIMIT 10",
+        (uid,),
+    )
+    if not rows:
+        text = (
+            "🔎 <b>Cek Pesanan</b>\n\n"
+            "Tidak ada pesanan yang sedang berjalan.\n"
+            "Gunakan menu Riwayat Transaksi untuk melihat semua pesanan."
+        )
+        kb = menus.back_menu()
+    else:
+        lines = ["🔎 <b>Cek Pesanan</b>", "", "Pilih pesanan untuk melihat detail dan status terbaru.", ""]
+        for order in rows:
+            lines.append(
+                f"• <code>{esc(order['invoice'])}</code> — {esc(order['service_name'])[:40]}\n"
+                f"  {payment_label(order['payment_status'])} / {order_label(order['order_status'])}"
+            )
+        text = "\n".join(lines)
+        kb = menus.orders_list([_order_line(r) for r in rows], 0, 1)
+    await helpers.render(update.callback_query, text, kb)
+
+
+async def _show_history(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, page: int = 0
+) -> None:
+    db = get_db(context)
+    uid = int(update.effective_user.id)
+    rows = await db.fetchall(
+        "SELECT * FROM orders WHERE user_telegram_id = ? ORDER BY created_at DESC",
+        (uid,),
+    )
+    if not rows:
+        text = (
+            "🧾 <b>Riwayat Transaksi</b>\n\n"
+            "Belum ada transaksi. Yuk mulai pesanan pertamamu melalui menu Beli Layanan."
+        )
+        kb = menus.back_menu()
+    else:
+        page_rows, safe_page, pages, total = paginate(rows, page, HISTORY_PER_PAGE)
+        spent = sum(int(r["total_price"]) for r in rows if r["payment_status"] == "paid")
+        text = (
+            "🧾 <b>Riwayat Transaksi</b>\n\n"
+            f"Total transaksi: <b>{total}</b>\n"
+            f"Total pembayaran terverifikasi: <b>{format_rupiah(spent)}</b>\n\n"
+            "Pilih invoice untuk melihat detail lengkap."
+        )
+        kb = menus.history(
+            [_order_line(r) for r in page_rows], safe_page, pages
+        )
+    await helpers.render(update.callback_query, text, kb)
+
+
+def order_detail_text(order: Mapping[str, Any]) -> str:
+    lines = [
+        "🧾 <b>Detail Pesanan</b>",
+        "",
+        f"Invoice: <code>{esc(order['invoice'])}</code>",
+        f"Layanan: <b>{esc(order['service_name'])}</b>",
+        f"ID Layanan: <code>{esc(order['provider_service_id'])}</code>",
+        f"Target: {esc(order['target'])}",
+        f"Jumlah: {int(order['quantity']):,}".replace(",", ".")
+        + f"\nHarga / 1.000: {format_price(order['unit_price'])}",
+        f"Total Pembayaran: <b>{format_rupiah(order['total_price'])}</b>",
+        f"Tanggal Transaksi: {fmt_dt(order['created_at'])}",
+        f"Status Pembayaran: <b>{payment_label(order['payment_status'])}</b>",
+        f"Status Pesanan: <b>{order_label(order['order_status'])}</b>",
+    ]
+    if order.get("payment_deadline") and order["payment_status"] == "pending_payment":
+        lines.append(f"Batas Bayar: {fmt_dt(order['payment_deadline'])}")
+    if order.get("paid_at"):
+        lines.append(f"Dibayar Pada: {fmt_dt(order['paid_at'])}")
+    if order.get("provider_order_id"):
+        lines.append(f"ID Pesanan Provider: <code>{esc(order['provider_order_id'])}</code>")
+    if order.get("provider_message"):
+        lines.append(f"Info Provider: {helpers.clip_html(order['provider_message'], 200)}")
+    if order.get("admin_note"):
+        lines.append(f"Catatan Admin: {helpers.clip_html(order['admin_note'], 200)}")
+    return "\n".join(lines)
+
+
+async def _show_order_detail(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, order_id: int
+) -> None:
+    db = get_db(context)
+    order = await db.fetchone(
+        "SELECT * FROM orders WHERE id = ? AND user_telegram_id = ?",
+        (order_id, int(update.effective_user.id)),
+    )
+    if not order:
+        await helpers.safe_answer(update.callback_query, "Pesanan tidak ditemukan.", True)
+        return
+    can_refresh = bool(order.get("provider_order_id")) and not is_final_status(
+        order["order_status"]
+    )
+    can_pay = order["payment_status"] == "pending_payment"
+    await helpers.render(
+        update.callback_query,
+        order_detail_text(order),
+        menus.order_detail_user(int(order["id"]), can_refresh, can_pay),
+    )
+
+
+# ----------------------------------------------------------------- callbacks
+async def cb_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    await helpers.safe_answer(query)
+    db = get_db(context)
+    user = await upsert_user(db, update.effective_user)
+    if _is_blocked(user):
+        await helpers.render(
+            query,
+            "🚫 Akun kamu diblokir. Hubungi admin untuk informasi lebih lanjut.",
+            None,
+        )
+        return
+
+    action = query.data.split(":", 1)[1] if ":" in query.data else ""
+    if action == "home":
+        context.user_data.pop("draft", None)
+        context.user_data.pop("state", None)
+        await show_main(update, context)
+    elif action in ("buy", "cats"):
+        await _show_categories(update, context, 0)
+    elif action == "check":
+        await _show_active_orders(update, context)
+    elif action == "hist":
+        await _show_history(update, context, 0)
+    elif action == "guide":
+        settings = await db.get_settings()
+        await helpers.render(
+            query,
+            "📖 <b>Panduan Pembelian</b>\n\n"
+            + esc(settings.get("guide_text") or "-"),
+            menus.back_menu(),
+        )
+    elif action == "contact":
+        settings = await db.get_settings()
+        contact = str(settings.get("contact_admin") or "").strip()
+        url = _contact_url(contact)
+        text = (
+            "📞 <b>Hubungi Admin</b>\n\n"
+            f"Kontak: <b>{esc(contact or 'Belum diatur')}</b>\n\n"
+            "Silakan hubungi admin untuk kendala pembayaran, pesanan, atau "
+            "pertanyaan lainnya."
+        )
+        await helpers.render(
+            query, text, menus.contact_admin(url) if url else menus.back_menu()
+        )
+    elif action == "search":
+        context.user_data["state"] = "await_search"
+        await helpers.render(
+            query,
+            "🔍 <b>Cari Layanan</b>\n\n"
+            "Kirim kata kunci layanan yang ingin dicari.\n"
+            "Contoh: <code>followers</code> atau <code>tiktok views</code>",
+            menus.cancel_draft(),
+        )
+    else:
+        await show_main(update, context)
+
+
+def _contact_url(contact: str) -> "str | None":
+    if not contact:
+        return None
+    if contact.startswith(("http://", "https://")):
+        return contact
+    if contact.startswith("@"):
+        return f"https://t.me/{contact[1:]}"
+    digits = contact.lstrip("+")
+    if digits.isdigit():
+        return f"tg://user?id={digits}"
+    return None
+
+
+async def cb_catalog(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    await helpers.safe_answer(query)
+    parts = query.data.split(":")
+    action = parts[0]
+
+    if action == "cat":
+        page = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
+        await _show_categories(update, context, page)
+    elif action == "c" and len(parts) >= 3:
+        category_id = int(parts[1]) if parts[1].isdigit() else 0
+        page = int(parts[2]) if parts[2].isdigit() else 0
+        await _show_services(update, context, category_id, page)
+    elif action == "s" and len(parts) >= 3:
+        category_id = int(parts[1]) if parts[1].isdigit() else 0
+        page = int(parts[2]) if parts[2].isdigit() else 0
+        await _show_services(update, context, category_id, page)
+    elif action == "d" and len(parts) >= 2 and parts[1].isdigit():
+        await _show_service_detail(update, context, int(parts[1]))
+    elif action == "buy" and len(parts) >= 2 and parts[1].isdigit():
+        await _start_purchase(update, context, int(parts[1]))
+    elif action == "srch":
+        page = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
+        query_text = context.user_data.get("search_query") or ""
+        if not query_text:
+            await _show_categories(update, context, 0)
+            return
+        await _show_search(update, context, str(query_text), page)
+
+
+async def cb_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    parts = query.data.split(":")
+    action = parts[0]
+
+    if action == "co" and len(parts) >= 2 and parts[1].isdigit():
+        await helpers.safe_answer(query, "Membuat invoice…")
+        await _confirm_order(update, context, int(parts[1]))
+        return
+
+    await helpers.safe_answer(query)
+
+    if action == "pm" and len(parts) >= 3 and parts[1].isdigit() and parts[2].isdigit():
+        await _payment_method_detail(update, context, int(parts[1]), int(parts[2]))
+    elif action == "pay" and len(parts) >= 2 and parts[1].isdigit():
+        db = get_db(context)
+        order = await db.fetchone(
+            "SELECT * FROM orders WHERE id = ? AND user_telegram_id = ?",
+            (int(parts[1]), int(update.effective_user.id)),
+        )
+        if not order:
+            await helpers.render(query, "Pesanan tidak ditemukan.", menus.back_menu())
+            return
+        if order["payment_status"] != "pending_payment":
+            await helpers.render(
+                query,
+                f"Status pembayaran: <b>{payment_label(order['payment_status'])}</b>.",
+                menus.back_menu("⬅️ Detail Pesanan", f"od:{order['id']}"),
+            )
+            return
+        await _show_payment_methods(update, context, order)
+    elif action == "ck" and len(parts) >= 2 and parts[1].isdigit():
+        db = get_db(context)
+        ok, message = await order_service.refresh_status(
+            context.bot, db, int(parts[1])
+        )
+        await helpers.safe_answer(query, message, show_alert=not ok)
+        order = await db.fetchone(
+            "SELECT * FROM orders WHERE id = ? AND user_telegram_id = ?",
+            (int(parts[1]), int(update.effective_user.id)),
+        )
+        if order:
+            can_refresh = bool(order.get("provider_order_id")) and not is_final_status(
+                order["order_status"]
+            )
+            await helpers.render(
+                query,
+                order_detail_text(order),
+                menus.order_detail_user(
+                    int(order["id"]), can_refresh, order["payment_status"] == "pending_payment"
+                ),
+            )
+    elif action == "od" and len(parts) >= 2 and parts[1].isdigit():
+        await _show_order_detail(update, context, int(parts[1]))
+    elif action == "h":
+        page = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
+        await _show_history(update, context, page)
+    else:
+        await show_main(update, context)
+
+
+async def fallback_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if context.user_data.get("state") == "await_proof":
+        await update.effective_message.reply_text(
+            "📸 Silakan kirim <b>FOTO</b> bukti transfer (bukan teks) untuk "
+            "invoice yang sedang menunggu pembayaran.",
+            reply_markup=menus.cancel_draft(),
+            parse_mode=ParseMode.HTML,
+        )
+        return
+    await update.effective_message.reply_text(
+        "Gunakan tombol menu di bawah ini untuk bernavigasi.",
+        reply_markup=menus.main_menu(is_admin(update.effective_user.id)),
+    )

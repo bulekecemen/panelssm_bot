@@ -1,0 +1,154 @@
+"""Entry point PENELSSMSTORE — bot Telegram SMM Panel.
+
+Jalankan:  python main.py
+"""
+
+from __future__ import annotations
+
+import logging
+
+from telegram import BotCommand, Update
+from telegram.ext import (
+    Application,
+    CallbackQueryHandler,
+    CommandHandler,
+    MessageHandler,
+    filters,
+)
+
+from config import ADMIN_IDS, BOT_NAME, BOT_TOKEN, ensure_directories
+from admin import admin_entry, cb_admin
+from database import open_database
+from handlers import common, user as user_handlers
+from services.jobs import setup_jobs
+from utils.logger import setup_logging
+
+logger = logging.getLogger(__name__)
+
+COMMANDS = [
+    BotCommand("start", "Menu utama"),
+    BotCommand("menu", "Buka menu utama"),
+    BotCommand("search", "Cari layanan"),
+    BotCommand("panduan", "Panduan pembelian"),
+    BotCommand("id", "Lihat Telegram ID saya"),
+    BotCommand("cancel", "Batalkan proses berjalan"),
+]
+
+
+async def post_init(application: Application) -> None:
+    db = await open_database()
+    application.bot_data["db"] = db
+
+    try:
+        await application.bot.set_my_commands(COMMANDS)
+    except Exception:  # noqa: BLE001 - bukan alasan untuk menghentikan bot
+        logger.warning("Gagal mengatur daftar command bot.", exc_info=True)
+
+    settings = await db.get_settings()
+    try:
+        sync_interval = int(str(settings.get("status_sync_interval") or 300))
+    except (TypeError, ValueError):
+        sync_interval = 300
+    setup_jobs(application, sync_interval)
+    logger.info("%s aktif. Admin terdaftar: %s", BOT_NAME, ADMIN_IDS or "(kosong)")
+
+    for admin_id in ADMIN_IDS:
+        try:
+            await application.bot.send_message(
+                chat_id=admin_id,
+                text=(
+                    f"🤖 <b>{BOT_NAME}</b> berhasil dijalankan.\n\n"
+                    "Panel admin: /admin\n"
+                    "Pastikan provider dan metode pembayaran sudah dikonfigurasi."
+                ),
+                parse_mode="HTML",
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning("Tidak dapat mengirim pesan startup ke admin %s", admin_id)
+
+
+async def post_shutdown(application: Application) -> None:
+    db = application.bot_data.get("db")
+    if db is not None:
+        await db.close()
+    logger.info("Bot berhenti dengan aman.")
+
+
+def register_handlers(application: Application) -> None:
+    application.add_handler(CommandHandler("start", user_handlers.start))
+    application.add_handler(CommandHandler("menu", user_handlers.start))
+    application.add_handler(CommandHandler(["panduan", "help"], user_handlers.guide_command))
+    application.add_handler(CommandHandler("search", user_handlers.search_command))
+    application.add_handler(CommandHandler("admin", admin_entry))
+    application.add_handler(CommandHandler("id", common.id_command))
+    application.add_handler(CommandHandler("cancel", common.cancel))
+
+    application.add_handler(
+        CallbackQueryHandler(cb_admin, pattern=r"^adm:")
+    )
+    application.add_handler(
+        CallbackQueryHandler(user_handlers.cb_menu, pattern=r"^m:")
+    )
+    application.add_handler(
+        CallbackQueryHandler(
+            user_handlers.cb_catalog, pattern=r"^(cat|c|s|d|buy|srch):"
+        )
+    )
+    application.add_handler(
+        CallbackQueryHandler(
+            user_handlers.cb_order, pattern=r"^(co|pm|ck|od|h|pay):"
+        )
+    )
+
+    application.add_handler(
+        MessageHandler(filters.PHOTO | filters.Document.IMAGE, common.on_photo)
+    )
+    application.add_handler(
+        MessageHandler(filters.TEXT & ~filters.COMMAND, common.on_text)
+    )
+    application.add_handler(MessageHandler(filters.COMMAND, common.unknown_command))
+    application.add_error_handler(common.error_handler)
+
+
+def build_application() -> Application:
+    application = (
+        Application.builder()
+        .token(BOT_TOKEN)
+        .concurrent_updates(True)
+        .connect_timeout(20)
+        .read_timeout(30)
+        .write_timeout(30)
+        .pool_timeout(20)
+        .post_init(post_init)
+        .post_shutdown(post_shutdown)
+        .build()
+    )
+    register_handlers(application)
+    return application
+
+
+def main() -> None:
+    ensure_directories()
+    setup_logging()
+
+    if not BOT_TOKEN:
+        logger.critical(
+            "BOT_TOKEN belum diisi. Salin .env.example menjadi .env lalu isi token dari @BotFather."
+        )
+        raise SystemExit(1)
+    if not ADMIN_IDS:
+        logger.warning(
+            "ADMIN_IDS kosong: panel admin tidak dapat diakses. "
+            "Isi Telegram ID admin di .env (gunakan /id pada bot)."
+        )
+
+    application = build_application()
+    logger.info("Memulai polling Telegram…")
+    application.run_polling(
+        allowed_updates=Update.ALL_TYPES,
+        drop_pending_updates=False,
+    )
+
+
+if __name__ == "__main__":
+    main()

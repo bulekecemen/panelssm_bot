@@ -1,0 +1,639 @@
+"""Alur pesanan & pembayaran manual.
+
+Aturan penting:
+- Pesanan TIDAK dikirim ke provider sebelum admin memverifikasi pembayaran.
+- Pengiriman ke provider bersifat idempoten: klaim status dilakukan dengan
+  UPDATE bersyarat + cek rowcount, jadi satu pesanan tidak mungkin terkirim dua
+  kali meski tombol ditekan berulang atau bot restart.
+- Pembayaran yang ditolak/kedaluwarsa tidak pernah diproses.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import timedelta
+from typing import Any, Mapping
+
+import aiosqlite
+from telegram import Bot
+
+from database import Database
+from services import notify, pricing
+from services.smm_api import ProviderError, get_adapter
+from utils.helpers import (
+    LOCAL_TZ,
+    esc,
+    format_rupiah,
+    now_utc,
+    parse_dt,
+    utc_iso,
+)
+
+logger = logging.getLogger(__name__)
+
+PAYMENT_LABELS = {
+    "pending_payment": "Menunggu Pembayaran",
+    "awaiting_verification": "Menunggu Verifikasi Admin",
+    "rejected": "Pembayaran Ditolak",
+    "expired": "Kedaluwarsa",
+    "paid": "Pembayaran Diterima",
+}
+
+ORDER_LABELS = {
+    "waiting_payment": "Menunggu Pembayaran",
+    "waiting_verification": "Menunggu Verifikasi Admin",
+    "payment_rejected": "Pembayaran Ditolak",
+    "payment_expired": "Kedaluwarsa",
+    "queued": "Sedang Diproses",
+    "submitting": "Sedang Diproses",
+    "submission_failed": "Gagal Dikirim ke Provider",
+    "pending": "Pending",
+    "processing": "Processing",
+    "completed": "Completed",
+    "partial": "Partial",
+    "canceled": "Canceled",
+    "failed": "Failed",
+}
+
+FINAL_ORDER_STATUSES = {"completed", "partial", "canceled", "failed", "payment_expired"}
+
+MANUAL_STATUSES = (
+    "pending",
+    "processing",
+    "completed",
+    "partial",
+    "canceled",
+    "failed",
+)
+
+
+def payment_label(value: Any) -> str:
+    return PAYMENT_LABELS.get(str(value or ""), str(value or "-"))
+
+
+def order_label(value: Any) -> str:
+    return ORDER_LABELS.get(str(value or ""), str(value or "-"))
+
+
+def is_final_status(value: Any) -> bool:
+    return str(value or "") in FINAL_ORDER_STATUSES
+
+
+# ---------------------------------------------------------------- pembuatan
+async def _next_invoice(conn: aiosqlite.Connection) -> str:
+    day = now_utc().astimezone(LOCAL_TZ).strftime("%Y%m%d")
+    cursor = await conn.execute(
+        "SELECT COUNT(*) AS c FROM orders WHERE invoice LIKE ?", (f"INV-{day}-%",)
+    )
+    row = await cursor.fetchone()
+    await cursor.close()
+    sequence = (int(row["c"]) if row else 0) + 1
+    return f"INV-{day}-{sequence:04d}"
+
+
+async def create_order(
+    db: Database,
+    user: Mapping[str, Any],
+    service: Mapping[str, Any],
+    quantity: int,
+    target: str,
+    settings: Mapping[str, Any],
+) -> "dict[str, Any]":
+    """Buat invoice baru (belum dibayar) dan kembalikan baris pesanan."""
+
+    unit_price = pricing.service_unit_price(service, settings)
+    total = pricing.order_total(unit_price, quantity)
+    cost = pricing.provider_cost(service["provider_rate"], quantity)
+    timeout_minutes = int(settings.get("payment_timeout_minutes") or 120)
+    now = utc_iso()
+    deadline = utc_iso(now_utc() + timedelta(minutes=timeout_minutes))
+
+    order_id: "int | None" = None
+    async with db.transaction() as conn:
+        for _ in range(8):
+            invoice = await _next_invoice(conn)
+            try:
+                cursor = await conn.execute(
+                    """
+                    INSERT INTO orders(
+                        invoice, user_id, user_telegram_id, service_id, provider_id,
+                        provider_service_id, service_name, target, quantity,
+                        provider_rate, provider_cost, unit_price, total_price,
+                        payment_status, order_status, created_at, payment_deadline,
+                        updated_at
+                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        invoice,
+                        int(user["id"]),
+                        int(user["telegram_id"]),
+                        int(service["id"]),
+                        int(service["provider_id"]),
+                        str(service["provider_service_id"]),
+                        str(service["name"]),
+                        target,
+                        int(quantity),
+                        str(service["provider_rate"]),
+                        cost,
+                        str(unit_price),
+                        total,
+                        "pending_payment",
+                        "waiting_payment",
+                        now,
+                        deadline,
+                        now,
+                    ),
+                )
+                order_id = int(cursor.lastrowid)
+                break
+            except aiosqlite.IntegrityError:
+                # Invoice bentrok (dua user bersamaan) -> coba nomor berikutnya.
+                continue
+        if order_id is None:
+            raise RuntimeError("Gagal membuat nomor invoice unik.")
+        await conn.execute(
+            "INSERT INTO audit_log(actor_id, action, detail, created_at) VALUES(?, ?, ?, ?)",
+            (
+                int(user["telegram_id"]),
+                "order_created",
+                f"{invoice} service={service['id']} qty={quantity} total={total}",
+                now,
+            ),
+        )
+
+    order = await db.fetchone("SELECT * FROM orders WHERE id = ?", (order_id,))
+    if order is None:  # pragma: no cover - proteksi tambahan
+        raise RuntimeError("Pesanan gagal dibaca setelah dibuat.")
+    return order
+
+
+# --------------------------------------------------------------- bukti bayar
+async def attach_proof(
+    db: Database,
+    order_id: int,
+    method: "Mapping[str, Any] | None",
+    file_id: "str | None",
+    chat_id: "int | None",
+    message_id: "int | None",
+    proof_type: str = "photo",
+) -> "tuple[bool, str, dict[str, Any] | None]":
+    """Simpan bukti pembayaran & ubah status menjadi menunggu verifikasi."""
+
+    now = utc_iso()
+    async with db.transaction() as conn:
+        cursor = await conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,))
+        row = await cursor.fetchone()
+        await cursor.close()
+        if row is None:
+            return False, "Pesanan tidak ditemukan.", None
+        order = dict(row)
+
+        status = order["payment_status"]
+        if status == "awaiting_verification":
+            return False, "Bukti pembayaran untuk invoice ini sudah dikirim. Mohon tunggu verifikasi admin.", order
+        if status == "paid":
+            return False, "Pembayaran invoice ini sudah diverifikasi admin.", order
+        if status in ("rejected", "expired"):
+            return False, f"Invoice ini sudah {payment_label(status).lower()} dan tidak bisa dibayar lagi.", order
+        if status != "pending_payment":
+            return False, "Status pesanan tidak valid untuk mengirim bukti pembayaran.", order
+
+        deadline = parse_dt(order.get("payment_deadline"))
+        if deadline is not None and deadline < now_utc():
+            await conn.execute(
+                "UPDATE orders SET payment_status = 'expired', order_status = 'payment_expired', "
+                "updated_at = ? WHERE id = ? AND payment_status = 'pending_payment'",
+                (now, order_id),
+            )
+            return False, "Batas waktu pembayaran sudah lewat. Silakan buat pesanan baru.", order
+
+        cursor = await conn.execute(
+            "UPDATE orders SET payment_status = 'awaiting_verification', "
+            "order_status = 'waiting_verification', updated_at = ? "
+            "WHERE id = ? AND payment_status = 'pending_payment'",
+            (now, order_id),
+        )
+        if cursor.rowcount != 1:
+            await cursor.close()
+            return False, "Status pesanan sudah berubah. Silakan cek menu Cek Pesanan.", order
+        await cursor.close()
+
+        method_id = int(method["id"]) if method and method.get("id") else None
+        method_label = str(method["label"]) if method and method.get("label") else "Transfer Manual"
+        await conn.execute(
+            """
+            INSERT INTO payments(
+                order_id, method_id, method_label, amount, proof_file_id,
+                proof_chat_id, proof_message_id, proof_type, status, submitted_at
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?)
+            """,
+            (
+                order_id,
+                method_id,
+                method_label,
+                int(order["total_price"]),
+                file_id,
+                chat_id,
+                message_id,
+                proof_type,
+                now,
+            ),
+        )
+        await conn.execute(
+            "INSERT INTO audit_log(actor_id, action, detail, created_at) VALUES(?, ?, ?, ?)",
+            (
+                order["user_telegram_id"],
+                "proof_submitted",
+                f"{order['invoice']} via {method_label}",
+                now,
+            ),
+        )
+        order["payment_status"] = "awaiting_verification"
+        order["order_status"] = "waiting_verification"
+        order["updated_at"] = now
+
+    return True, "Bukti pembayaran diterima.", order
+
+
+# --------------------------------------------------------------- verifikasi
+async def approve_payment(bot: Bot, db: Database, order_id: int, admin_id: int) -> "tuple[bool, str]":
+    """Verifikasi pembayaran lalu kirim pesanan ke provider (idempoten)."""
+
+    now = utc_iso()
+    async with db.transaction() as conn:
+        cursor = await conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,))
+        row = await cursor.fetchone()
+        await cursor.close()
+        if row is None:
+            return False, "Pesanan tidak ditemukan."
+        order = dict(row)
+
+        if order["payment_status"] == "paid":
+            return False, "Pembayaran pesanan ini sudah diverifikasi sebelumnya."
+        if order["payment_status"] != "awaiting_verification":
+            return False, (
+                f"Status pembayaran saat ini: {payment_label(order['payment_status'])}. "
+                "Hanya bukti yang menunggu verifikasi yang dapat disetujui."
+            )
+
+        cursor = await conn.execute(
+            "UPDATE orders SET payment_status = 'paid', order_status = 'queued', "
+            "paid_at = ?, updated_at = ?, admin_note = NULL "
+            "WHERE id = ? AND payment_status = 'awaiting_verification'",
+            (now, now, order_id),
+        )
+        if cursor.rowcount != 1:
+            await cursor.close()
+            return False, "Pesanan sudah diproses admin lain."
+        await cursor.close()
+
+        await conn.execute(
+            "UPDATE payments SET status = 'verified', reviewed_at = ?, reviewed_by = ? "
+            "WHERE order_id = ? AND status = 'waiting'",
+            (now, admin_id, order_id),
+        )
+        await conn.execute(
+            "INSERT INTO audit_log(actor_id, action, detail, created_at) VALUES(?, ?, ?, ?)",
+            (admin_id, "payment_verified", f"{order['invoice']} total={order['total_price']}", now),
+        )
+
+    await notify.notify_user(
+        bot,
+        order["user_telegram_id"],
+        (
+            "✅ <b>Pembayaran Diverifikasi</b>\n\n"
+            f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+            f"Layanan: {esc(order['service_name'])}\n"
+            f"Total: <b>{format_rupiah(order['total_price'])}</b>\n\n"
+            "Pesanan kamu sedang diteruskan ke provider. "
+            "Kami akan mengirim notifikasi ketika status pesanan berubah."
+        ),
+    )
+
+    ok, message = await submit_to_provider(bot, db, order_id)
+    if not ok:
+        await notify.notify_admins(
+            bot,
+            "⚠️ <b>Pembayaran terverifikasi, tetapi pengiriman ke provider gagal</b>\n\n"
+            f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+            f"Alasan: {esc(message)}\n\n"
+            "Buka Panel Admin → Daftar Pesanan untuk mencoba kirim ulang.",
+        )
+    return True, message
+
+
+async def reject_payment(
+    bot: Bot, db: Database, order_id: int, admin_id: int, reason: str = ""
+) -> "tuple[bool, str]":
+    now = utc_iso()
+    note = reason.strip()[:400] or "Bukti pembayaran tidak valid."
+    async with db.transaction() as conn:
+        cursor = await conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,))
+        row = await cursor.fetchone()
+        await cursor.close()
+        if row is None:
+            return False, "Pesanan tidak ditemukan."
+        order = dict(row)
+        if order["payment_status"] != "awaiting_verification":
+            return False, f"Status pembayaran: {payment_label(order['payment_status'])}."
+
+        cursor = await conn.execute(
+            "UPDATE orders SET payment_status = 'rejected', order_status = 'payment_rejected', "
+            "admin_note = ?, updated_at = ? "
+            "WHERE id = ? AND payment_status = 'awaiting_verification'",
+            (note, now, order_id),
+        )
+        if cursor.rowcount != 1:
+            await cursor.close()
+            return False, "Pesanan sudah diproses admin lain."
+        await cursor.close()
+
+        await conn.execute(
+            "UPDATE payments SET status = 'rejected', reviewed_at = ?, reviewed_by = ?, note = ? "
+            "WHERE order_id = ? AND status = 'waiting'",
+            (now, admin_id, note, order_id),
+        )
+        await conn.execute(
+            "INSERT INTO audit_log(actor_id, action, detail, created_at) VALUES(?, ?, ?, ?)",
+            (admin_id, "payment_rejected", f"{order['invoice']}: {note}", now),
+        )
+
+    await notify.notify_user(
+        bot,
+        order["user_telegram_id"],
+        (
+            "❌ <b>Pembayaran Ditolak</b>\n\n"
+            f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+            f"Layanan: {esc(order['service_name'])}\n"
+            f"Total: {format_rupiah(order['total_price'])}\n\n"
+            f"Alasan: {esc(note)}\n\n"
+            "Pesanan tidak diproses. Silakan hubungi admin bila kamu merasa "
+            "pembayaran sudah benar."
+        ),
+    )
+    return True, "Pembayaran ditolak dan pelanggan sudah diberi tahu."
+
+
+# ------------------------------------------------------------ kirim provider
+async def _mark_submission_failed(
+    bot: Bot, db: Database, order: Mapping[str, Any], reason: str
+) -> "tuple[bool, str]":
+    await db.execute(
+        "UPDATE orders SET order_status = 'submission_failed', provider_message = ?, "
+        "updated_at = ? WHERE id = ?",
+        (str(reason)[:500], utc_iso(), order["id"]),
+    )
+    await db.audit(
+        None, "submission_failed", f"{order['invoice']}: {str(reason)[:200]}"
+    )
+    await notify.notify_user(
+        bot,
+        order["user_telegram_id"],
+        (
+            "⚠️ <b>Pesanan Belum Terkirim</b>\n\n"
+            f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+            "Pembayaranmu sudah kami terima, tetapi pesanan gagal dikirim ke "
+            "provider. Admin akan menindaklanjuti pesanan ini secara manual."
+        ),
+    )
+    return False, f"Gagal mengirim ke provider: {reason}"
+
+
+async def submit_to_provider(bot: Bot, db: Database, order_id: int) -> "tuple[bool, str]":
+    """Kirim pesanan ke API provider. Hanya bisa sekali per pesanan."""
+
+    now = utc_iso()
+    async with db.transaction() as conn:
+        cursor = await conn.execute(
+            "UPDATE orders SET order_status = 'submitting', updated_at = ? "
+            "WHERE id = ? AND payment_status = 'paid' "
+            "AND order_status IN ('queued', 'submission_failed')",
+            (now, order_id),
+        )
+        claimed = cursor.rowcount
+        await cursor.close()
+        if claimed != 1:
+            return False, "Pesanan tidak dalam status yang bisa dikirim ke provider."
+
+    order = await db.fetchone("SELECT * FROM orders WHERE id = ?", (order_id,))
+    if order is None:
+        return False, "Pesanan tidak ditemukan."
+
+    provider = await db.fetchone(
+        "SELECT * FROM providers WHERE id = ?", (order["provider_id"],)
+    )
+    if not provider:
+        return await _mark_submission_failed(bot, db, order, "Provider tidak ditemukan.")
+
+    adapter = get_adapter(provider)
+    try:
+        result = await adapter.create_order(
+            order["provider_service_id"], order["target"], int(order["quantity"])
+        )
+    except ProviderError as exc:
+        logger.warning("Kirim pesanan %s gagal: %s", order["invoice"], exc)
+        return await _mark_submission_failed(bot, db, order, str(exc))
+    except Exception as exc:  # noqa: BLE001 - jangan sampai bot berhenti
+        logger.exception("Error tak terduga saat kirim pesanan %s", order["invoice"])
+        return await _mark_submission_failed(bot, db, order, f"Kesalahan internal: {exc}")
+
+    status = result.get("status") or "pending"
+    await db.execute(
+        "UPDATE orders SET provider_order_id = ?, order_status = ?, "
+        "provider_message = ?, submitted_at = ?, updated_at = ? WHERE id = ?",
+        (
+            str(result["order_id"]),
+            status,
+            "Pesanan diterima provider.",
+            utc_iso(),
+            utc_iso(),
+            order_id,
+        ),
+    )
+    await db.audit(
+        None,
+        "order_submitted",
+        f"{order['invoice']} -> provider order {result['order_id']} ({status})",
+    )
+
+    await notify.notify_user(
+        bot,
+        order["user_telegram_id"],
+        (
+            "🚀 <b>Pesanan Sedang Diproses</b>\n\n"
+            f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+            f"Layanan: {esc(order['service_name'])}\n"
+            f"Target: {esc(order['target'])}\n"
+            f"Jumlah: {int(order['quantity']):,}".replace(",", ".")
+            + "\n"
+            f"ID Pesanan Provider: <code>{esc(result['order_id'])}</code>\n"
+            f"Status: {order_label(status)}\n\n"
+            "Pantau progres melalui menu Cek Pesanan."
+        ),
+    )
+    await notify.notify_admins(
+        bot,
+        "✅ <b>Pesanan berhasil dikirim ke provider</b>\n\n"
+        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+        f"Provider: {esc(provider['name'])}\n"
+        f"ID Provider: <code>{esc(result['order_id'])}</code>\n"
+        f"Status: {order_label(status)}",
+    )
+    return True, "Pesanan berhasil dikirim ke provider."
+
+
+# -------------------------------------------------------------- cek status
+async def refresh_status(bot: Bot, db: Database, order_id: int) -> "tuple[bool, str]":
+    order = await db.fetchone("SELECT * FROM orders WHERE id = ?", (order_id,))
+    if order is None:
+        return False, "Pesanan tidak ditemukan."
+    if not order.get("provider_order_id"):
+        return False, "Pesanan belum diteruskan ke provider."
+    if order["order_status"] in FINAL_ORDER_STATUSES:
+        return True, f"Status akhir: {order_label(order['order_status'])}."
+
+    provider = await db.fetchone(
+        "SELECT * FROM providers WHERE id = ?", (order["provider_id"],)
+    )
+    if not provider:
+        return False, "Provider tidak ditemukan."
+
+    adapter = get_adapter(provider)
+    try:
+        result = await adapter.order_status(str(order["provider_order_id"]))
+    except ProviderError as exc:
+        return False, f"Gagal cek status ke provider: {exc}"
+
+    new_status = result["status"]
+    details = []
+    if result.get("start_count") is not None:
+        details.append(f"Start: {result['start_count']}")
+    if result.get("remains") is not None:
+        details.append(f"Sisa: {result['remains']}")
+    note = " | ".join(str(item) for item in details) or None
+
+    if new_status != order["order_status"]:
+        await db.execute(
+            "UPDATE orders SET order_status = ?, provider_message = ?, updated_at = ? "
+            "WHERE id = ?",
+            (new_status, note, utc_iso(), order_id),
+        )
+        await db.audit(
+            None,
+            "status_updated",
+            f"{order['invoice']}: {order['order_status']} -> {new_status}",
+        )
+        icon = {
+            "completed": "✅",
+            "partial": "🟡",
+            "canceled": "⛔",
+            "failed": "❌",
+        }.get(new_status, "🔄")
+        await notify.notify_user(
+            bot,
+            order["user_telegram_id"],
+            (
+                f"{icon} <b>Update Status Pesanan</b>\n\n"
+                f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+                f"Layanan: {esc(order['service_name'])}\n"
+                f"Status: <b>{order_label(new_status)}</b>\n"
+                + (f"Info: {esc(note)}\n" if note else "")
+            ),
+        )
+        if new_status in {"completed", "partial", "canceled", "failed"}:
+            await notify.notify_admins(
+                bot,
+                f"{icon} Pesanan {esc(order['invoice'])} berstatus "
+                f"<b>{order_label(new_status)}</b>.",
+            )
+
+    return True, f"Status provider: {order_label(new_status)}" + (f" ({note})" if note else "")
+
+
+# ------------------------------------------------------------------ manual
+async def cancel_order(
+    bot: Bot, db: Database, order_id: int, admin_id: int, reason: str = ""
+) -> "tuple[bool, str]":
+    order = await db.fetchone("SELECT * FROM orders WHERE id = ?", (order_id,))
+    if order is None:
+        return False, "Pesanan tidak ditemukan."
+    if order["order_status"] in {"completed", "canceled", "partial"}:
+        return False, f"Pesanan sudah berstatus {order_label(order['order_status'])}."
+
+    note = reason.strip()[:400] or "Dibatalkan oleh admin."
+    changed = await db.execute(
+        "UPDATE orders SET order_status = 'canceled', admin_note = ?, updated_at = ? "
+        "WHERE id = ? AND order_status NOT IN ('completed', 'canceled', 'partial')",
+        (note, utc_iso(), order_id),
+    )
+    if changed != 1:
+        return False, "Pesanan tidak dapat dibatalkan."
+    await db.audit(admin_id, "order_canceled", f"{order['invoice']}: {note}")
+    await notify.notify_user(
+        bot,
+        order["user_telegram_id"],
+        (
+            "⛔ <b>Pesanan Dibatalkan</b>\n\n"
+            f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+            f"Alasan: {esc(note)}"
+        ),
+    )
+    return True, "Pesanan dibatalkan."
+
+
+async def set_order_status(
+    bot: Bot, db: Database, order_id: int, status: str, admin_id: int
+) -> "tuple[bool, str]":
+    if status not in MANUAL_STATUSES:
+        return False, "Status tidak dikenal."
+    order = await db.fetchone("SELECT * FROM orders WHERE id = ?", (order_id,))
+    if order is None:
+        return False, "Pesanan tidak ditemukan."
+
+    await db.execute(
+        "UPDATE orders SET order_status = ?, updated_at = ? WHERE id = ?",
+        (status, utc_iso(), order_id),
+    )
+    await db.audit(admin_id, "status_manual", f"{order['invoice']} -> {status}")
+    await notify.notify_user(
+        bot,
+        order["user_telegram_id"],
+        (
+            "🔄 <b>Status Pesanan Diperbarui Admin</b>\n\n"
+            f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+            f"Status baru: <b>{order_label(status)}</b>"
+        ),
+    )
+    return True, f"Status diubah menjadi {order_label(status)}."
+
+
+# ------------------------------------------------------------------- expiry
+async def expire_overdue_invoices(bot: Bot, db: Database) -> int:
+    rows = await db.fetchall(
+        "SELECT id, invoice, user_telegram_id FROM orders "
+        "WHERE payment_status = 'pending_payment' AND payment_deadline IS NOT NULL "
+        "AND payment_deadline < ?",
+        (utc_iso(),),
+    )
+    expired = 0
+    for row in rows:
+        changed = await db.execute(
+            "UPDATE orders SET payment_status = 'expired', order_status = 'payment_expired', "
+            "updated_at = ? WHERE id = ? AND payment_status = 'pending_payment'",
+            (utc_iso(), row["id"]),
+        )
+        if changed == 1:
+            expired += 1
+            await notify.notify_user(
+                bot,
+                row["user_telegram_id"],
+                (
+                    "⏰ <b>Invoice Kedaluwarsa</b>\n\n"
+                    f"Invoice: <code>{esc(row['invoice'])}</code>\n"
+                    "Batas waktu pembayaran telah lewat sehingga pesanan otomatis "
+                    "dibatalkan. Silakan buat pesanan baru."
+                ),
+            )
+    if expired:
+        logger.info("Menandai %s invoice kedaluwarsa.", expired)
+    return expired

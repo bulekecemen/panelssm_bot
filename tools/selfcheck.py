@@ -1,0 +1,552 @@
+"""Pemeriksaan mandiri PENELSSMSTORE (tanpa Telegram / internet).
+
+Menjalankan skenario nyata pada database SQLite sementara dengan adapter
+provider palsu, untuk memastikan:
+
+1. Perhitungan markup & pembulatan benar.
+2. Pesanan TIDAK dikirim ke provider sebelum pembayaran diverifikasi.
+3. Verifikasi pembayaran mengirim pesanan tepat satu kali (idempoten).
+4. Pembayaran yang ditolak/kedaluwarsa tidak pernah diproses.
+5. Bukti ganda, invoice unik, sinkronisasi katalog, dan backup bekerja.
+
+Jalankan:  python tools/selfcheck.py
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+import tempfile
+from decimal import Decimal
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from database import Database  # noqa: E402
+from services import catalog, orders as order_service, pricing, smm_api  # noqa: E402
+from utils import validators  # noqa: E402
+from utils.helpers import utc_iso  # noqa: E402
+
+PASSED = 0
+FAILED: "list[str]" = []
+
+
+def check(condition: bool, label: str) -> None:
+    global PASSED
+    if condition:
+        PASSED += 1
+        print(f"  ✅ {label}")
+    else:
+        FAILED.append(label)
+        print(f"  ❌ {label}")
+
+
+class FakeBot:
+    def __init__(self) -> None:
+        self.sent: "list[dict]" = []
+
+    async def send_message(self, **kwargs):
+        self.sent.append(kwargs)
+        return True
+
+    async def copy_message(self, **kwargs):
+        return True
+
+
+class FakeProviderAdapter:
+    """Adapter palsu yang mencatat setiap pengiriman pesanan."""
+
+    calls: "list[tuple]" = []
+    status_result = "completed"
+
+    def __init__(self, provider, timeout=None) -> None:
+        self.provider = provider
+
+    async def create_order(self, service_id, link, quantity):
+        FakeProviderAdapter.calls.append((service_id, link, quantity))
+        return {"order_id": "PRV-1001", "status": "pending", "raw": {}}
+
+    async def order_status(self, provider_order_id):
+        return {
+            "status": FakeProviderAdapter.status_result,
+            "start_count": 10,
+            "remains": 990,
+            "raw": {},
+        }
+
+    async def balance(self):
+        return {"balance": "500000", "currency": "IDR", "raw": {}}
+
+    async def fetch_services(self):
+        return []
+
+
+class FakeCatalogAdapter:
+    services: "list[dict]" = []
+
+    def __init__(self, provider, timeout=None) -> None:
+        self.provider = provider
+
+    async def fetch_services(self):
+        return list(FakeCatalogAdapter.services)
+
+
+class FakeHTTPResponse:
+    def __init__(self, payload: dict) -> None:
+        self._payload = payload
+        self.status_code = 200
+        self.text = json.dumps(payload)
+
+    def json(self) -> dict:
+        return self._payload
+
+
+class FakeAsyncClient:
+    """Pengganti httpx.AsyncClient untuk menguji adapter PusatPanelSMM."""
+
+    payloads: "dict[str, dict]" = {}
+    calls: "list[dict]" = []
+
+    def __init__(self, *args, **kwargs) -> None:
+        pass
+
+    async def __aenter__(self) -> "FakeAsyncClient":
+        return self
+
+    async def __aexit__(self, *exc) -> bool:
+        return False
+
+    async def post(self, url, data=None, headers=None):
+        payload = dict(data or {})
+        FakeAsyncClient.calls.append(
+            {"url": url, "data": payload, "headers": dict(headers or {})}
+        )
+        action = str(payload.get("action") or "")
+        return FakeHTTPResponse(
+            FakeAsyncClient.payloads.get(
+                action, {"status": False, "data": {"msg": f"aksi {action} tidak dikenal"}}
+            )
+        )
+
+    async def get(self, url, params=None, headers=None):
+        return await self.post(url, data=params, headers=headers)
+
+
+async def seed(db: Database) -> "dict[str, int]":
+    now = utc_iso()
+    await db.execute(
+        "INSERT INTO providers(name, api_url, api_key, adapter, extra_config, "
+        "is_active, is_default, created_at) VALUES(?, ?, ?, 'standard', '{}', 1, 1, ?)",
+        ("TestPanel", "https://panel.example.com/api", "secret-key", now),
+    )
+    provider_id = int(await db.scalar("SELECT id FROM providers LIMIT 1"))
+
+    await db.execute(
+        "INSERT INTO categories(provider_id, name, markup_percent, is_active, created_at) "
+        "VALUES(?, ?, ?, 1, ?)",
+        (provider_id, "Instagram", "10", now),
+    )
+    category_id = int(await db.scalar("SELECT id FROM categories LIMIT 1"))
+
+    await db.execute(
+        "INSERT INTO services(provider_id, category_id, provider_service_id, name, type, "
+        "description, provider_rate, min_order, max_order, avg_time, markup_percent, "
+        "is_active, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
+        (
+            provider_id,
+            category_id,
+            "101",
+            "Instagram Followers Test",
+            "Default",
+            "Layanan uji",
+            "10000",
+            10,
+            100000,
+            "0-1 jam",
+            "5",
+            now,
+        ),
+    )
+    service_id = int(await db.scalar("SELECT id FROM services LIMIT 1"))
+
+    await db.execute(
+        "INSERT INTO users(telegram_id, username, full_name, created_at, last_seen) "
+        "VALUES(?, ?, ?, ?, ?)",
+        (555001, "tester", "Tester", now, now),
+    )
+    user_id = int(await db.scalar("SELECT id FROM users LIMIT 1"))
+
+    await db.execute(
+        "INSERT INTO payment_methods(kind, label, details, is_active, sort_order, created_at) "
+        "VALUES('bank', 'BCA Test', '1234567890 a.n. Test', 1, 0, ?)",
+        (now,),
+    )
+    method_id = int(await db.scalar("SELECT id FROM payment_methods LIMIT 1"))
+
+    return {
+        "provider_id": provider_id,
+        "category_id": category_id,
+        "service_id": service_id,
+        "user_id": user_id,
+        "method_id": method_id,
+    }
+
+
+async def run() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        db = Database(str(Path(tmp) / "test.db"))
+        await db.connect()
+        bot = FakeBot()
+        ids = await seed(db)
+
+        await db.set_setting("markup_percent", "20")
+        await db.set_setting("markup_fixed", "750")
+        await db.set_setting("payment_timeout_minutes", "60")
+        settings = await db.get_settings()
+
+        service = await db.fetchone(
+            "SELECT s.*, c.markup_percent AS category_markup_percent, "
+            "c.markup_fixed AS category_markup_fixed FROM services s "
+            "JOIN categories c ON c.id = s.category_id WHERE s.id = ?",
+            (ids["service_id"],),
+        )
+
+        print("\n[1] Perhitungan harga")
+        # Prioritas: markup layanan 5% menang atas kategori 10% & global 20%,
+        # nominal tetap layanan kosong -> pakai kategori (kosong) -> global 750.
+        unit = pricing.service_unit_price(service, settings)
+        check(unit == Decimal("11250.00"), f"harga/1K = {unit} (harus 11250.00)")
+        check(pricing.order_total(unit, 1000) == 11250, "total 1000 unit = 11250")
+        check(pricing.order_total(unit, 2500) == 28125, "total 2500 unit = 28125")
+        check(pricing.provider_cost(Decimal("10000"), 2500) == 25000, "modal provider = 25000")
+        check(
+            pricing.profit(28125, 25000) == 3125,
+            "keuntungan total 2500 unit = 3125",
+        )
+        # Harga manual menimpa semua markup.
+        service_manual = dict(service)
+        service_manual["manual_price"] = "9000"
+        check(
+            pricing.service_unit_price(service_manual, settings) == Decimal("9000.00"),
+            "harga manual menimpa markup",
+        )
+        # Pembulatan ke atas: 11111.11/1000 * 3 = 33.33 -> 34.
+        check(pricing.order_total(Decimal("11111.11"), 3) == 34, "pembulatan ke atas")
+        check(validators.validate_target("https://instagram.com/user") is not None, "URL valid diterima")
+        check(validators.validate_target("bukan url dengan spasi") is None, "URL tidak valid ditolak")
+        check(validators.parse_quantity("1.000", 10, 5000)[0] == 1000, "jumlah '1.000' = 1000")
+        check(validators.parse_quantity("5", 10, 5000)[0] is None, "jumlah di bawah minimum ditolak")
+
+        user = await db.fetchone("SELECT * FROM users WHERE id = ?", (ids["user_id"],))
+        method = await db.fetchone(
+            "SELECT * FROM payment_methods WHERE id = ?", (ids["method_id"],)
+        )
+
+        print("\n[2] Pesanan belum boleh dikirim sebelum pembayaran diverifikasi")
+        smm_api.ADAPTERS["standard"] = FakeProviderAdapter
+        FakeProviderAdapter.calls = []
+
+        order = await order_service.create_order(
+            db, user, service, 2500, "https://instagram.com/test", settings
+        )
+        check(order["invoice"].startswith("INV-"), f"invoice dibuat: {order['invoice']}")
+        check(int(order["total_price"]) == 28125, "total tersimpan 28125")
+        check(int(order["provider_cost"]) == 25000, "modal tersimpan 25000")
+        check(order["payment_status"] == "pending_payment", "status awal menunggu pembayaran")
+
+        ok, message = await order_service.submit_to_provider(bot, db, int(order["id"]))
+        check(not ok, "pengiriman tanpa pembayaran ditolak")
+        check(len(FakeProviderAdapter.calls) == 0, "provider tidak dipanggil sama sekali")
+
+        print("\n[3] Bukti pembayaran & verifikasi admin")
+        ok, _, updated = await order_service.attach_proof(
+            db, int(order["id"]), method, "file-id", 555001, 42, "photo"
+        )
+        check(ok and updated is not None, "bukti pembayaran disimpan")
+        refreshed = await db.fetchone("SELECT * FROM orders WHERE id = ?", (order["id"],))
+        check(
+            refreshed["payment_status"] == "awaiting_verification",
+            "status menjadi menunggu verifikasi",
+        )
+        ok_dup, _, _ = await order_service.attach_proof(
+            db, int(order["id"]), method, "file-id-2", 555001, 43, "photo"
+        )
+        check(not ok_dup, "bukti ganda untuk invoice yang sama ditolak")
+
+        result, message = await order_service.approve_payment(
+            bot, db, int(order["id"]), 999
+        )
+        check(result, f"verifikasi admin berhasil: {message}")
+        check(len(FakeProviderAdapter.calls) == 1, "provider dipanggil tepat sekali")
+        check(
+            FakeProviderAdapter.calls[0] == ("101", "https://instagram.com/test", 2500),
+            "data pesanan ke provider benar",
+        )
+        refreshed = await db.fetchone("SELECT * FROM orders WHERE id = ?", (order["id"],))
+        check(refreshed["payment_status"] == "paid", "status pembayaran paid")
+        check(refreshed["provider_order_id"] == "PRV-1001", "ID provider tersimpan")
+
+        result, _ = await order_service.approve_payment(bot, db, int(order["id"]), 999)
+        check(not result, "verifikasi kedua ditolak")
+        ok, _ = await order_service.submit_to_provider(bot, db, int(order["id"]))
+        check(not ok, "pengiriman ulang ditolak")
+        check(len(FakeProviderAdapter.calls) == 1, "provider tetap dipanggil sekali")
+
+        print("\n[4] Sinkronisasi status pesanan")
+        ok, message = await order_service.refresh_status(bot, db, int(order["id"]))
+        refreshed = await db.fetchone("SELECT * FROM orders WHERE id = ?", (order["id"],))
+        check(ok, f"cek status berhasil: {message}")
+        check(refreshed["order_status"] == "completed", "status provider completed tersimpan")
+
+        print("\n[5] Pembayaran ditolak tidak diproses")
+        FakeProviderAdapter.calls = []
+        rejected_order = await order_service.create_order(
+            db, user, service, 1000, "https://tiktok.com/@test", settings
+        )
+        await order_service.attach_proof(
+            db, int(rejected_order["id"]), method, "file-reject", 555001, 50, "photo"
+        )
+        ok, message = await order_service.reject_payment(
+            bot, db, int(rejected_order["id"]), 999, "Dana tidak masuk"
+        )
+        check(ok, f"penolakan pembayaran: {message}")
+        refreshed = await db.fetchone(
+            "SELECT * FROM orders WHERE id = ?", (rejected_order["id"],)
+        )
+        check(refreshed["payment_status"] == "rejected", "status pembayaran rejected")
+        ok, _ = await order_service.submit_to_provider(
+            bot, db, int(rejected_order["id"])
+        )
+        check(not ok, "pesanan ditolak tidak bisa dikirim ke provider")
+        check(len(FakeProviderAdapter.calls) == 0, "provider tidak dipanggil untuk pesanan ditolak")
+
+        print("\n[6] Invoice kedaluwarsa")
+        expired_order = await order_service.create_order(
+            db, user, service, 1000, "https://youtube.com/@test", settings
+        )
+        await db.execute(
+            "UPDATE orders SET payment_deadline = ? WHERE id = ?",
+            ("2000-01-01T00:00:00+00:00", expired_order["id"]),
+        )
+        expired_order = await db.fetchone(
+            "SELECT * FROM orders WHERE id = ?", (expired_order["id"],)
+        )
+        ok, message, _ = await order_service.attach_proof(
+            db, int(expired_order["id"]), method, "file-expired", 555001, 60, "photo"
+        )
+        check(not ok, f"bukti untuk invoice kedaluwarsa ditolak: {message}")
+        refreshed = await db.fetchone(
+            "SELECT * FROM orders WHERE id = ?", (expired_order["id"],)
+        )
+        check(refreshed["payment_status"] == "expired", "status pembayaran expired")
+
+        print("\n[7] Invoice unik & backup")
+        invoices = set()
+        for _ in range(3):
+            extra = await order_service.create_order(
+                db, user, service, 100, "https://x.com/test", settings
+            )
+            invoices.add(extra["invoice"])
+        check(len(invoices) == 3, "tiga invoice dibuat dengan nomor berbeda")
+
+        backup_path = await db.backup(Path(tmp) / "backups")
+        check(backup_path.exists() and backup_path.stat().st_size > 0, "backup database dibuat")
+        backup_db = Database(str(backup_path))
+        await backup_db.connect()
+        count = await backup_db.scalar("SELECT COUNT(*) FROM orders", default=0)
+        check(int(count) >= 5, f"backup berisi {count} pesanan")
+        await backup_db.close()
+
+        print("\n[8] Sinkronisasi katalog provider")
+        smm_api.ADAPTERS["standard"] = FakeCatalogAdapter
+        FakeCatalogAdapter.services = [
+            {
+                "provider_service_id": "201",
+                "name": "TikTok Views",
+                "category": "TikTok",
+                "type": "Default",
+                "description": "Views test",
+                "provider_rate": "500",
+                "min_order": 100,
+                "max_order": 100000,
+                "avg_time": "1 jam",
+            },
+            {
+                "provider_service_id": "202",
+                "name": "TikTok Likes",
+                "category": "TikTok",
+                "type": "Default",
+                "description": "",
+                "provider_rate": "2000",
+                "min_order": 10,
+                "max_order": 5000,
+                "avg_time": "0-2 jam",
+            },
+        ]
+        result = await catalog.sync_provider_services(db, ids["provider_id"])
+        check(result["created"] == 2, f"2 layanan baru tersinkron ({result})")
+        check(
+            int(await db.scalar("SELECT COUNT(*) FROM categories", default=0)) == 2,
+            "kategori baru dibuat",
+        )
+        FakeCatalogAdapter.services = [FakeCatalogAdapter.services[0]]
+        result = await catalog.sync_provider_services(db, ids["provider_id"])
+        check(
+            int(
+                await db.scalar(
+                    "SELECT is_active FROM services WHERE provider_service_id = '202'",
+                    default=1,
+                )
+            )
+            == 0,
+            "layanan yang hilang dari API dinonaktifkan",
+        )
+
+        print("\n[9] Status webhook/adapter tidak mengirim ganda (guard DB)")
+        # Simulasi dua admin menekan verifikasi bersamaan pada pesanan baru.
+        smm_api.ADAPTERS["standard"] = FakeProviderAdapter
+        FakeProviderAdapter.calls = []
+        race_order = await order_service.create_order(
+            db, user, service, 1000, "https://x.com/race", settings
+        )
+        await order_service.attach_proof(
+            db, int(race_order["id"]), method, "file-race", 555001, 70, "photo"
+        )
+        results = await asyncio.gather(
+            order_service.approve_payment(bot, db, int(race_order["id"]), 1),
+            order_service.approve_payment(bot, db, int(race_order["id"]), 2),
+        )
+        successes = sum(1 for ok, _ in results if ok)
+        check(successes == 1, "hanya satu verifikasi yang berhasil")
+        check(len(FakeProviderAdapter.calls) == 1, "provider dipanggil sekali pada race condition")
+
+        print("\n[10] Adapter PusatPanelSMM (api_key + secret_key)")
+        columns = {
+            row["name"] for row in await db.fetchall("PRAGMA table_info(providers)")
+        }
+        check("api_secret" in columns, "kolom providers.api_secret tersedia")
+
+        provider = {
+            "id": 999,
+            "name": "PusatPanel",
+            "api_url": "https://pusatpanelsmm.com/api/json.php",
+            "api_key": "APIKEY123",
+            "api_secret": "SECRET456",
+            "adapter": "pusatpanel",
+            "extra_config": "{}",
+        }
+        adapter = smm_api.get_adapter(provider)
+        check(isinstance(adapter, smm_api.PusatPanelAdapter), "adapter pusatpanel dipilih")
+        FakeAsyncClient.payloads = {
+            "profile": {
+                "status": True,
+                "data": {
+                    "email": "a@b.c",
+                    "username": "toko",
+                    "full_name": "Toko",
+                    "balance": "777777",
+                },
+            },
+            "services": {
+                "status": True,
+                "data": [
+                    {
+                        "id": 1,
+                        "name": "Followers",
+                        "price": 1000,
+                        "min": 100,
+                        "max": 10000,
+                        "note": "Catatan",
+                        "category": "Instagram",
+                    }
+                ],
+            },
+            "order": {"status": True, "data": {"id": "123"}},
+            "status": {
+                "status": True,
+                "data": {"status": "Processing", "start_count": 777, "remains": 1000},
+            },
+            "cancel": {"status": True, "data": [{"order": 123}]},
+        }
+        FakeAsyncClient.calls = []
+        original_client = smm_api.httpx.AsyncClient
+        smm_api.httpx.AsyncClient = FakeAsyncClient
+        try:
+            balance = await adapter.balance()
+            check(balance["balance"] == "777777", "saldo profil PusatPanel terbaca")
+            sent = FakeAsyncClient.calls[-1]["data"]
+            check(sent.get("action") == "profile", "aksi profile dipakai untuk saldo")
+            check(sent.get("api_key") == "APIKEY123", "api_key dikirim di body")
+            check(sent.get("secret_key") == "SECRET456", "secret_key dikirim di body")
+
+            services = await adapter.fetch_services()
+            check(
+                len(services) == 1 and services[0]["provider_rate"] == "1000",
+                "harga layanan dibaca dari field price",
+            )
+            check(
+                services[0]["category"] == "Instagram"
+                and services[0]["description"] == "Catatan",
+                "kategori & note layanan terbaca",
+            )
+
+            created = await adapter.create_order("1", "https://x.com/target", 500)
+            check(created["order_id"] == "123", "ID pesanan provider dibaca dari data.id")
+            sent = FakeAsyncClient.calls[-1]["data"]
+            check(sent.get("action") == "order", "aksi order dipakai untuk pemesanan")
+            check(
+                sent.get("service") == "1"
+                and sent.get("data") == "https://x.com/target"
+                and sent.get("quantity") == 500,
+                "payload service/data/quantity benar",
+            )
+
+            status = await adapter.order_status("123")
+            check(
+                status["status"] == "processing" and status["start_count"] == 777,
+                "status pesanan & start_count terbaca",
+            )
+            check(
+                FakeAsyncClient.calls[-1]["data"].get("id") == "123",
+                "cek status memakai field id",
+            )
+
+            FakeAsyncClient.payloads["status"] = {
+                "status": False,
+                "data": {"msg": "Order Id Tidak Di Temukan"},
+            }
+            error_text = ""
+            try:
+                await adapter.order_status("999")
+            except smm_api.ProviderError as exc:
+                error_text = str(exc)
+            check(
+                "Order Id Tidak Di Temukan" in error_text,
+                "pesan error envelope diteruskan",
+            )
+        finally:
+            smm_api.httpx.AsyncClient = original_client
+
+        await db.close()
+
+    print("\n" + "=" * 60)
+    if FAILED:
+        print(f"HASIL: {PASSED} lulus, {len(FAILED)} GAGAL")
+        for item in FAILED:
+            print(f"  - {item}")
+        raise SystemExit(1)
+    print(f"HASIL: SEMUA {PASSED} PEMERIKSAAN LULUS")
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(run())
+    except SystemExit:
+        raise
+    except BaseException:  # noqa: BLE001 - pastikan proses tidak menggantung
+        import os
+        import traceback
+
+        traceback.print_exc()
+        os._exit(1)
