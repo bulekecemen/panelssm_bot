@@ -134,6 +134,7 @@ CREATE TABLE IF NOT EXISTS orders (
     payment_url          TEXT,
     payment_ref          TEXT,
     payment_expires_at   TEXT,
+    doku_checked_at      TEXT,
     updated_at           TEXT NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id),
     FOREIGN KEY (service_id) REFERENCES services(id)
@@ -192,6 +193,7 @@ CREATE TABLE IF NOT EXISTS nokos_orders (
     payment_url        TEXT,
     payment_ref        TEXT,
     payment_expires_at TEXT,
+    doku_checked_at    TEXT,
     updated_at         TEXT NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id)
 );
@@ -311,7 +313,12 @@ class Database:
             cursor = await self.conn.execute(f"PRAGMA table_info({table})")
             columns = {row["name"] for row in await cursor.fetchall()}
             await cursor.close()
-            for column in ("payment_url", "payment_ref", "payment_expires_at"):
+            for column in (
+                "payment_url",
+                "payment_ref",
+                "payment_expires_at",
+                "doku_checked_at",
+            ):
                 if column in columns:
                     continue
                 await self.conn.execute(

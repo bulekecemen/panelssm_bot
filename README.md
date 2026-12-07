@@ -798,7 +798,9 @@ Artinya DOKU tidak mengenali nilai Client ID pada mode yang dipakai.
 **Tidak perlu webhook, domain publik, atau port terbuka.** Status diambil dengan
 polling, jadi fitur ini tetap jalan di Termux maupun Pterodactyl di balik NAT.
 DOKU menyarankan cek status minimal 60 detik setelah pembayaran; job bot memakai
-interval yang sama.
+interval yang sama. Setiap putaran memeriksa **semua** invoice pending yang punya
+link DOKU, diurutkan dari yang paling lama tidak dicek (`doku_checked_at`), jadi
+invoice baru tidak menunggu giliran di belakang invoice lain.
 
 ### Checklist uji sandbox
 

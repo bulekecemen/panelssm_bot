@@ -68,7 +68,10 @@ async def nokos_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
 async def doku_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     """Cek status invoice yang dibayar lewat DOKU Checkout.
 
-    Tanpa webhook: status ditanyakan berkala ke Check Status API. Invoice yang
+    Tanpa webhook: status ditanyakan berkala ke Check Status API. Semua invoice
+    pending yang punya link DOKU ikut dicek pada setiap putaran, diurutkan dari
+    yang paling lama tidak dicek (``doku_checked_at``), supaya tidak ada invoice
+    yang tertinggal hanya karena jumlahnya lebih dari satu batch. Invoice yang
     sudah SUCCESS langsung ditandai lunas lalu diteruskan ke provider/5SIM.
     """
 
@@ -84,7 +87,7 @@ async def doku_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
             rows = await db.fetchall(
                 f"SELECT * FROM {table} WHERE payment_status = 'pending_payment' "
                 "AND payment_url IS NOT NULL AND payment_url <> '' "
-                "ORDER BY updated_at ASC LIMIT 10"
+                "ORDER BY COALESCE(doku_checked_at, '') ASC, id ASC"
             )
             for row in rows:
                 try:
@@ -116,6 +119,18 @@ async def doku_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
                     logger.exception(
                         "Sinkronisasi pembayaran DOKU %s gagal.", row["invoice"]
                     )
+                finally:
+                    # Catat waktu cek (berhasil maupun gagal) supaya invoice
+                    # yang bermasalah tidak selalu didahulukan tiap putaran.
+                    try:
+                        await db.execute(
+                            f"UPDATE {table} SET doku_checked_at = ? WHERE id = ?",
+                            (utc_iso(), int(row["id"])),
+                        )
+                    except Exception:  # noqa: BLE001
+                        logger.exception(
+                            "Gagal mencatat waktu cek DOKU %s.", row["invoice"]
+                        )
     except Exception:  # noqa: BLE001
         logger.exception("Job sinkronisasi DOKU gagal.")
 
