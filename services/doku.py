@@ -148,13 +148,22 @@ def credentials_accepted(status_code: int, message: str) -> bool:
     return True
 
 
+def is_client_id_error(message: str) -> bool:
+    """True bila pesan DOKU menunjuk Client ID yang tidak dikenali."""
+
+    normalized = " ".join(
+        str(message or "").lower().replace("-", " ").replace("_", " ").split()
+    )
+    return "client id" in normalized or "clientid" in normalized
+
+
 def credential_hint(message: str) -> str:
     """Saran perbaikan saat DOKU menolak Client ID atau signature."""
 
     normalized = " ".join(
         str(message or "").lower().replace("-", " ").replace("_", " ").split()
     )
-    if "client id" in normalized or "clientid" in normalized:
+    if is_client_id_error(message):
         return (
             "Client ID tidak dikenali DOKU untuk mode yang dipakai. Client ID "
             "sandbox berbeda dari Client ID produksi, jadi salin ulang dari "

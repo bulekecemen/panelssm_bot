@@ -779,9 +779,13 @@ Artinya DOKU tidak mengenali nilai Client ID pada mode yang dipakai.
    dan Secret Key dalam satu pesan, dan jangan menaruh Secret Key di kolom Client ID.
 3. **Tekan ✅ Tes Kredensial DOKU**. Layar hasil menampilkan Client ID tersamarkan
    dan jumlah karakternya, jadi Anda bisa memastikan nilai yang tersimpan benar
-   (mis. `BRN-0239-1736742088036` = 21 karakter).
-4. Jika tes juga menolak dengan pesan yang sama, kuncinya memang tidak terdaftar
-   untuk mode tersebut — buat/ambil ulang kredensial dari dashboard yang benar.
+   (mis. `BRN-0239-1736742088036` = 21 karakter). Client ID tersamarkan juga
+   tampil di layar **⚙️ Pengaturan Bot**.
+4. Jika tes menolak dengan `Invalid Client-Id`, bot otomatis menguji kunci yang
+   sama ke mode sebaliknya (lewat Check Status API, tanpa membuat transaksi).
+   Bila kunci itu diterima di sana, layar tes menyebutkan mode yang benar dan
+   nilai **🧪 Mode DOKU** yang harus dipakai; bila ditolak di kedua mode, kunci
+   memang tidak terdaftar — buat/ambil ulang dari dashboard yang sesuai.
 
 ### Cara kerja
 

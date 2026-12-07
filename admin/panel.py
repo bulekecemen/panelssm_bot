@@ -1074,6 +1074,12 @@ async def _show_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     doku_mode = (
         "Produksi" if str(settings.get("doku_production") or "0") == "1" else "Sandbox"
     )
+    doku_client = str(settings.get("doku_client_id") or "").strip()
+    doku_client_status = (
+        f"<code>{esc(mask_key(doku_client))}</code> ({len(doku_client)} karakter)"
+        if doku_client
+        else "Belum diisi"
+    )
     text = (
         "⚙️ <b>Pengaturan Bot</b>\n\n"
         f"🏷️ Nama Toko: <b>{esc(settings.get('bot_name'))}</b>\n"
@@ -1083,7 +1089,7 @@ async def _show_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         f"⏰ Batas Bayar: <b>{esc(settings.get('payment_timeout_minutes'))} menit</b>\n"
         f"🔄 Interval Sinkron Status: <b>{esc(settings.get('status_sync_interval'))} detik</b>\n"
         f"⚡ DOKU Checkout: <b>{doku_status}</b> ({doku_mode})\n"
-        f"🆔 Client ID DOKU: <b>{'Tersimpan ✅' if str(settings.get('doku_client_id') or '').strip() else 'Belum diisi'}</b>\n"
+        f"🆔 Client ID DOKU: <b>{doku_client_status}</b>\n"
         f"🗝️ Secret Key DOKU: <b>{'Tersimpan ✅' if str(settings.get('doku_secret_key') or '').strip() else 'Belum diisi'}</b>\n"
 
         f"📝 Info Toko:\n<pre>{esc(helpers.clip(settings.get('store_info'), 400))}</pre>\n\n"
@@ -1144,6 +1150,35 @@ async def _test_doku_credentials(
         f"{mode}: {'ok' if result['ok'] else 'ditolak'} (HTTP {code})",
     )
     hint = doku_service.credential_hint(result["message"])
+    # Client ID hanya berlaku di satu environment. Saat ditolak, cek mode
+    # sebaliknya lewat Check Status API (tanpa membuat transaksi) supaya admin
+    # tidak menebak apakah masalahnya mode atau memang kuncinya salah.
+    cross_mode_note = ""
+    if not result["ok"] and doku_service.is_client_id_error(result["message"]):
+        other_production = not production
+        other_mode = "Produksi" if other_production else "Sandbox"
+        probe = doku_service.DokuClient(
+            client_id, secret_key, production=other_production
+        )
+        try:
+            other = await probe.check_credentials()
+        except doku_service.DokuError:
+            other = None
+        if other and other["ok"]:
+            cross_mode_note = (
+                f"🔀 Client ID ini <b>dikenali DOKU di mode {other_mode}</b> "
+                f"(<code>{esc(probe.base_url)}</code>), bukan mode {mode}.\n"
+                f"Ubah 🧪 Mode DOKU ke "
+                f"<b>{'1' if other_production else '0'}</b>, lalu tes lagi."
+            )
+        elif other is not None:
+            cross_mode_note = (
+                f"🔀 Client ID juga ditolak di mode {other_mode} "
+                f"(<code>{esc(probe.base_url)}</code>), jadi nilainya tidak "
+                "terdaftar di kedua environment. Ambil ulang dari dashboard "
+                "yang sesuai (sandbox.doku.com atau dashboard.doku.com) dan "
+                "pastikan akun sudah mengaktifkan DOKU Checkout."
+            )
     if result["ok"]:
         text = (
             "🧪 <b>Tes Kredensial DOKU</b>\n\n"
@@ -1166,6 +1201,7 @@ async def _test_doku_credentials(
             "❌ <b>Kredensial ditolak DOKU.</b> Pesan dari DOKU:\n"
             f"<pre>{message}</pre>\n"
             + (f"💡 {esc(hint)}\n\n" if hint else "")
+            + (f"{cross_mode_note}\n\n" if cross_mode_note else "")
             + "Periksa: mode (Sandbox/Produksi) harus cocok dengan akun kunci, "
             "dan Client ID/Secret Key ditempel utuh tanpa spasi."
         )
