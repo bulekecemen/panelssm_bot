@@ -184,7 +184,6 @@ def _unrouted_callbacks(root: Path = ROOT) -> "list[tuple[str, str]]":
         "pay",
         "paydone",
         "paycancel",
-        "paycheck",
     }
 
     missing: "list[tuple[str, str]]" = []

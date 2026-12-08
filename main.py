@@ -96,13 +96,10 @@ async def post_init(application: Application) -> None:
         sync_interval = 300
     setup_jobs(application, sync_interval)
 
-    # Sumber mutasi webhook/SMS dan webhook BuatQris membutuhkan endpoint HTTP
-    # kecil. CSV tidak memerlukan server apa pun (admin mengunggah file).
-    from services import buatqris as buatqris_service
-
+    # Sumber mutasi webhook/SMS membutuhkan endpoint HTTP kecil. CSV tidak
+    # memerlukan server apa pun (admin mengunggah file lewat bot).
     provider = str(settings.get("mutation_provider") or "").strip().lower()
-    qris_auto = buatqris_service.buatqris_config(settings)["enabled"]
-    if provider in ("webhook_aggregator", "sms_forwarder") or qris_auto:
+    if provider in ("webhook_aggregator", "sms_forwarder"):
         from config import (
             MUTATION_WEBHOOK_HOST,
             MUTATION_WEBHOOK_PORT,
@@ -117,7 +114,6 @@ async def post_init(application: Application) -> None:
             MUTATION_WEBHOOK_TOKEN,
             MUTATION_WEBHOOK_PORT,
             MUTATION_WEBHOOK_HOST,
-            qris_auto,
         )
         if server.start():
             application.bot_data["mutation_server"] = server
@@ -187,7 +183,7 @@ def register_handlers(application: Application) -> None:
     application.add_handler(
         CallbackQueryHandler(
             user_handlers.cb_order,
-            pattern=r"^(co|pm|payproof|paycheck|ck|od|h|pay|paydone|paycancel):",
+            pattern=r"^(co|pm|payproof|ck|od|h|pay|paydone|paycancel):",
         )
     )
 

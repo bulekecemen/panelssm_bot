@@ -19,7 +19,6 @@ from config import BACKUP_DIR, is_admin
 from database import Database
 from keyboards import admin_kb
 from services import (
-    buatqris,
     catalog,
     history as history_service,
     jobs as jobs_service,
@@ -78,15 +77,6 @@ SETTING_HINTS = {
         "Kirim string mentah QRIS statis pribadi (bukan gambar, bukan foto). "
         "Kirim tanda - untuk menghapus."
     ),
-    "buatqris_enabled": "Kirim 1 untuk mengaktifkan QRIS otomatis (BuatQris) atau 0 untuk menonaktifkan.",
-    "buatqris_account_id": "Kirim Account ID BuatQris (dari dashboard BuatQris).",
-    "buatqris_secret_token": "Kirim Secret Token BuatQris (minimal 20 karakter). Pesan akan dihapus otomatis.",
-    "buatqris_signing_secret": "Kirim Signing Secret untuk verifikasi webhook HMAC. Kirim - untuk mengosongkan. Pesan akan dihapus otomatis.",
-    "buatqris_qris_method": "Kirim metode QRIS: kosong, qris_one, qris_two, qris_three, atau qris_four. Kirim - untuk default.",
-    "buatqris_fee_by": "Kirim pihak yang menanggung fee: user (pembeli) atau buyer.",
-    "buatqris_test": "Kirim 1 untuk mode test (transaksi percobaan) atau 0 untuk produksi.",
-    "buatqris_callback_url": "Kirim URL webhook callback BuatQris. Kirim - untuk mengosongkan.",
-    "buatqris_base_url": "Kirim Base URL API BuatQris (default https://api.buatqris.site).",
 }
 
 KIND_LABELS = {
@@ -1181,8 +1171,6 @@ async def _show_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     banner_status = "Tersimpan ✅" if banner else "Bawaan proyek (assets/banner.jpg)"
     bank = mutations_service.bank_config(settings)
     pending_mutations = await mutations_service.count_pending(db)
-    bq = buatqris.buatqris_config(settings)
-    bq_status = "Aktif ✅" if bq["enabled"] else ("Tidak aktif ⚠️" if bq["requested"] else "Nonaktif ⚪")
     text = (
         "⚙️ <b>Pengaturan Bot</b>\n\n"
         f"🏷️ Nama Toko: <b>{esc(settings.get('bot_name'))}</b>\n"
@@ -1195,8 +1183,7 @@ async def _show_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         f"⏰ Batas Bayar: <b>{bank['expire_minutes']} menit</b>\n"
         f"📥 Sumber Mutasi: <b>{esc(bank['provider'])}</b>\n"
         f"🧾 Mutasi Belum Cocok: <b>{pending_mutations}</b>\n"
-        f"🔄 Interval Sinkron Status: <b>{esc(settings.get('status_sync_interval'))} detik</b>\n"
-        f"🤖 QRIS Otomatis (BuatQris): <b>{bq_status}</b>\n\n"
+        f"🔄 Interval Sinkron Status: <b>{esc(settings.get('status_sync_interval'))} detik</b>\n\n"
         f"📝 Info Toko:\n<pre>{esc(helpers.clip(settings.get('store_info'), 400))}</pre>\n\n"
         f"📖 Panduan:\n<pre>{esc(helpers.clip(settings.get('guide_text'), 500))}</pre>"
     )
@@ -1217,13 +1204,6 @@ async def _show_bank_panel(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         qris_status = "⚪ Belum aktif — isi string QRIS statis"
     else:
         qris_status = f"⚠️ Tidak aktif — {qris['error']}"
-    bq = buatqris.buatqris_config(settings)
-    if bq["enabled"]:
-        bq_status = "✅ Aktif"
-    elif bq["requested"]:
-        bq_status = f"⚠️ Tidak aktif — {bq['error']}"
-    else:
-        bq_status = "⚪ Nonaktif"
     provider_note = {
         "csv_import": "admin mengunggah file mutasi lewat /unggah_mutasi",
         "webhook_aggregator": "endpoint /mutasi menerima payload aggregator",
@@ -1238,8 +1218,7 @@ async def _show_bank_panel(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         f"Batas Bayar: <b>{bank['expire_minutes']} menit</b>\n"
         f"Sumber Mutasi: <b>{esc(bank['provider'])}</b> — {esc(provider_note)}\n"
         f"Mutasi Belum Cocok: <b>{pending}</b>\n\n"
-        f"📱 QRIS Dinamis: {qris_status}\n"
-        f"🤖 QRIS Otomatis (BuatQris): {bq_status}\n\n"
+        f"📱 QRIS Dinamis: {qris_status}\n\n"
         "Nominal transfer/QRIS = total belanja + kode unik. Hanya mutasi dengan "
         "nominal persis yang melunasi order.\n\n"
         "Perintah admin:\n"
@@ -2764,79 +2743,6 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                 admin_kb.back_admin("adm:mut", "⬅️ Rekening & Mutasi"),
             )
             return True
-        elif key == "buatqris_enabled" or key == "buatqris_test":
-            value = text.strip().lower()
-            if value in ("1", "true", "yes", "on", "ya"):
-                await db.set_setting(key, "1")
-            elif value in ("0", "false", "no", "off", "tidak"):
-                await db.set_setting(key, "0")
-            else:
-                await fail("Kirim 1 (aktif) atau 0 (nonaktif).")
-                return True
-        elif key == "buatqris_account_id":
-            value = text.strip()
-            if len(value) < 3 or len(value) > 80:
-                await fail("Account ID harus 3 - 80 karakter.")
-                return True
-            await db.set_setting(key, value)
-        elif key == "buatqris_secret_token":
-            value = text.strip()
-            if len(value) < 20 or len(value) > 200:
-                await fail("Secret token harus 20 - 200 karakter.")
-                return True
-            await db.set_setting(key, value)
-            await _finish_secret_input(
-                update,
-                context,
-                "Secret token BuatQris",
-                admin_kb.back_admin("adm:mut", "⬅️ Rekening & Mutasi"),
-            )
-            return True
-        elif key == "buatqris_signing_secret":
-            value = text.strip()
-            if value in ("-", "hapus", "reset"):
-                await db.set_setting(key, "")
-            elif len(value) < 8 or len(value) > 200:
-                await fail("Signing secret harus 8 - 200 karakter (atau - untuk mengosongkan).")
-                return True
-            else:
-                await db.set_setting(key, value)
-            await _finish_secret_input(
-                update,
-                context,
-                "Signing secret BuatQris",
-                admin_kb.back_admin("adm:mut", "⬅️ Rekening & Mutasi"),
-            )
-            return True
-        elif key == "buatqris_qris_method":
-            value = text.strip().lower()
-            if value in ("-", ""):
-                value = ""
-            if value not in ("", "qris_one", "qris_two", "qris_three", "qris_four"):
-                await fail("Metode harus: kosong, qris_one, qris_two, qris_three, atau qris_four.")
-                return True
-            await db.set_setting(key, value)
-        elif key == "buatqris_fee_by":
-            value = text.strip().lower()
-            if value not in ("user", "buyer"):
-                await fail("Fee by harus 'user' atau 'buyer'.")
-                return True
-            await db.set_setting(key, value)
-        elif key == "buatqris_callback_url":
-            value = text.strip()
-            if value in ("-", "hapus", "reset"):
-                await db.set_setting(key, "")
-            elif not value.startswith("http"):
-                await fail("Callback URL harus diawali http:// atau https:// (atau - untuk mengosongkan).")
-                return True
-            else:
-                await db.set_setting(key, value)
-        elif key == "buatqris_base_url":
-            value = text.strip().rstrip("/")
-            if not value.startswith("http"):
-                await fail("Base URL harus diawali http:// atau https://.")
-                return True
-            await db.set_setting(key, value)
         elif key == "status_sync_interval":
             value = validators.parse_positive_int(text, 60, 86400)
             if value is None:

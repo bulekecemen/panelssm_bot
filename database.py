@@ -175,31 +175,6 @@ CREATE TABLE IF NOT EXISTS payments (
     FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
 );
 
--- Transaksi QRIS otomatis (BuatQris). Satu baris per transaction_id dari API;
--- relasi ke pesanan memakai ID pesanan yang sudah ada (tanpa ID transaksi baru
--- di tabel pesanan). Dipakai untuk idempotensi webhook & cek status.
-CREATE TABLE IF NOT EXISTS qris_transactions (
-    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
-    transaction_id     TEXT NOT NULL UNIQUE,
-    order_kind         TEXT NOT NULL DEFAULT 'smm',
-    order_id           INTEGER NOT NULL,
-    amount             INTEGER NOT NULL,
-    total_amount       INTEGER NOT NULL,
-    admin_fee          INTEGER NOT NULL DEFAULT 0,
-    credit_amount      INTEGER NOT NULL DEFAULT 0,
-    fee_by             TEXT,
-    qris_method        TEXT,
-    status             TEXT NOT NULL DEFAULT 'pending',
-    qr_url             TEXT,
-    payment_url        TEXT,
-    expired_at         TEXT,
-    is_test            INTEGER NOT NULL DEFAULT 0,
-    paid_at            TEXT,
-    raw                TEXT,
-    created_at         TEXT NOT NULL,
-    updated_at         TEXT NOT NULL
-);
-
 -- Riwayat bukti pembayaran nokos. Satu baris per pengiriman sehingga admin
 -- dapat membandingkan bukti pertama, kedua, dan seterusnya.
 CREATE TABLE IF NOT EXISTS nokos_payments (
@@ -277,7 +252,6 @@ CREATE TABLE IF NOT EXISTS nokos_orders (
     payment_method     TEXT NOT NULL DEFAULT 'transfer_bank',
     qris_payload       TEXT,
     qris_image         TEXT,
-    qris_transaction_id TEXT,
     paid_mutation_id   INTEGER,
     duplicate_payment  INTEGER NOT NULL DEFAULT 0,
     updated_at         TEXT NOT NULL,
@@ -394,8 +368,6 @@ CREATE INDEX IF NOT EXISTS idx_nokos_payment      ON nokos_orders(payment_status
 CREATE INDEX IF NOT EXISTS idx_nokos_status       ON nokos_orders(order_status);
 CREATE INDEX IF NOT EXISTS idx_mutations_status   ON mutations(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_mutations_amount   ON mutations(amount);
-CREATE INDEX IF NOT EXISTS idx_qris_tx_order      ON qris_transactions(order_kind, order_id);
-CREATE INDEX IF NOT EXISTS idx_qris_tx_status     ON qris_transactions(status, created_at);
 CREATE INDEX IF NOT EXISTS idx_receipts_order     ON receipts(order_kind, order_id);
 CREATE INDEX IF NOT EXISTS idx_receipts_pending   ON receipts(buyer_status, channel_status);
 CREATE INDEX IF NOT EXISTS idx_chat_logs_user     ON chat_logs(telegram_id, created_at DESC);
@@ -440,16 +412,6 @@ DEFAULT_SETTINGS = {
     "unique_code_min": UNIQUE_CODE_MIN,
     "unique_code_max": UNIQUE_CODE_MAX,
     "mutation_provider": MUTATION_PROVIDER,
-    # QRIS otomatis (Open API BuatQris). Kosong/0 = hanya QRIS statis manual.
-    "buatqris_enabled": "0",
-    "buatqris_account_id": "",
-    "buatqris_secret_token": "",
-    "buatqris_signing_secret": "",
-    "buatqris_qris_method": "",
-    "buatqris_fee_by": "user",
-    "buatqris_callback_url": "",
-    "buatqris_base_url": "https://api.buatqris.site",
-    "buatqris_test": "0",
     # Channel Telegram untuk struk & notifikasi toko (diatur dari panel admin).
     "channel_id": "",
     "channel_receipts_enabled": "1",
@@ -562,7 +524,6 @@ class Database:
                 ("payment_method", "TEXT NOT NULL DEFAULT 'transfer_bank'"),
                 ("qris_payload", "TEXT"),
                 ("qris_image", "TEXT"),
-                ("qris_transaction_id", "TEXT"),
                 ("paid_mutation_id", "INTEGER"),
                 ("duplicate_payment", "INTEGER NOT NULL DEFAULT 0"),
             )
