@@ -20,8 +20,8 @@ from database import Database
 from keyboards import admin_kb
 from services import (
     catalog,
-    doku as doku_service,
     jobs as jobs_service,
+    mutations as mutations_service,
     notify,
     orders as order_service,
     pricing,
@@ -61,16 +61,15 @@ SETTING_HINTS = {
     "store_info": "Kirim deskripsi singkat toko untuk tampilan menu utama.",
     "contact_admin": "Kirim username admin (contoh: @adminkamu) atau ID Telegram.",
     "guide_text": "Kirim teks panduan pembelian (boleh beberapa baris).",
-    "payment_timeout_minutes": "Kirim batas waktu pembayaran dalam menit (5 - 10080).",
+    "payment_expire_minutes": "Kirim masa berlaku nominal berkode dalam menit (5 - 1440).",
     "status_sync_interval": "Kirim interval sinkronisasi status dalam detik (60 - 86400).",
-    "doku_enabled": "Kirim 1 untuk mengaktifkan pembayaran online DOKU, 0 untuk menonaktifkan.",
-    "doku_client_id": (
-        "Kirim Client ID DOKU (contoh: BRN-0239-1736742088036). Disimpan terpisah "
-        "dari Secret Key, dan pesannya dihapus otomatis setelah disimpan."
-    ),
-    "doku_secret_key": (
-        "Kirim Secret Key DOKU dari Dashboard → Settings → API Keys. Disimpan "
-        "terpisah dari Client ID, pesannya dihapus otomatis."
+    "bank_name": "Kirim nama bank tujuan transfer (contoh: BCA).",
+    "bank_account_number": "Kirim nomor rekening tujuan (angka saja, tanpa spasi).",
+    "bank_account_holder": "Kirim nama pemilik rekening persis seperti di buku tabungan.",
+    "unique_code_min": "Kirim batas bawah kode unik 3 digit (1 - 999).",
+    "unique_code_max": "Kirim batas atas kode unik 3 digit (1 - 999, harus di atas batas bawah).",
+    "mutation_provider": (
+        "Kirim sumber data mutasi: csv_import, webhook_aggregator, atau sms_forwarder."
     ),
 }
 
@@ -116,7 +115,7 @@ async def _reply(update: Update, text: str, kb=None) -> None:
 
 
 async def _delete_secret_input(update: Update) -> bool:
-    """Hapus pesan admin yang berisi rahasia (mis. Secret DOKU).
+    """Hapus pesan admin yang berisi rahasia (mis. API key provider).
 
     Telegram bisa menolak penghapusan pesan lama atau pesan di chat tertentu,
     jadi kegagalan di sini hanya dicatat dan tidak menggagalkan alur. Nilai
@@ -1081,135 +1080,192 @@ async def _show_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     settings = await db.get_settings()
     banner = str(settings.get("menu_banner") or "").strip()
     banner_status = "Tersimpan ✅" if banner else "Bawaan proyek (assets/banner.jpg)"
-    doku_ready = (
-        str(settings.get("doku_enabled") or "0") == "1"
-        and bool(str(settings.get("doku_client_id") or "").strip())
-        and bool(str(settings.get("doku_secret_key") or "").strip())
-    )
-    doku_status = "Aktif ✅" if doku_ready else "Nonaktif"
-    doku_client = str(settings.get("doku_client_id") or "").strip()
-    doku_client_status = (
-        f"<code>{esc(mask_key(doku_client))}</code> ({len(doku_client)} karakter)"
-        if doku_client
-        else "Belum diisi"
-    )
+    bank = mutations_service.bank_config(settings)
+    pending_mutations = await mutations_service.count_pending(db)
     text = (
         "⚙️ <b>Pengaturan Bot</b>\n\n"
         f"🏷️ Nama Toko: <b>{esc(settings.get('bot_name'))}</b>\n"
         f"⭐ Tagline Menu: <b>{esc(settings.get('menu_tagline'))}</b>\n"
         f"🖼️ Banner Menu: <b>{banner_status}</b>\n"
         f"📞 Kontak Admin: <b>{esc(settings.get('contact_admin'))}</b>\n"
-        f"⏰ Batas Bayar: <b>{esc(settings.get('payment_timeout_minutes'))} menit</b>\n"
-        f"🔄 Interval Sinkron Status: <b>{esc(settings.get('status_sync_interval'))} detik</b>\n"
-        f"⚡ DOKU Checkout: <b>{doku_status}</b> (Produksi)\n"
-        f"🆔 Client ID DOKU: <b>{doku_client_status}</b>\n"
-        f"🗝️ Secret Key DOKU: <b>{'Tersimpan ✅' if str(settings.get('doku_secret_key') or '').strip() else 'Belum diisi'}</b>\n"
-
+        f"🏦 Rekening: <b>{esc(bank['bank_name'])} {esc(mutations_service.mask_account(bank['account_number']))}</b>\n"
+        f"👤 Atas Nama: <b>{esc(bank['account_holder'] or 'Belum diisi')}</b>\n"
+        f"➕ Kode Unik: <b>{bank['code_min']}-{bank['code_max']}</b>\n"
+        f"⏰ Batas Bayar: <b>{bank['expire_minutes']} menit</b>\n"
+        f"📥 Sumber Mutasi: <b>{esc(bank['provider'])}</b>\n"
+        f"🧾 Mutasi Belum Cocok: <b>{pending_mutations}</b>\n"
+        f"🔄 Interval Sinkron Status: <b>{esc(settings.get('status_sync_interval'))} detik</b>\n\n"
         f"📝 Info Toko:\n<pre>{esc(helpers.clip(settings.get('store_info'), 400))}</pre>\n\n"
         f"📖 Panduan:\n<pre>{esc(helpers.clip(settings.get('guide_text'), 500))}</pre>"
     )
     await helpers.render(update.callback_query, text, admin_kb.settings_menu())
 
 
-async def _test_doku_credentials(
-    update: Update, context: ContextTypes.DEFAULT_TYPE
-) -> None:
-    """Uji Client ID + Secret Key ke DOKU produksi tanpa membuat transaksi."""
+async def _show_bank_panel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Rekening tujuan transfer & sumber mutasi (semua bisa diubah di sini)."""
 
     db = get_db(context)
-    uid = int(update.effective_user.id)
     settings = await db.get_settings()
-    client_id = str(settings.get("doku_client_id") or "").strip()
-    secret_key = str(settings.get("doku_secret_key") or "").strip()
-    masked_id = mask_key(client_id)
-    id_line = f"Client ID terpasang: <code>{esc(masked_id)}</code> ({len(client_id)} karakter)\n"
-    back = admin_kb.back_admin("adm:set", "⬅️ Pengaturan")
-
-    if not client_id or not secret_key:
-        await helpers.render(
-            update.callback_query,
-            "🧪 <b>Tes Kredensial DOKU</b>\n\n"
-            "Isi dulu <b>🆔 Client ID DOKU</b> dan <b>🗝️ Secret Key DOKU</b> "
-            "sebelum mengetes.",
-            back,
-        )
-        return
-
-    client = doku_service.DokuClient(client_id, secret_key)
-    try:
-        result = await client.check_credentials()
-    except doku_service.DokuError as exc:
-        await db.audit(uid, "doku_credential_test", "koneksi gagal")
-        await helpers.render(
-            update.callback_query,
-            "🧪 <b>Tes Kredensial DOKU</b>\n\n"
-            f"Endpoint: <code>{esc(client.base_url)}</code> (produksi)\n"
-            f"{id_line}\n"
-            f"❌ Gagal menghubungi DOKU:\n<pre>{esc(str(exc))}</pre>",
-            back,
-        )
-        return
-
-    code = result["status_code"]
-    message = esc(helpers.clip(result["message"], 400))
-    await db.audit(
-        uid,
-        "doku_credential_test",
-        f"{'ok' if result['ok'] else 'ditolak'} (HTTP {code})",
+    bank = mutations_service.bank_config(settings)
+    pending = await mutations_service.count_pending(db)
+    provider_note = {
+        "csv_import": "admin mengunggah file mutasi lewat /unggah_mutasi",
+        "webhook_aggregator": "endpoint /mutasi menerima payload aggregator",
+        "sms_forwarder": "endpoint /sms menerima SMS bank dari Tasker/gateway",
+    }.get(bank["provider"], "sumber belum dikenal")
+    text = (
+        "🏦 <b>Rekening Transfer & Mutasi</b>\n\n"
+        f"Bank: <b>{esc(bank['bank_name'])}</b>\n"
+        f"No. Rekening: <code>{esc(bank['account_number'] or 'BELUM DIATUR')}</code>\n"
+        f"Atas Nama: <b>{esc(bank['account_holder'] or 'BELUM DIATUR')}</b>\n"
+        f"Kode Unik: <b>{bank['code_min']}-{bank['code_max']}</b>\n"
+        f"Batas Bayar: <b>{bank['expire_minutes']} menit</b>\n"
+        f"Sumber Mutasi: <b>{esc(bank['provider'])}</b> — {esc(provider_note)}\n"
+        f"Mutasi Belum Cocok: <b>{pending}</b>\n\n"
+        "Nominal transfer = total belanja + kode unik. Hanya mutasi dengan "
+        "nominal persis yang melunasi order.\n\n"
+        "Perintah admin:\n"
+        "• <code>/unggah_mutasi</code> lalu kirim file CSV mutasi\n"
+        "• <code>/mutasi</code> melihat antrean mutasi belum cocok\n"
+        "• <code>/cocokkan &lt;id_mutasi&gt; &lt;id_order&gt;</code> mencocokkan manual"
     )
-    hint = doku_service.credential_hint(result["message"])
-    clock_note = ""
-    if result.get("clock_corrected"):
-        clock_note = (
-            f"\n⏱️ Jam perangkat bot melenceng sekitar "
-            f"{abs(float(result.get('clock_offset') or 0)):.0f} detik. Timestamp "
-            "sudah dikoreksi otomatis dari jam server DOKU dan request diulang; "
-            "tetap sinkronkan jam perangkat agar tidak bergantung pada koreksi "
-            "ini.\n"
+    await helpers.render(update.callback_query, text, admin_kb.bank_menu())
+
+
+async def _show_mutations(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, page: int = 0
+) -> None:
+    db = get_db(context)
+    per_page = 5
+    total = await mutations_service.count_pending(db)
+    pages = max(1, math.ceil(total / per_page))
+    page = max(0, min(page, pages - 1))
+    rows = await db.fetchall(
+        "SELECT * FROM mutations WHERE status IN ('unmatched', 'manual_review') "
+        "ORDER BY created_at DESC LIMIT ? OFFSET ?",
+        (per_page, page * per_page),
+    )
+    lines = ["🧾 <b>Mutasi Belum Cocok</b>", "", f"Total antrean: <b>{total}</b>", ""]
+    if not rows:
+        lines.append("Tidak ada mutasi yang menunggu pencocokan.")
+    for row in rows:
+        lines.append(
+            f"#{row['id']} • <b>{format_rupiah(row['amount'])}</b> • {esc(row['status'])}"
         )
-    if doku_service.is_timestamp_error(result["message"]):
-        text = (
-            "🧪 <b>Tes Kredensial DOKU</b>\n\n"
-            f"Endpoint: <code>{esc(client.base_url)}</code> (produksi)\n"
-            f"{id_line}"
-            f"HTTP: {code}\n\n"
-            "⏱️ <b>Jam perangkat bot melenceng.</b> Pesan dari DOKU:\n"
-            f"<pre>{message}</pre>\n\n"
-            "DOKU menolak request karena <code>Request-Timestamp</code> di luar "
-            "±60 detik, jadi signature belum diperiksa. Bot sudah mencoba "
-            "mengoreksi timestamp dari jam server DOKU dan mengulang request, "
-            "tetapi DOKU tetap menolak. Hasil ini <b>belum membuktikan Client "
-            "ID/Secret Key valid</b>.\n\n"
-            "Sinkronkan jam lalu tes lagi:\n"
-            "• Android/Termux: Pengaturan → Tanggal & waktu → aktifkan "
-            "<i>Set time automatically</i>, cek dengan <code>date -u</code>.\n"
-            "• VPS: <code>sudo timedatectl set-ntp true</code>."
+        lines.append(f"   {fmt_dt(row['mutated_at'])} • {esc(str(row['note'] or '-')[:80])}")
+        lines.append(
+            f"   Cocokkan: <code>/cocokkan {row['id']} &lt;id_order&gt;</code>"
         )
-    elif result["ok"]:
-        text = (
-            "🧪 <b>Tes Kredensial DOKU</b>\n\n"
-            f"Endpoint: <code>{esc(client.base_url)}</code> (produksi)\n"
-            f"{id_line}\n"
-            "✅ <b>Client ID dan Secret Key valid.</b>\n"
-            f"DOKU menerima signature (HTTP {code}) saat invoice uji acak "
-            "ditanyakan:\n"
-            f"<pre>{message}</pre>\n"
-            f"{clock_note}"
-            "Silakan buat pesanan lalu coba ⚡ Bayar Online."
+    lines.append("")
+    lines.append("Upload mutasi baru: <code>/unggah_mutasi</code> lalu kirim file CSV.")
+    await helpers.render(
+        update.callback_query, "\n".join(lines), admin_kb.mutations_list(rows, page, pages)
+    )
+
+
+async def mutation_upload_command(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    if not is_admin(update.effective_user.id):
+        return
+    await _reply(
+        update,
+        "📥 <b>Unggah Mutasi</b>\n\n"
+        "Kirim file <b>CSV/TXT</b> hasil export mutasi dari aplikasi bank "
+        "(BCA/Mandiri/BRI/BNI). Kolom yang dikenali: Tanggal, Nominal/Kredit, "
+        "Keterangan.\n\n"
+        "Nominal positif dianggap uang masuk. Mutasi yang cocok otomatis "
+        "melunasi order; sisanya masuk antrean <code>/mutasi</code>.",
+    )
+
+
+async def mutation_list_command(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    if not is_admin(update.effective_user.id):
+        return
+    db = get_db(context)
+    rows = await mutations_service.pending_mutations(db, 15)
+    if not rows:
+        await _reply(update, "✅ Tidak ada mutasi yang menunggu pencocokan.")
+        return
+    lines = ["🧾 <b>Mutasi Belum Cocok</b>", ""]
+    for row in rows:
+        lines.append(
+            f"#{row['id']} • <b>{format_rupiah(row['amount'])}</b> • {esc(row['status'])}"
         )
-    else:
-        text = (
-            "🧪 <b>Tes Kredensial DOKU</b>\n\n"
-            f"Endpoint: <code>{esc(client.base_url)}</code> (produksi)\n"
-            f"{id_line}"
-            f"HTTP: {code}\n\n"
-            "❌ <b>Kredensial ditolak DOKU.</b> Pesan dari DOKU:\n"
-            f"<pre>{message}</pre>\n"
-            + (f"💡 {esc(hint)}\n\n" if hint else "")
-            + "Periksa: Client ID/Secret Key harus dari akun DOKU produksi "
-            "dan ditempel utuh tanpa spasi."
+        lines.append(f"{fmt_dt(row['mutated_at'])} • {esc(str(row['note'] or '-')[:80])}")
+        lines.append(f"<code>/cocokkan {row['id']} &lt;id_order&gt;</code>")
+        lines.append("")
+    await _reply(update, "\n".join(lines))
+
+
+async def mutation_match_command(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    if not is_admin(update.effective_user.id):
+        return
+    args = context.args or []
+    if len(args) != 2 or not args[0].isdigit() or not args[1].isdigit():
+        await _reply(
+            update,
+            "Format: <code>/cocokkan &lt;id_mutasi&gt; &lt;id_order&gt;</code>\n"
+            "Lihat id mutasi lewat <code>/mutasi</code>.",
         )
-    await helpers.render(update.callback_query, text, back)
+        return
+    db = get_db(context)
+    ok, message = await mutations_service.manual_match(
+        db, context.bot, int(args[0]), int(args[1]), int(update.effective_user.id)
+    )
+    await _reply(update, ("✅ " if ok else "⚠️ ") + message)
+
+
+async def handle_mutation_document(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> bool:
+    """Terima file CSV/TXT mutasi yang dikirim admin (dipanggil dari main)."""
+
+    user = update.effective_user
+    document = update.effective_message.document if update.effective_message else None
+    if user is None or document is None or not is_admin(user.id):
+        return False
+    name = str(document.file_name or "").lower()
+    if not name.endswith((".csv", ".txt", ".tsv")):
+        await _reply(
+            update,
+            "❌ File harus CSV/TXT. Export mutasi dari aplikasi bank lalu "
+            "kirim sebagai file.",
+        )
+        return True
+    db = get_db(context)
+    try:
+        telegram_file = await context.bot.get_file(document.file_id)
+        content = bytes(await telegram_file.download_as_bytearray())
+        text = content.decode("utf-8", errors="replace")
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Gagal mengunduh file mutasi.")
+        await _reply(update, f"❌ Gagal membaca file: {esc(exc)}")
+        return True
+
+    summary = await mutations_service.ingest_csv(context.bot, db, text)
+    await db.audit(
+        int(user.id),
+        "mutation_csv_upload",
+        f"{name}: diterima={summary['received']} cocok={summary['matched']} "
+        f"unmatched={summary['unmatched']}",
+    )
+    await _reply(
+        update,
+        "📥 <b>Hasil Impor Mutasi</b>\n\n"
+        f"Baris dibaca: <b>{summary['received']}</b>\n"
+        f"Otomatis cocok: <b>{summary['matched']}</b>\n"
+        f"Belum cocok: <b>{summary['unmatched']}</b>\n"
+        f"Perlu review: <b>{summary['manual_review']}</b>\n"
+        f"Duplikat dilewati: <b>{summary['duplicate']}</b>\n\n"
+        "Periksa antrean dengan <code>/mutasi</code>.",
+        admin_kb.back_admin("adm:mut", "⬅️ Rekening & Mutasi"),
+    )
+    return True
 
 
 # ------------------------------------------------------- struk transaksi lama
@@ -1582,6 +1638,14 @@ async def _route(
         )
         return
 
+    if section == "mut":
+        if args and args[0] == "list":
+            page = int(args[1]) if len(args) > 1 and args[1].isdigit() else 0
+            await _show_mutations(update, context, page)
+        else:
+            await _show_bank_panel(update, context)
+        return
+
     if section == "set":
         if args and args[0] == "banner":
             context.user_data["admin_input"] = {"kind": "menu_banner"}
@@ -1599,39 +1663,6 @@ async def _route(
             await db.set_setting("menu_banner", "")
             await db.audit(uid, "menu_banner_reset")
             await _show_settings(update, context)
-            return
-        if args and args[0] == "dokutest":
-            await _test_doku_credentials(update, context)
-            return
-        if args and args[0] == "dokureset":
-            context.user_data.pop("admin_input", None)
-            context.user_data.pop("state", None)
-            await helpers.render(
-                update.callback_query,
-                "🗑️ <b>Hapus Kredensial DOKU</b>\n\n"
-                "Client ID dan Secret Key yang tersimpan akan dihapus dari "
-                "database, lalu kamu bisa mengisi pasangan kredensial baru.\n\n"
-                "Lanjutkan?",
-                admin_kb.doku_reset_confirm(),
-            )
-            return
-        if args and args[0] == "dokureset_yes":
-            await db.set_setting("doku_client_id", "")
-            await db.set_setting("doku_secret_key", "")
-            await db.audit(uid, "doku_credentials_reset")
-            context.user_data.pop("admin_input", None)
-            context.user_data.pop("state", None)
-            await helpers.render(
-                update.callback_query,
-                "🗑️ <b>Kredensial DOKU Dihapus</b>\n\n"
-                "Client ID DOKU: <b>Belum diisi</b>\n"
-                "Secret Key DOKU: <b>Belum diisi</b>\n\n"
-                "Sekarang isi keduanya dengan kredensial baru dari Dashboard DOKU "
-                "→ Settings → API Keys (pakai tombol Reveal/Regenerate untuk "
-                "mendapatkan Secret Key baru).\n\n"
-                "Setelah Client ID dan Secret Key terisi, tekan ✅ Tes Kredensial DOKU.",
-                admin_kb.doku_credentials_empty(),
-            )
             return
         if args and args[0] == "k" and len(args) >= 2:
             key = args[1]
@@ -2466,60 +2497,43 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         if key not in SETTING_HINTS:
             await fail("Pengaturan tidak dikenal.")
             return True
-        if key in ("doku_client_id", "doku_secret_key"):
-            # Client ID dan Secret Key DOKU diisi terpisah dan tidak pernah
-            # ditampilkan sebagai pesan chat: begitu diterima, pesannya dihapus
-            # dari riwayat.
-            label = {
-                "doku_client_id": "Client ID DOKU",
-                "doku_secret_key": "Secret Key DOKU",
-            }[key]
-            # Tolak lebih awal nilai yang jelas milik kolom lain (mis. Secret
-            # Key atau API Key di kolom Client ID) supaya salah tempel tidak
-            # baru ketahuan saat pembayaran gagal.
-            problem = doku_service.credential_mismatch(
-                "client_id" if key == "doku_client_id" else "secret_key",
-                text,
-            )
-            if problem is None and (
-                len(text) < 4 or len(text) > 200 or any(ch.isspace() for ch in text)
-            ):
-                problem = (
-                    f"{label} tidak valid. Tempel nilainya dari Dashboard DOKU "
-                    "tanpa spasi, lalu tekan tombolnya lagi."
-                )
-            if problem:
-                await _delete_secret_input(update)
-                context.user_data.pop("admin_input", None)
-                context.user_data.pop("state", None)
-                await context.bot.send_message(
-                    update.effective_message.chat_id,
-                    f"❌ {problem}",
-                    parse_mode=ParseMode.HTML,
-                    reply_markup=admin_kb.back_admin("adm:set", "⬅️ Pengaturan"),
-                )
-                return True
-            await db.set_setting(key, text)
-            await db.audit(uid, f"setting_{key}", "diperbarui")
-            await _finish_secret_input(
-                update,
-                context,
-                label,
-                admin_kb.back_admin("adm:set", "⬅️ Pengaturan"),
-            )
-            return True
-        if key == "doku_enabled":
-            if text not in ("0", "1"):
-                await fail("Kirim 1 untuk aktif atau 0 untuk nonaktif.")
-                return True
-            await db.set_setting(key, text)
-            await db.audit(uid, f"setting_{key}", text)
-        elif key == "payment_timeout_minutes":
-            value = validators.parse_positive_int(text, 5, 10080)
+        elif key in ("unique_code_min", "unique_code_max"):
+            value = validators.parse_positive_int(text, 1, 999)
             if value is None:
-                await fail("Batas waktu harus angka 5 - 10080 menit.")
+                await fail("Kode unik harus angka 1 - 999.")
                 return True
             await db.set_setting(key, str(value))
+        elif key == "payment_expire_minutes":
+            value = validators.parse_positive_int(text, 5, 1440)
+            if value is None:
+                await fail("Batas bayar harus angka 5 - 1440 menit.")
+                return True
+            await db.set_setting(key, str(value))
+        elif key == "bank_account_number":
+            digits = "".join(ch for ch in text if ch.isdigit())
+            if len(digits) < 5 or len(digits) > 30:
+                await fail("Nomor rekening harus 5 - 30 digit angka.")
+                return True
+            await db.set_setting(key, digits)
+        elif key == "bank_name":
+            if len(text) < 2 or len(text) > 30:
+                await fail("Nama bank harus 2 - 30 karakter.")
+                return True
+            await db.set_setting(key, text)
+        elif key == "bank_account_holder":
+            if len(text) < 2 or len(text) > 80:
+                await fail("Nama pemilik rekening harus 2 - 80 karakter.")
+                return True
+            await db.set_setting(key, text)
+        elif key == "mutation_provider":
+            value = text.strip().lower()
+            if value not in mutations_service.SOURCES:
+                await fail(
+                    "Sumber mutasi harus salah satu: "
+                    + ", ".join(mutations_service.SOURCES)
+                )
+                return True
+            await db.set_setting(key, value)
         elif key == "status_sync_interval":
             value = validators.parse_positive_int(text, 60, 86400)
             if value is None:

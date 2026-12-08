@@ -193,9 +193,7 @@ def payment_methods(
 ) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
     if online:
-        rows.append(
-            [_green("⚡ Bayar Online (QRIS/VA BRI)", f"dpay:{order_id}")]
-        )
+        rows.append([_green("💳 Pembayaran Transfer", f"pay:{order_id}")])
     rows.extend(
         [
             [_green(f"💳 {row['label']}", f"pm:{order_id}:{row['id']}")]
@@ -211,6 +209,21 @@ def payment_methods(
         ]
     )
     return kb(rows)
+
+
+def payment_card(order_id: int) -> InlineKeyboardMarkup:
+    """Tombol kartu transfer bank: tandai transfer atau batalkan order."""
+
+    return kb(
+        [
+            [_green("✅ Saya sudah transfer", f"paydone:{order_id}")],
+            [_green("❌ Batalkan order", f"paycancel:{order_id}")],
+            [
+                _green("🔎 Cek Pesanan", f"od:{order_id}"),
+                _green("🏠 Menu", "m:home"),
+            ],
+        ]
+    )
 
 
 def order_detail_user(

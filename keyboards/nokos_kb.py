@@ -75,6 +75,21 @@ def summary() -> InlineKeyboardMarkup:
     )
 
 
+def payment_card(order_id: int) -> InlineKeyboardMarkup:
+    """Tombol kartu transfer bank untuk pesanan nokos."""
+
+    return kb(
+        [
+            [btn("✅ Saya sudah transfer", f"nks:paydone:{order_id}", style="success")],
+            [btn("❌ Batalkan order", f"nks:paycancel:{order_id}", style="danger")],
+            [
+                btn("🔎 Detail", f"nks:od:{order_id}", style="primary"),
+                btn("🏠 Menu", "m:home", style="primary"),
+            ],
+        ]
+    )
+
+
 def payment_methods(
     order_id: int, methods: Sequence[Mapping[str, Any]], online: bool = False
 ) -> InlineKeyboardMarkup:
@@ -83,8 +98,8 @@ def payment_methods(
         rows.append(
             [
                 btn(
-                    "⚡ Bayar Online (QRIS/VA BRI)",
-                    f"nks:dpay:{order_id}",
+                    "💳 Pembayaran Transfer",
+                    f"nks:pay:{order_id}",
                     style="success",
                 )
             ]

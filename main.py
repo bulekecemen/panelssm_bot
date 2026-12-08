@@ -29,6 +29,12 @@ from config import (
     ensure_directories,
 )
 from admin import admin_entry, cb_admin
+from admin.panel import (
+    handle_mutation_document,
+    mutation_list_command,
+    mutation_match_command,
+    mutation_upload_command,
+)
 from database import open_database
 from handlers import common, nokos as nokos_handlers, user as user_handlers
 from services import chatlog, receipts as receipts_service
@@ -45,6 +51,7 @@ COMMANDS = [
     BotCommand("panduan", "Panduan pembelian"),
     BotCommand("id", "Lihat Telegram ID saya"),
     BotCommand("cancel", "Batalkan proses berjalan"),
+    BotCommand("mutasi", "Antrean mutasi bank (admin)"),
 ]
 
 
@@ -88,6 +95,28 @@ async def post_init(application: Application) -> None:
     except (TypeError, ValueError):
         sync_interval = 300
     setup_jobs(application, sync_interval)
+
+    # Sumber mutasi webhook/SMS membutuhkan endpoint HTTP kecil. CSV tidak
+    # memerlukan server apa pun (admin mengunggah file lewat bot).
+    provider = str(settings.get("mutation_provider") or "").strip().lower()
+    if provider in ("webhook_aggregator", "sms_forwarder"):
+        from config import (
+            MUTATION_WEBHOOK_HOST,
+            MUTATION_WEBHOOK_PORT,
+            MUTATION_WEBHOOK_TOKEN,
+        )
+        from services.mutation_server import MutationServer
+
+        server = MutationServer(
+            db,
+            application.bot,
+            loop,
+            MUTATION_WEBHOOK_TOKEN,
+            MUTATION_WEBHOOK_PORT,
+            MUTATION_WEBHOOK_HOST,
+        )
+        if server.start():
+            application.bot_data["mutation_server"] = server
     logger.info("%s aktif. Admin terdaftar: %s", BOT_NAME, ADMIN_IDS or "(kosong)")
 
     for admin_id in ADMIN_IDS:
@@ -106,6 +135,9 @@ async def post_init(application: Application) -> None:
 
 
 async def post_shutdown(application: Application) -> None:
+    server = application.bot_data.pop("mutation_server", None)
+    if server is not None:
+        server.stop()
     db = application.bot_data.get("db")
     if db is not None:
         await db.close()
@@ -128,6 +160,11 @@ def register_handlers(application: Application) -> None:
     application.add_handler(CommandHandler("admin", admin_entry))
     application.add_handler(CommandHandler("id", common.id_command))
     application.add_handler(CommandHandler("cancel", common.cancel))
+    application.add_handler(
+        CommandHandler("unggah_mutasi", mutation_upload_command)
+    )
+    application.add_handler(CommandHandler("mutasi", mutation_list_command))
+    application.add_handler(CommandHandler("cocokkan", mutation_match_command))
 
     application.add_handler(
         CallbackQueryHandler(cb_admin, pattern=r"^adm:")
@@ -145,10 +182,14 @@ def register_handlers(application: Application) -> None:
     )
     application.add_handler(
         CallbackQueryHandler(
-            user_handlers.cb_order, pattern=r"^(co|pm|ck|od|h|pay|dpay|dpayck):"
+            user_handlers.cb_order,
+            pattern=r"^(co|pm|ck|od|h|pay|paydone|paycancel):",
         )
     )
 
+    application.add_handler(
+        MessageHandler(filters.Document.ALL, handle_mutation_document)
+    )
     application.add_handler(
         MessageHandler(filters.PHOTO | filters.Document.IMAGE, common.on_photo)
     )

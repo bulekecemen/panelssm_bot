@@ -13,6 +13,7 @@ from typing import Any, Mapping, Sequence
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from keyboards.menus import btn, kb
+from utils.helpers import format_rupiah
 
 
 def _grid(buttons: Sequence[InlineKeyboardButton], per_row: int = 2) -> list[list[InlineKeyboardButton]]:
@@ -38,7 +39,7 @@ def admin_home() -> InlineKeyboardMarkup:
                 btn("🔵 API Provider", "adm:prov", style="primary"),
             ],
             [
-                btn("🔵 Metode Pembayaran", "adm:pm", style="primary"),
+                btn("🏦 Rekening & Mutasi", "adm:mut", style="primary"),
                 btn("🔵 Kelola Pengguna", "adm:users:0", style="primary"),
             ],
             [
@@ -513,6 +514,30 @@ def user_actions(user: Mapping[str, Any]) -> InlineKeyboardMarkup:
     )
 
 
+def mutations_list(
+    rows_data: Sequence[Mapping[str, Any]], page: int, pages: int
+) -> InlineKeyboardMarkup:
+    rows = [
+        [
+            btn(
+                f"{format_rupiah(row['amount'])} • {str(row['status'])[:12]}",
+                "adm:mut:list",
+                style="primary",
+            )
+        ]
+        for row in rows_data
+    ]
+    nav: list[InlineKeyboardButton] = []
+    if page > 0:
+        nav.append(btn("⬅️", f"adm:mut:list:{page - 1}", style="primary"))
+    if page < pages - 1:
+        nav.append(btn("➡️", f"adm:mut:list:{page + 1}", style="primary"))
+    if nav:
+        rows.append(nav)
+    rows.append([btn("⬅️ Rekening & Mutasi", "adm:mut", style="primary")])
+    return kb(rows)
+
+
 def settings_menu() -> InlineKeyboardMarkup:
     return kb(
         [
@@ -528,15 +553,11 @@ def settings_menu() -> InlineKeyboardMarkup:
             [btn("🔵 Kontak Admin", "adm:set:k:contact_admin", style="primary")],
             [btn("🔵 Panduan Pembelian", "adm:set:k:guide_text", style="primary")],
             [btn("⚙️ Nokos", "adm:nks:set", style="primary")],
-            [btn("⚙️ DOKU Aktif/Nonaktif", "adm:set:k:doku_enabled", style="primary")],
-            [btn("⚙️ Client ID DOKU", "adm:set:k:doku_client_id", style="primary")],
-            [btn("⚙️ Secret Key DOKU", "adm:set:k:doku_secret_key", style="primary")],
-            [btn("🟢 Tes Kredensial DOKU", "adm:set:dokutest", style="success")],
-            [btn("🔴 Hapus Kredensial DOKU", "adm:set:dokureset", style="danger")],
+            [btn("🏦 Rekening Transfer", "adm:mut", style="primary")],
             [
                 btn(
-                    "🔵 Batas Bayar",
-                    "adm:set:k:payment_timeout_minutes",
+                    "🔵 Batas Bayar (menit)",
+                    "adm:set:k:payment_expire_minutes",
                     style="primary",
                 ),
                 btn(
@@ -550,27 +571,23 @@ def settings_menu() -> InlineKeyboardMarkup:
     )
 
 
-def doku_reset_confirm() -> InlineKeyboardMarkup:
+def bank_menu() -> InlineKeyboardMarkup:
+    """Rekening tujuan transfer & sumber mutasi (diubah dari panel)."""
+
     return kb(
         [
             [
-                btn(
-                    "🔴 Ya, hapus Client ID & Secret Key",
-                    "adm:set:dokureset_yes",
-                    style="danger",
-                )
+                btn("🔵 Nama Bank", "adm:set:k:bank_name", style="primary"),
+                btn("🔵 No. Rekening", "adm:set:k:bank_account_number", style="primary"),
             ],
-            [btn("⬅️ Batal", "adm:set", style="primary")],
-        ]
-    )
-
-
-def doku_credentials_empty() -> InlineKeyboardMarkup:
-    return kb(
-        [
-            [btn("🔵 Isi Client ID DOKU", "adm:set:k:doku_client_id", style="primary")],
-            [btn("🔵 Isi Secret Key DOKU", "adm:set:k:doku_secret_key", style="primary")],
-            [btn("⬅️ Pengaturan", "adm:set", style="primary")],
+            [btn("🔵 Nama Pemilik Rekening", "adm:set:k:bank_account_holder", style="primary")],
+            [
+                btn("🔵 Kode Unik Min", "adm:set:k:unique_code_min", style="primary"),
+                btn("🔵 Kode Unik Max", "adm:set:k:unique_code_max", style="primary"),
+            ],
+            [btn("🔵 Sumber Mutasi", "adm:set:k:mutation_provider", style="primary")],
+            [btn("🧾 Mutasi Belum Cocok", "adm:mut:list", style="success")],
+            [btn("⚙️ Pengaturan Bot", "adm:set", style="primary")],
         ]
     )
 

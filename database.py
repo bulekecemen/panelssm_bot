@@ -18,11 +18,18 @@ import aiosqlite
 from config import (
     BACKUP_DIR,
     BACKUP_KEEP,
+    BANK_ACCOUNT_HOLDER,
+    BANK_ACCOUNT_NUMBER,
+    BANK_NAME,
     DB_PATH,
     DEFAULT_MARKUP_FIXED,
     DEFAULT_MARKUP_PERCENT,
+    MUTATION_PROVIDER,
+    PAYMENT_EXPIRE_MINUTES,
     PAYMENT_TIMEOUT_MINUTES,
     STATUS_SYNC_INTERVAL,
+    UNIQUE_CODE_MAX,
+    UNIQUE_CODE_MIN,
 )
 from utils.helpers import now_utc, utc_iso
 
@@ -136,8 +143,11 @@ CREATE TABLE IF NOT EXISTS orders (
     payment_va           TEXT,
     payment_channel      TEXT,
     payment_ref          TEXT,
-    payment_expires_at   TEXT,
-    doku_checked_at      TEXT,
+    unique_code          INTEGER,
+    pay_amount           INTEGER,
+    payment_method       TEXT NOT NULL DEFAULT 'transfer_bank',
+    paid_mutation_id     INTEGER,
+    duplicate_payment    INTEGER NOT NULL DEFAULT 0,
     updated_at           TEXT NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id),
     FOREIGN KEY (service_id) REFERENCES services(id)
@@ -197,10 +207,32 @@ CREATE TABLE IF NOT EXISTS nokos_orders (
     payment_va         TEXT,
     payment_channel    TEXT,
     payment_ref        TEXT,
-    payment_expires_at TEXT,
-    doku_checked_at    TEXT,
+    unique_code        INTEGER,
+    pay_amount         INTEGER,
+    payment_method     TEXT NOT NULL DEFAULT 'transfer_bank',
+    paid_mutation_id   INTEGER,
+    duplicate_payment  INTEGER NOT NULL DEFAULT 0,
     updated_at         TEXT NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id)
+);
+
+-- Mutasi rekening dari sumber data pembayaran (CSV/webhook/SMS).
+-- dedupe_key mencegah mutasi yang sama diproses dua kali walau file/payload
+-- diunggah ulang, dan status menandai apakah nominalnya sudah dipakai order.
+CREATE TABLE IF NOT EXISTS mutations (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    source       TEXT NOT NULL,
+    dedupe_key   TEXT NOT NULL UNIQUE,
+    mutated_at   TEXT NOT NULL,
+    amount       INTEGER NOT NULL,
+    destination  TEXT,
+    note         TEXT,
+    raw_payload  TEXT,
+    status       TEXT NOT NULL DEFAULT 'unmatched',
+    order_kind   TEXT,
+    order_id     INTEGER,
+    matched_at   TEXT,
+    created_at   TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS settings (
@@ -290,6 +322,8 @@ CREATE INDEX IF NOT EXISTS idx_users_telegram     ON users(telegram_id);
 CREATE INDEX IF NOT EXISTS idx_nokos_user         ON nokos_orders(user_telegram_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_nokos_payment      ON nokos_orders(payment_status);
 CREATE INDEX IF NOT EXISTS idx_nokos_status       ON nokos_orders(order_status);
+CREATE INDEX IF NOT EXISTS idx_mutations_status   ON mutations(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_mutations_amount   ON mutations(amount);
 CREATE INDEX IF NOT EXISTS idx_receipts_order     ON receipts(order_kind, order_id);
 CREATE INDEX IF NOT EXISTS idx_receipts_pending   ON receipts(buyer_status, channel_status);
 CREATE INDEX IF NOT EXISTS idx_chat_logs_user     ON chat_logs(telegram_id, created_at DESC);
@@ -326,10 +360,14 @@ DEFAULT_SETTINGS = {
     "markup_fixed": DEFAULT_MARKUP_FIXED,
     "payment_timeout_minutes": PAYMENT_TIMEOUT_MINUTES,
     "status_sync_interval": STATUS_SYNC_INTERVAL,
-    # Pembayaran online DOKU Checkout produksi (opsional, dari panel admin).
-    "doku_enabled": "0",
-    "doku_client_id": "",
-    "doku_secret_key": "",
+    # Rekening tujuan transfer & aturan kode unik (dapat diubah dari panel).
+    "bank_name": BANK_NAME,
+    "bank_account_number": BANK_ACCOUNT_NUMBER,
+    "bank_account_holder": BANK_ACCOUNT_HOLDER,
+    "payment_expire_minutes": PAYMENT_EXPIRE_MINUTES,
+    "unique_code_min": UNIQUE_CODE_MIN,
+    "unique_code_max": UNIQUE_CODE_MAX,
+    "mutation_provider": MUTATION_PROVIDER,
     # Channel Telegram untuk struk & notifikasi toko (diatur dari panel admin).
     "channel_id": "",
     "channel_receipts_enabled": "1",
@@ -422,28 +460,62 @@ class Database:
             await self.conn.commit()
             logger.info("Migrasi database: kolom payments.idempotency_key ditambahkan.")
 
-        # Kolom pembayaran online DOKU untuk pesanan SMM & nokos.
+        # Kolom sumber rekening pada mutasi (untuk sumber yang menyertakannya).
+        cursor = await self.conn.execute("PRAGMA table_info(mutations)")
+        columns = {row["name"] for row in await cursor.fetchall()}
+        await cursor.close()
+        if "destination" not in columns:
+            await self.conn.execute("ALTER TABLE mutations ADD COLUMN destination TEXT")
+            await self.conn.commit()
+            logger.info("Migrasi database: kolom mutations.destination ditambahkan.")
+
+        # Kolom pembayaran transfer bank (kode unik) untuk pesanan SMM & nokos.
         for table in ("orders", "nokos_orders"):
             cursor = await self.conn.execute(f"PRAGMA table_info({table})")
             columns = {row["name"] for row in await cursor.fetchall()}
             await cursor.close()
-            for column in (
-                "payment_url",
-                "payment_va",
-                "payment_channel",
-                "payment_ref",
-                "payment_expires_at",
-                "doku_checked_at",
-            ):
+            additions = (
+                ("unique_code", "INTEGER"),
+                ("pay_amount", "INTEGER"),
+                ("payment_method", "TEXT NOT NULL DEFAULT 'transfer_bank'"),
+                ("paid_mutation_id", "INTEGER"),
+                ("duplicate_payment", "INTEGER NOT NULL DEFAULT 0"),
+            )
+            for column, kind in additions:
                 if column in columns:
                     continue
                 await self.conn.execute(
-                    f"ALTER TABLE {table} ADD COLUMN {column} TEXT"
+                    f"ALTER TABLE {table} ADD COLUMN {column} {kind}"
                 )
                 await self.conn.commit()
                 logger.info(
                     "Migrasi database: kolom %s.%s ditambahkan.", table, column
                 )
+            # Sisa kolom pembayaran online lama tidak dipakai lagi. Drop bisa
+            # gagal pada SQLite lama; dalam hal itu kolom dibiarkan kosong.
+            for legacy in (
+                "payment_url",
+                "payment_va",
+                "payment_channel",
+                "payment_expires_at",
+                "doku_checked_at",
+            ):
+                if legacy not in columns:
+                    continue
+                try:
+                    await self.conn.execute(
+                        f"ALTER TABLE {table} DROP COLUMN {legacy}"
+                    )
+                    await self.conn.commit()
+                    logger.info(
+                        "Migrasi database: kolom lama %s.%s dihapus.", table, legacy
+                    )
+                except Exception:  # noqa: BLE001 - SQLite lama
+                    logger.info(
+                        "Kolom lama %s.%s dibiarkan (SQLite tidak mendukung DROP).",
+                        table,
+                        legacy,
+                    )
 
         # Identitas pengirim bukti pembayaran (chat_id Telegram pengirim).
         cursor = await self.conn.execute("PRAGMA table_info(payments)")
@@ -466,15 +538,33 @@ class Database:
             await self.conn.commit()
             logger.info("Migrasi database: kolom chat_logs.message_id ditambahkan.")
 
-        # Field API Key DOKU tidak dipakai: hapus sisa nilainya bila pernah ada.
+        # Sisa pengaturan pembayaran online lama dibersihkan total.
         cursor = await self.conn.execute(
-            "DELETE FROM settings WHERE key = 'doku_api_key'"
+            "DELETE FROM settings WHERE key LIKE 'doku_%'"
         )
         deleted = cursor.rowcount
         await cursor.close()
         await self.conn.commit()
         if deleted:
-            logger.info("Migrasi database: baris setting doku_api_key dihapus.")
+            logger.info("Migrasi database: %s setting pembayaran lama dihapus.", deleted)
+
+        # Order lama tanpa kode unik tidak bisa diverifikasi otomatis; tandai
+        # manual review (nomor invoice tidak diubah).
+        for table in ("orders", "nokos_orders"):
+            changed = await self.conn.execute(
+                f"UPDATE {table} SET payment_status = 'manual_review', "
+                "order_status = 'manual_review', updated_at = ? "
+                "WHERE payment_status IN ('pending_payment', 'awaiting_verification') "
+                "AND pay_amount IS NULL",
+                (utc_iso(),),
+            )
+            await self.conn.commit()
+            if changed.rowcount:
+                logger.info(
+                    "Migrasi database: %s order lama tanpa kode unik ditandai "
+                    "manual_review.",
+                    changed.rowcount,
+                )
 
     async def _seed_settings(self) -> None:
         now = utc_iso()

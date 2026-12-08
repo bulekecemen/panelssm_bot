@@ -21,7 +21,7 @@ from telegram import Bot
 
 from config import FIVESIM_API_KEY
 from database import Database
-from services import channel, notify, receipts, recovery
+from services import channel, mutations, notify, receipts, recovery
 from services.nokos_api import NokosError, NokosProviderClient
 from services.orders import payment_label
 from utils.helpers import (
@@ -41,6 +41,7 @@ NOKOS_ORDER_LABELS = {
     "waiting_verification": "Menunggu Verifikasi Admin",
     "payment_rejected": "Pembayaran Ditolak",
     "payment_expired": "Kedaluwarsa",
+    "manual_review": "Manual Review Admin",
     "queued": "Siap Dibeli",
     "buying": "Sedang Membeli Nomor",
     "submission_failed": "Gagal Membeli Nomor",
@@ -173,7 +174,8 @@ async def create_order(
     """Buat invoice nokos (belum dibayar) dan kembalikan baris pesanan."""
 
     sell, cost = price_idr(cost_usd, settings)
-    timeout_minutes = int(settings.get("payment_timeout_minutes") or 120)
+    timeout_minutes = mutations.expire_minutes(settings)
+    bank = mutations.bank_config(settings)
     now = utc_iso()
     deadline = utc_iso(now_utc() + timedelta(minutes=timeout_minutes))
 
@@ -181,6 +183,9 @@ async def create_order(
     async with db.transaction() as conn:
         for _ in range(8):
             invoice = await _next_invoice(conn)
+            unique_code, pay_amount = await mutations.allocate_unique_code(
+                conn, sell, bank["code_min"], bank["code_max"]
+            )
             try:
                 cursor = await conn.execute(
                     """
@@ -188,8 +193,9 @@ async def create_order(
                         invoice, user_id, user_telegram_id, country, country_text,
                         operator, product, product_text, provider_price,
                         provider_cost, total_price, payment_status, order_status,
-                        created_at, payment_deadline, updated_at
-                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        created_at, payment_deadline, unique_code, pay_amount,
+                        payment_method, updated_at
+                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'transfer_bank', ?)
                     """,
                     (
                         invoice,
@@ -207,6 +213,8 @@ async def create_order(
                         "waiting_payment",
                         now,
                         deadline,
+                        unique_code,
+                        pay_amount,
                         now,
                     ),
                 )
@@ -222,7 +230,8 @@ async def create_order(
             (
                 int(user["telegram_id"]),
                 "nokos_order_created",
-                f"{invoice} {country}/{product}/{operator} total={sell}",
+                f"{invoice} {country}/{product}/{operator} total={sell} "
+                f"kode={unique_code} bayar={pay_amount}",
                 now,
             ),
         )
@@ -409,10 +418,16 @@ async def approve_payment(
 
 
 async def confirm_online_payment(
-    bot: Bot, db: Database, order_id: int, label: str = "DOKU Checkout"
+    bot: Bot,
+    db: Database,
+    order_id: int,
+    label: "str | None" = None,
+    mutation_id: "int | None" = None,
 ) -> "tuple[bool, str]":
-    """Tandai pesanan nokos lunas dari pembayaran online lalu beli nomor."""
+    """Tandai pesanan nokos lunas dari mutasi bank lalu beli nomor."""
 
+    if not label:
+        label = mutations.bank_label(await db.get_settings())
     now = utc_iso()
     async with db.transaction() as conn:
         cursor = await conn.execute(
@@ -433,10 +448,11 @@ async def confirm_online_payment(
 
         cursor = await conn.execute(
             "UPDATE nokos_orders SET payment_status = 'paid', order_status = 'queued', "
-            "paid_at = ?, updated_at = ?, admin_note = NULL "
+            "paid_at = ?, updated_at = ?, admin_note = NULL, "
+            "paid_mutation_id = COALESCE(?, paid_mutation_id) "
             "WHERE id = ? AND payment_status IN "
             "('pending_payment', 'awaiting_verification')",
-            (now, now, order_id),
+            (now, now, mutation_id, order_id),
         )
         if cursor.rowcount != 1:
             await cursor.close()
@@ -452,8 +468,9 @@ async def confirm_online_payment(
             "INSERT INTO audit_log(actor_id, action, detail, created_at) VALUES(?, ?, ?, ?)",
             (
                 order["user_telegram_id"],
-                "nokos_payment_online",
-                f"{order['invoice']} via {label} total={order['total_price']}",
+                "nokos_payment_bank",
+                f"{order['invoice']} via {label} nominal={order.get('pay_amount')} "
+                f"mutasi={mutation_id}",
                 now,
             ),
         )
@@ -475,20 +492,20 @@ async def confirm_online_payment(
     )
     await notify.notify_admins(
         bot,
-        "💳 <b>Pembayaran Online Nokos Diterima</b>\n\n"
+        "💳 <b>Pembayaran Transfer Nokos Diterima</b>\n\n"
         f"Invoice: <code>{esc(order['invoice'])}</code>\n"
-        f"Total: <b>{format_rupiah(order['total_price'])}</b>\n"
+        f"Nominal: <b>{format_rupiah(order.get('pay_amount') or order['total_price'])}</b>\n"
         f"Metode: {esc(label)}",
     )
     await channel.notify(
         bot,
         db,
         "payments",
-        "✅ <b>Pembayaran Online Nokos Diterima</b>\n\n"
+        "✅ <b>Pembayaran Transfer Nokos Diterima</b>\n\n"
         f"Invoice: <code>{esc(order['invoice'])}</code>\n"
-        f"Total: <b>{format_rupiah(order['total_price'])}</b>\n"
+        f"Nominal: <b>{format_rupiah(order.get('pay_amount') or order['total_price'])}</b>\n"
         f"Metode: {esc(label)}",
-        event_key=f"chan:nks-online:{order['invoice']}",
+        event_key=f"chan:nks-transfer:{order['invoice']}",
     )
 
     await _issue_receipt_safe(bot, db, order_id)
@@ -1120,6 +1137,39 @@ async def cancel_order(
         event_key=f"chan:nks-canceled:{order['invoice']}",
     )
     return True, "Pesanan nokos dibatalkan."
+
+
+async def cancel_by_user(
+    bot: Bot, db: Database, order_id: int, telegram_id: int
+) -> "tuple[bool, str]":
+    """Pembeli membatalkan order nokos yang belum dibayar."""
+
+    order = await db.fetchone(
+        "SELECT * FROM nokos_orders WHERE id = ? AND user_telegram_id = ?",
+        (int(order_id), int(telegram_id)),
+    )
+    if order is None:
+        return False, "Pesanan nokos tidak ditemukan."
+    changed = await db.execute(
+        "UPDATE nokos_orders SET payment_status = 'canceled', "
+        "order_status = 'canceled', updated_at = ? "
+        "WHERE id = ? AND payment_status = 'pending_payment'",
+        (utc_iso(), int(order_id)),
+    )
+    if changed != 1:
+        return False, (
+            f"Order tidak bisa dibatalkan (status {payment_label(order['payment_status'])})."
+        )
+    await db.audit(telegram_id, "nokos_canceled_buyer", order["invoice"])
+    await channel.notify(
+        bot,
+        db,
+        "orders",
+        "⛔ <b>Order Nokos Dibatalkan Pembeli</b>\n\n"
+        f"Invoice: <code>{esc(order['invoice'])}</code>",
+        event_key=f"chan:nks-buyercancel:{order['invoice']}",
+    )
+    return True, "Order nokos dibatalkan. Kode unik dilepas untuk order lain."
 
 
 # ------------------------------------------------------------------- expiry

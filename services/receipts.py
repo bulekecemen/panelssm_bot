@@ -747,7 +747,7 @@ async def _load_order(
 
 async def _method_label(db: Database, kind: str, order: Mapping[str, Any]) -> str:
     if kind == "nokos":
-        return str(order.get("method_label") or "Transfer Manual")
+        return str(order.get("method_label") or "Transfer Bank")
     row = await db.fetchone(
         "SELECT method_label FROM payments WHERE order_id = ? "
         "ORDER BY id DESC LIMIT 1",
@@ -755,7 +755,7 @@ async def _method_label(db: Database, kind: str, order: Mapping[str, Any]) -> st
     )
     if row and row.get("method_label"):
         return str(row["method_label"])
-    return "Transfer Manual"
+    return "Transfer Bank"
 
 
 async def _buyer_name(db: Database, telegram_id: Any) -> str:

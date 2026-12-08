@@ -18,7 +18,7 @@ import aiosqlite
 from telegram import Bot
 
 from database import Database
-from services import channel, notify, pricing, receipts, recovery
+from services import channel, mutations, notify, pricing, receipts, recovery
 from services.smm_api import ProviderError, get_adapter
 from utils.helpers import (
     LOCAL_TZ,
@@ -37,6 +37,8 @@ PAYMENT_LABELS = {
     "rejected": "Pembayaran Ditolak",
     "expired": "Kedaluwarsa",
     "paid": "Pembayaran Diterima",
+    "canceled": "Dibatalkan Pembeli",
+    "manual_review": "Manual Review Admin",
 }
 
 ORDER_LABELS = {
@@ -91,6 +93,8 @@ def order_progress(payment_status: Any, order_status: Any) -> str:
     os_ = str(order_status or "")
     if ps == "expired" or os_ in ("payment_expired",):
         return "❌ Kedaluwarsa"
+    if ps == "manual_review" or os_ == "manual_review":
+        return "⚠️ Manual review admin"
     if ps == "rejected" or os_ in ("payment_rejected",):
         return "❌ Pembayaran ditolak"
     if os_ == "canceled":
@@ -171,7 +175,8 @@ async def create_order(
     unit_price = pricing.service_unit_price(service, settings)
     total = pricing.order_total(unit_price, quantity)
     cost = pricing.provider_cost(service["provider_rate"], quantity)
-    timeout_minutes = int(settings.get("payment_timeout_minutes") or 120)
+    timeout_minutes = mutations.expire_minutes(settings)
+    bank = mutations.bank_config(settings)
     now = utc_iso()
     deadline = utc_iso(now_utc() + timedelta(minutes=timeout_minutes))
 
@@ -179,6 +184,9 @@ async def create_order(
     async with db.transaction() as conn:
         for _ in range(8):
             invoice = await _next_invoice(conn)
+            unique_code, pay_amount = await mutations.allocate_unique_code(
+                conn, total, bank["code_min"], bank["code_max"]
+            )
             try:
                 cursor = await conn.execute(
                     """
@@ -187,8 +195,8 @@ async def create_order(
                         provider_service_id, service_name, target, quantity,
                         provider_rate, provider_cost, unit_price, total_price,
                         payment_status, order_status, created_at, payment_deadline,
-                        updated_at
-                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        unique_code, pay_amount, payment_method, updated_at
+                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'transfer_bank', ?)
                     """,
                     (
                         invoice,
@@ -208,6 +216,8 @@ async def create_order(
                         "waiting_payment",
                         now,
                         deadline,
+                        unique_code,
+                        pay_amount,
                         now,
                     ),
                 )
@@ -223,7 +233,8 @@ async def create_order(
             (
                 int(user["telegram_id"]),
                 "order_created",
-                f"{invoice} service={service['id']} qty={quantity} total={total}",
+                f"{invoice} service={service['id']} qty={quantity} total={total} "
+                f"kode={unique_code} bayar={pay_amount}",
                 now,
             ),
         )
@@ -414,14 +425,20 @@ async def approve_payment(bot: Bot, db: Database, order_id: int, admin_id: int) 
 
 
 async def confirm_online_payment(
-    bot: Bot, db: Database, order_id: int, label: str = "DOKU Checkout"
+    bot: Bot,
+    db: Database,
+    order_id: int,
+    label: "str | None" = None,
+    mutation_id: "int | None" = None,
 ) -> "tuple[bool, str]":
-    """Tandai pesanan lunas dari pembayaran online, lalu kirim ke provider.
+    """Tandai pesanan lunas dari mutasi bank, lalu kirim ke provider.
 
-    Dipakai oleh sinkronisasi status DOKU. Klaim dilakukan dengan UPDATE
-    bersyarat sehingga tidak mungkin memproses satu invoice dua kali.
+    Klaim dilakukan dengan UPDATE bersyarat sehingga satu invoice tidak
+    mungkin diproses dua kali walau mutasi/CSV yang sama diterima berulang.
     """
 
+    if not label:
+        label = mutations.bank_label(await db.get_settings())
     now = utc_iso()
     async with db.transaction() as conn:
         cursor = await conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,))
@@ -442,10 +459,11 @@ async def confirm_online_payment(
         # supaya satu invoice tidak diverifikasi dua kali.
         cursor = await conn.execute(
             "UPDATE orders SET payment_status = 'paid', order_status = 'queued', "
-            "paid_at = ?, updated_at = ?, admin_note = NULL "
+            "paid_at = ?, updated_at = ?, admin_note = NULL, "
+            "paid_mutation_id = COALESCE(?, paid_mutation_id) "
             "WHERE id = ? AND payment_status IN "
             "('pending_payment', 'awaiting_verification')",
-            (now, now, order_id),
+            (now, now, mutation_id, order_id),
         )
         if cursor.rowcount != 1:
             await cursor.close()
@@ -455,31 +473,32 @@ async def confirm_online_payment(
         await conn.execute(
             "UPDATE payments SET status = 'verified', reviewed_at = ?, "
             "note = ? WHERE order_id = ? AND status = 'waiting'",
-            (now, f"Digantikan pembayaran online via {label}", order_id),
+            (now, f"Digantikan pembayaran transfer via {label}", order_id),
         )
         await conn.execute(
             """
             INSERT INTO payments(
                 order_id, method_id, method_label, amount, proof_type,
                 status, submitted_at, reviewed_at, note, idempotency_key
-            ) VALUES(?, NULL, ?, ?, 'online', 'verified', ?, ?, ?, ?)
+            ) VALUES(?, NULL, ?, ?, 'transfer', 'verified', ?, ?, ?, ?)
             """,
             (
                 order_id,
                 label,
-                int(order["total_price"]),
+                int(order.get("pay_amount") or order["total_price"]),
                 now,
                 now,
-                f"Dibayar otomatis via {label}",
-                order.get("idempotency_key"),
+                f"Dibayar dari mutasi bank #{mutation_id}" if mutation_id else f"Dibayar via {label}",
+                f"mutation:{mutation_id}" if mutation_id else order.get("idempotency_key"),
             ),
         )
         await conn.execute(
             "INSERT INTO audit_log(actor_id, action, detail, created_at) VALUES(?, ?, ?, ?)",
             (
                 order["user_telegram_id"],
-                "payment_online",
-                f"{order['invoice']} via {label} total={order['total_price']}",
+                "payment_bank",
+                f"{order['invoice']} via {label} nominal={order.get('pay_amount')} "
+                f"mutasi={mutation_id}",
                 now,
             ),
         )
@@ -503,20 +522,20 @@ async def confirm_online_payment(
     )
     await notify.notify_admins(
         bot,
-        "💳 <b>Pembayaran Online Diterima</b>\n\n"
+        "💳 <b>Pembayaran Transfer Diterima</b>\n\n"
         f"Invoice: <code>{esc(order['invoice'])}</code>\n"
-        f"Total: <b>{format_rupiah(order['total_price'])}</b>\n"
+        f"Nominal: <b>{format_rupiah(order.get('pay_amount') or order['total_price'])}</b>\n"
         f"Metode: {esc(label)}",
     )
     await channel.notify(
         bot,
         db,
         "payments",
-        "✅ <b>Pembayaran Online Diterima</b>\n\n"
+        "✅ <b>Pembayaran Transfer Diterima</b>\n\n"
         f"Invoice: <code>{esc(order['invoice'])}</code>\n"
-        f"Total: <b>{format_rupiah(order['total_price'])}</b>\n"
+        f"Nominal: <b>{format_rupiah(order.get('pay_amount') or order['total_price'])}</b>\n"
         f"Metode: {esc(label)}",
-        event_key=f"chan:online:{order['invoice']}",
+        event_key=f"chan:transfer:{order['invoice']}",
     )
 
     await _issue_receipt_safe(bot, db, order_id)
@@ -1030,6 +1049,51 @@ async def cancel_order(
         event_key=f"chan:canceled:{order['invoice']}",
     )
     return True, "Pesanan dibatalkan."
+
+
+async def cancel_by_user(
+    bot: Bot, db: Database, order_id: int, telegram_id: int
+) -> "tuple[bool, str]":
+    """Pembeli membatalkan order yang belum dibayar (kode unik dilepas)."""
+
+    order = await db.fetchone(
+        "SELECT * FROM orders WHERE id = ? AND user_telegram_id = ?",
+        (int(order_id), int(telegram_id)),
+    )
+    if order is None:
+        return False, "Pesanan tidak ditemukan."
+    changed = await db.execute(
+        "UPDATE orders SET payment_status = 'canceled', order_status = 'canceled', "
+        "updated_at = ? WHERE id = ? AND payment_status = 'pending_payment'",
+        (utc_iso(), int(order_id)),
+    )
+    if changed != 1:
+        return False, (
+            f"Order tidak bisa dibatalkan (status {payment_label(order['payment_status'])})."
+        )
+    await db.audit(telegram_id, "order_canceled_buyer", order["invoice"])
+    await channel.notify(
+        bot,
+        db,
+        "orders",
+        "⛔ <b>Order Dibatalkan Pembeli</b>\n\n"
+        f"Invoice: <code>{esc(order['invoice'])}</code>",
+        event_key=f"chan:buyercancel:{order['invoice']}",
+    )
+    return True, "Order dibatalkan. Kode unik dilepas untuk order lain."
+
+
+async def create_pending_order(
+    db: Database,
+    user: Mapping[str, Any],
+    service: Mapping[str, Any],
+    quantity: int,
+    target: str,
+    settings: Mapping[str, Any],
+) -> "dict[str, Any]":
+    """Alias eksplisit untuk pembuatan order menunggu pembayaran."""
+
+    return await create_order(db, user, service, quantity, target, settings)
 
 
 async def set_order_status(

@@ -22,8 +22,7 @@ import re
 import sys
 import tempfile
 import time
-from datetime import datetime, timedelta, timezone
-from email.utils import format_datetime
+from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -35,7 +34,7 @@ from services import (  # noqa: E402
     catalog,
     channel,
     chatlog,
-    doku,
+    mutations,
     nokos as nokos_service,
     notify as notify_service,
     orders as order_service,
@@ -175,7 +174,16 @@ def _unrouted_callbacks(root: Path = ROOT) -> "list[tuple[str, str]]":
     order_actions = _actions_in(_handler_source(user_source, "cb_order"))
     nokos_actions = _actions_in(_handler_source(nokos_source, "cb_nokos"))
     catalog_prefixes = {"cat", "ig", "c", "s", "d", "buy", "srch"}
-    order_prefixes = {"co", "pm", "ck", "od", "h", "pay", "dpay", "dpayck"}
+    order_prefixes = {
+        "co",
+        "pm",
+        "ck",
+        "od",
+        "h",
+        "pay",
+        "paydone",
+        "paycancel",
+    }
 
     missing: "list[tuple[str, str]]" = []
     for callback in sorted(_keyboard_callbacks(root / "keyboards")):
@@ -728,7 +736,7 @@ async def run() -> None:
             smm_api.httpx.AsyncClient = original_client
 
         # ------------------------------------------------- anti-duplikasi update
-        print("\n[10] Anti-duplikasi update & kredensial DOKU")
+        print("\n[10] Transfer bank: kode unik & pencocokan mutasi")
         check(await db.claim_update(424242) is True, "update baru berhasil diklaim")
         check(
             await db.claim_update(424242) is False,
@@ -738,414 +746,142 @@ async def run() -> None:
         await reopened.connect()
         try:
             check(
-                await reopened.claim_update(424242) is False,
-                "dedup update bertahan setelah koneksi dibuka ulang (restart)",
-            )
-            check(
-                await reopened.claim_event("doku:INV-1:paid") is True
-                and await reopened.claim_event("doku:INV-1:paid") is False,
-                "kunci idempoten pembayaran hanya lolos sekali",
+                await reopened.claim_event("mutasi:uji:1") is True
+                and await reopened.claim_event("mutasi:uji:1") is False,
+                "kunci idempoten mutasi bertahan setelah koneksi dibuka ulang",
             )
         finally:
             await reopened.close()
 
-        timestamp_error = "Header Request-Timestamp is not in +- 60 second of now"
-        check(doku.is_timestamp_error(timestamp_error), "pesan timestamp DOKU dikenali")
+        check(mutations.parse_amount("Rp30.147") == 30147, "nominal Rp30.147 terbaca")
+        check(mutations.parse_amount("30.147,00") == 30147, "nominal 30.147,00 terbaca")
+        check(mutations.parse_amount("30147") == 30147, "nominal 30147 terbaca")
+        check(mutations.parse_amount("tidak ada") is None, "teks tanpa angka ditolak")
         check(
-            doku.credentials_accepted(400, timestamp_error) is False,
-            "jam melenceng tidak dianggap kredensial valid",
-        )
-        check(
-            doku.credentials_accepted(404, "Transaction not found") is True,
-            "404 invoice uji tetap dianggap kredensial lolos",
-        )
-        check(
-            doku.DokuClient("BRN-1", "SK-1").base_url == "https://api.doku.com",
-            "klien DOKU selalu memakai endpoint produksi",
-        )
-        channel_error = "PAYMENT CHANNEL IS INACTIVE"
-        check(
-            doku.is_channel_inactive(channel_error),
-            "penolakan kanal QRIS tidak aktif dikenali",
-        )
-        check(
-            "aktifkan layanan QRIS" in doku.credential_hint(channel_error),
-            "petunjuk aktivasi QRIS ditampilkan",
+            mutations.mask_account("1234567890") == "•••• 7890",
+            "nomor rekening disamarkan untuk channel",
         )
 
-        class _DokuResponse:
-            def __init__(self, status_code=200, payload=None, headers=None) -> None:
-                self.status_code = status_code
-                self._payload = payload or {}
-                self.headers = headers or {}
-
-            def json(self) -> dict:
-                return self._payload
-
-        class _DokuHttpStub:
-            body: "dict" = {}
-            bodies: "list[dict]" = []
-            url = ""
-            calls: "list[dict]" = []
-            responses: "list[_DokuResponse]" = []
-
-            def __init__(self, *args, **kwargs) -> None:
-                pass
-
-            async def __aenter__(self) -> "_DokuHttpStub":
-                return self
-
-            async def __aexit__(self, *exc) -> bool:
-                return False
-
-            async def _next(self, url, headers) -> "_DokuResponse":
-                _DokuHttpStub.calls.append(
-                    {"url": url, "headers": dict(headers or {})}
-                )
-                if _DokuHttpStub.responses:
-                    return _DokuHttpStub.responses.pop(0)
-                return _DokuResponse(
-                    payload={
-                        "response": {
-                            "payment": {
-                                "url": "https://doku.test/checkout",
-                                "token_id": "t",
-                                "expired_date": "20991231235959",
-                            }
-                        }
-                    }
-                )
-
-            async def post(self, url, content=None, headers=None):
-                _DokuHttpStub.url = url
-                _DokuHttpStub.body = json.loads(content or b"{}")
-                _DokuHttpStub.bodies.append(_DokuHttpStub.body)
-                return await self._next(url, headers)
-
-            async def get(self, url, headers=None):
-                return await self._next(url, headers)
-
-        doku.reset_clock()
-        original_doku_http = doku.httpx.AsyncClient
-        doku.httpx.AsyncClient = _DokuHttpStub
-        try:
-            doku_result = await doku.DokuClient("BRN-1", "SK-1").create_payment(
-                "INV1", 1000
-            )
-        finally:
-            doku.httpx.AsyncClient = original_doku_http
-        payment_body = _DokuHttpStub.bodies[-1].get("payment") or {}
-        check(
-            payment_body.get("payment_method_types")
-            == ["QRIS", "VIRTUAL_ACCOUNT_BRI"],
-            "checkout DOKU mengirim QRIS dan Virtual Account BRI",
+        csv_text = (
+            "Tanggal;Nominal;Keterangan\n"
+            "08/12/2026 08:14;30.147;TRANSFER MASUK DRAGON\n"
+            "08/12/2026 08:20;50.000;TRANSFER MASUK LAIN\n"
         )
-
-        # QRIS belum aktif (UPDATING): DOKU menolak, bot mengulang sekali hanya
-        # dengan Virtual Account BRI sehingga pembayaran tetap bisa dibuat.
-        _DokuHttpStub.bodies = []
-        _DokuHttpStub.responses = [
-            _DokuResponse(400, {"error_messages": [channel_error]})
-        ]
-        doku.httpx.AsyncClient = _DokuHttpStub
-        try:
-            fallback_result = await doku.DokuClient(
-                "BRN-1", "SK-1"
-            ).create_payment("INV0", 1000)
-        finally:
-            doku.httpx.AsyncClient = original_doku_http
+        parsed = mutations.parse_mutation_csv(csv_text)
         check(
-            len(_DokuHttpStub.bodies) == 2
-            and (_DokuHttpStub.bodies[0].get("payment") or {}).get(
-                "payment_method_types"
-            )
-            == ["QRIS", "VIRTUAL_ACCOUNT_BRI"]
-            and (_DokuHttpStub.bodies[1].get("payment") or {}).get(
-                "payment_method_types"
-            )
-            == ["VIRTUAL_ACCOUNT_BRI"],
-            "kanal tidak aktif diulang dengan Virtual Account BRI saja",
+            len(parsed) == 2 and parsed[0]["amount"] == 30147,
+            "parser CSV membaca dua mutasi valid",
+        )
+        check(parsed[1]["source"] == "csv_import", "sumber mutasi CSV ditandai")
+
+        sms_rows = mutations.parse_mutation_sms(
+            "BCA: Kredit Rp30.147 ke rekening 1234567890 pada 08/12/2026 08:14"
         )
         check(
-            fallback_result["url"] == "https://doku.test/checkout",
-            "pembayaran tetap dibuat lewat Virtual Account BRI",
+            len(sms_rows) == 1 and sms_rows[0]["amount"] == 30147,
+            "parser SMS mutasi masuk membaca nominal",
         )
-        check(
-            _DokuHttpStub.url == "https://api.doku.com/checkout/v1/payment",
-            "request checkout diarahkan ke endpoint produksi",
-        )
-        check(
-            doku_result["url"] == "https://doku.test/checkout",
-            "URL pembayaran dibaca dari respons DOKU",
-        )
-
-        # Jam perangkat melenceng 5 menit: DOKU menolak, bot membaca header
-        # Date, mengoreksi timestamp, lalu mengulang request sekali.
-        server_now = datetime.now(timezone.utc) + timedelta(seconds=300)
-        _DokuHttpStub.calls = []
-        _DokuHttpStub.responses = [
-            _DokuResponse(
-                400,
-                {"error_messages": [timestamp_error]},
-                {"date": format_datetime(server_now, usegmt=True)},
-            ),
-            _DokuResponse(
-                payload={
-                    "response": {
-                        "payment": {
-                            "url": "https://doku.test/qris",
-                            "expired_date": "20991231235959",
-                        }
-                    }
-                }
-            ),
-        ]
-        doku.httpx.AsyncClient = _DokuHttpStub
-        try:
-            skew_result = await doku.DokuClient("BRN-1", "SK-1").create_payment(
-                "INV2", 1000
-            )
-        finally:
-            doku.httpx.AsyncClient = original_doku_http
-        check(
-            len(_DokuHttpStub.calls) == 2,
-            "request DOKU diulang setelah jam dikoreksi",
-        )
-        sent_timestamp = _DokuHttpStub.calls[-1]["headers"].get("Request-Timestamp")
-        sent_dt = datetime.strptime(
-            str(sent_timestamp), "%Y-%m-%dT%H:%M:%SZ"
-        ).replace(tzinfo=timezone.utc)
-        check(
-            abs((sent_dt - server_now).total_seconds()) <= 5,
-            "timestamp ulang memakai jam server DOKU",
-        )
-        check(
-            skew_result["url"] == "https://doku.test/qris",
-            "pembayaran tetap berhasil setelah koreksi jam",
-        )
-        check(
-            abs(doku.clock_offset() - 300) <= 5,
-            "selisih jam tersimpan sebagai koreksi",
-        )
-        doku.reset_clock()
-        check(abs(doku.clock_offset()) < 0.001, "koreksi jam bisa direset")
-
-        _DokuHttpStub.calls = []
-        _DokuHttpStub.responses = [
-            _DokuResponse(400, {"error_messages": [channel_error]}),
-            _DokuResponse(400, {"error_messages": [channel_error]}),
-        ]
-        doku.httpx.AsyncClient = _DokuHttpStub
-        try:
-            channel_message = ""
-            try:
-                await doku.DokuClient("BRN-1", "SK-1").create_payment("INV3", 1000)
-            except doku.DokuError as exc:
-                channel_message = str(exc)
-        finally:
-            doku.httpx.AsyncClient = original_doku_http
-        check(
-            "belum aktif di akun DOKU" in channel_message
-            and channel_error in channel_message,
-            "error kanal tidak aktif diterjemahkan untuk pelanggan",
-        )
-
-        class _DokuBrokenBody:
-            status_code = 200
-            headers: "dict" = {}
-
-            def json(self) -> dict:
-                raise doku.httpx.ReadError("body terputus")
-
-        class _DokuBrokenStub:
-            def __init__(self, *args, **kwargs) -> None:
-                pass
-
-            async def __aenter__(self) -> "_DokuBrokenStub":
-                return self
-
-            async def __aexit__(self, *exc) -> bool:
-                return False
-
-            async def post(self, url, content=None, headers=None):
-                return _DokuBrokenBody()
-
-            async def get(self, url, headers=None):
-                return _DokuBrokenBody()
-
-        doku.httpx.AsyncClient = _DokuBrokenStub
-        try:
-            body_fault = ""
-            try:
-                await doku.DokuClient("BRN-1", "SK-1").create_payment("INV5", 1000)
-            except doku.DokuError as exc:
-                body_fault = str(exc)
-        finally:
-            doku.httpx.AsyncClient = original_doku_http
-        check(
-            "Tidak dapat menghubungi DOKU" in body_fault,
-            "koneksi DOKU terputus saat baca balasan jadi pesan ramah",
-        )
-
-        # --- DOKU Direct VA BRI: nomor VA dikirim di chat tanpa link --------
-        _DokuHttpStub.calls = []
-        _DokuHttpStub.bodies = []
-        _DokuHttpStub.responses = [
-            _DokuResponse(
-                payload={
-                    "order": {"invoice_number": "INV6"},
-                    "virtual_account_info": {
-                        "virtual_account_number": "1236160000000311",
-                        "how_to_pay_page": "https://doku.test/va",
-                        "expired_date": "20991231235959",
-                        "expired_date_utc": "2099-12-31T16:59:59Z",
-                    },
-                }
-            )
-        ]
-        doku.httpx.AsyncClient = _DokuHttpStub
-        try:
-            va_result = await doku.DokuClient("BRN-1", "SK-1").create_bri_va(
-                "INV6", 5000, 60, "Budi"
-            )
-        finally:
-            doku.httpx.AsyncClient = original_doku_http
-        va_body = _DokuHttpStub.bodies[-1]
-        va_info = va_body.get("virtual_account_info") or {}
-        check(
-            _DokuHttpStub.url.endswith("/bri-virtual-account/v2/payment-code"),
-            "Virtual Account BRI dibuat lewat endpoint Direct BRIVA",
-        )
-        check(
-            va_info.get("billing_type") == "FIX_BILL"
-            and va_info.get("expired_time") == 60
-            and (va_body.get("order") or {}).get("amount") == 5000,
-            "body Virtual Account BRI memakai nominal tetap dan masa berlaku",
-        )
-        check(
-            va_result["va_number"] == "1236160000000311"
-            and va_result["url"] == "https://doku.test/va",
-            "nomor Virtual Account BRI dibaca dari respons DOKU",
-        )
-        check(
-            str(va_result.get("expires_at") or "").startswith("2099-12-31"),
-            "masa berlaku Virtual Account BRI dibaca dari expired_date_utc",
-        )
-
-        class _DokuDbStub:
-            def __init__(self, settings: "dict") -> None:
-                self.settings = settings
-                self.updates: "list[tuple]" = []
-                self.audits: "list[str]" = []
-
-            async def get_settings(self) -> "dict":
-                return self.settings
-
-            async def execute(self, sql, params=()) -> None:
-                self.updates.append((sql, params))
-
-            async def audit(self, *args) -> None:
-                self.audits.append(str(args[-1]))
-
-        doku_settings = {
-            "doku_enabled": "1",
-            "doku_client_id": "BRN-1",
-            "doku_secret_key": "SK-1",
-        }
-
-        # VA langsung berhasil: nomor VA disimpan, tidak ada link Checkout.
-        va_db = _DokuDbStub(dict(doku_settings))
-        _DokuHttpStub.bodies = []
-        _DokuHttpStub.responses = [
-            _DokuResponse(
-                payload={
-                    "virtual_account_info": {
-                        "virtual_account_number": "1900600000000046",
-                        "expired_date": "20991231235959",
-                    }
-                }
-            )
-        ]
-        doku.httpx.AsyncClient = _DokuHttpStub
-        try:
-            online_result = await doku.create_online_payment(
-                va_db, "orders", {"id": 7, "invoice": "INV-7", "total_price": 5000}
-            )
-        finally:
-            doku.httpx.AsyncClient = original_doku_http
-        saved_sql = va_db.updates[-1][0] if va_db.updates else ""
-        check(
-            online_result["va_number"] == "1900600000000046"
-            and "payment_va" in saved_sql
-            and "payment_url" not in saved_sql,
-            "nomor VA BRI disimpan ke pesanan tanpa membuat link",
-        )
-
-        # Layanan BRIVA Direct API belum aktif: otomatis pindah ke link Checkout.
-        fallback_db = _DokuDbStub(dict(doku_settings))
-        _DokuHttpStub.calls = []
-        _DokuHttpStub.responses = [
-            _DokuResponse(
-                400, {"error_messages": ["VIRTUAL ACCOUNT SERVICE IS INACTIVE"]}
-            ),
-            _DokuResponse(
-                payload={
-                    "response": {
-                        "payment": {
-                            "url": "https://doku.test/checkout",
-                            "expired_date": "20991231235959",
-                        }
-                    }
-                }
-            ),
-        ]
-        doku.httpx.AsyncClient = _DokuHttpStub
-        try:
-            fallback_online = await doku.create_online_payment(
-                fallback_db,
-                "orders",
-                {"id": 8, "invoice": "INV-8", "total_price": 7000},
-            )
-        finally:
-            doku.httpx.AsyncClient = original_doku_http
-        urls = [call["url"] for call in _DokuHttpStub.calls]
-        fallback_sql = fallback_db.updates[-1][0] if fallback_db.updates else ""
-        check(
-            len(urls) == 2
-            and urls[0].endswith("/bri-virtual-account/v2/payment-code")
-            and urls[1].endswith("/checkout/v1/payment"),
-            "layanan BRIVA belum aktif otomatis dialihkan ke Checkout",
-        )
-        check(
-            fallback_online["url"] == "https://doku.test/checkout"
-            and not fallback_online.get("va_number")
-            and "payment_url" in fallback_sql,
-            "link Checkout dipakai saat nomor VA BRI tidak bisa dibuat",
-        )
-
-        # Nomor VA yang masih berlaku dipakai ulang tanpa request baru.
-        reuse_db = _DokuDbStub({})
-        _DokuHttpStub.calls = []
-        reused = await doku.create_online_payment(
-            reuse_db,
-            "orders",
+        webhook_rows = mutations.parse_mutation_webhook(
             {
-                "id": 9,
-                "invoice": "INV-9",
-                "total_price": 5000,
-                "payment_va": "1900600000000099",
-                "payment_channel": "BRI VA",
-                "payment_expires_at": utc_iso(
-                    datetime.now(timezone.utc) + timedelta(minutes=30)
-                ),
-            },
+                "amount": 30147,
+                "note": "TRANSFER",
+                "created_at": "2026-12-08T08:14:00+07:00",
+            }
         )
         check(
-            reused["reused"] is True
-            and reused["va_number"] == "1900600000000099"
-            and not _DokuHttpStub.calls
-            and not reuse_db.updates,
-            "nomor VA BRI yang masih berlaku dipakai ulang tanpa request baru",
+            len(webhook_rows) == 1 and webhook_rows[0]["amount"] == 30147,
+            "parser webhook aggregator membaca nominal",
+        )
+        check(
+            mutations.generate_unique_code([100, 101, 102]) not in {100, 101, 102},
+            "kode unik tidak memakai kode order aktif",
+        )
+
+        now = utc_iso()
+        deadline = utc_iso(helpers.now_utc() + timedelta(minutes=30))
+        async with db.transaction() as conn:
+            code, pay_amount = await mutations.allocate_unique_code(conn, 30000, 100, 999)
+            cursor = await conn.execute(
+                """
+                INSERT INTO orders(
+                    invoice, user_id, user_telegram_id, service_id, provider_id,
+                    provider_service_id, service_name, target, quantity,
+                    provider_rate, provider_cost, unit_price, total_price,
+                    payment_status, order_status, created_at, payment_deadline,
+                    unique_code, pay_amount, payment_method, updated_at
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'transfer_bank', ?)
+                """,
+                (
+                    "INV-UJI-MUTASI",
+                    ids["user_id"],
+                    555001,
+                    ids["service_id"],
+                    ids["provider_id"],
+                    "101",
+                    "Instagram Followers Test",
+                    "@target",
+                    1000,
+                    "10000",
+                    10000,
+                    10000,
+                    30000,
+                    "pending_payment",
+                    "waiting_payment",
+                    now,
+                    deadline,
+                    code,
+                    pay_amount,
+                    now,
+                ),
+            )
+            order_id = int(cursor.lastrowid)
+        check(
+            code >= 100 and pay_amount == 30000 + code,
+            "nominal bayar = total belanja + kode unik",
+        )
+        async with db.transaction() as conn:
+            _code2, pay_amount2 = await mutations.allocate_unique_code(
+                conn, 30000, 100, 999
+            )
+        check(pay_amount2 != pay_amount, "order aktif kedua mendapat nominal berbeda")
+
+        candidates = await mutations._candidates(db, pay_amount)
+        check(
+            len(candidates) == 1 and candidates[0]["id"] == order_id,
+            "matcher menemukan order dari nominal persis",
+        )
+        check(
+            await mutations._candidates(db, pay_amount + 1) == [],
+            "nominal yang salah tidak menemukan order",
+        )
+
+        order_row = await db.fetchone("SELECT * FROM orders WHERE id = ?", (order_id,))
+        check(
+            mutations._in_window(order_row, helpers.now_utc()),
+            "mutasi di dalam jendela pembayaran diterima",
+        )
+        late_row = dict(order_row)
+        late_row["payment_deadline"] = utc_iso(helpers.now_utc() - timedelta(minutes=10))
+        check(
+            not mutations._in_window(late_row, helpers.now_utc()),
+            "mutasi lewat batas waktu tidak diterima",
+        )
+
+        unmatched_csv = (
+            "Tanggal;Nominal;Keterangan\n"
+            "08/12/2026 08:30;99.999;BUKAN MILIK SIAPA\n"
+        )
+        summary = await mutations.ingest_csv(
+            db, bot, unmatched_csv
+        )
+        check(
+            summary["received"] == 1 and summary["unmatched"] == 1,
+            "mutasi tanpa order yang cocok masuk antrean unmatched",
+        )
+        repeat = await mutations.ingest_csv(db, bot, unmatched_csv)
+        check(
+            repeat["duplicate"] == 1 and repeat["matched"] == 0,
+            "CSV yang sama diunggah ulang tidak diproses dua kali",
         )
 
         from handlers import common as common_handlers
@@ -1819,11 +1555,6 @@ async def run() -> None:
         await db.release_event(retry_key)
         await db.set_setting("channel_id", "")
 
-        recon_source = (ROOT / "services/reconciliation.py").read_text(encoding="utf-8")
-        check(
-            "\\\\n" not in recon_source,
-            "notifikasi rekonsiliasi DOKU memakai baris baru asli",
-        )
         check(
             "delete_webhook" in (ROOT / "main.py").read_text(encoding="utf-8"),
             "mode polling menghapus webhook lama agar tidak 409 Conflict",

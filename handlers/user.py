@@ -6,7 +6,7 @@ import logging
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from telegram import InlineKeyboardButton, Update
+from telegram import Update
 from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
@@ -17,7 +17,7 @@ from services import (
     catalog,
     channel,
     chatlog,
-    doku,
+    mutations,
     notify,
     orders as order_service,
     pricing,
@@ -629,8 +629,8 @@ async def handle_qty_text(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         f"Jumlah: {int(quantity):,}".replace(",", ".")
         + f"\nHarga / 1.000: {format_price(unit)}\n"
         f"<b>Total Bayar: {format_rupiah(total)}</b>\n\n"
-        f"Batas pembayaran: {settings.get('payment_timeout_minutes', '120')} menit "
-        "setelah pesanan dikonfirmasi.\n\n"
+        f"Batas pembayaran: {mutations.expire_minutes(settings)} menit "
+        "setelah pesanan dikonfirmasi (termasuk kode unik 3 digit).\n\n"
         "Tekan <b>Konfirmasi Pesanan</b> untuk membuat invoice."
     )
     await update.effective_message.reply_text(
@@ -643,47 +643,23 @@ async def handle_qty_text(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 async def _show_payment_methods(
     update: Update, context: ContextTypes.DEFAULT_TYPE, order: Mapping[str, Any]
 ) -> None:
+    """Kartu transfer bank: rekening tujuan + kode unik + nominal persis."""
+
     db = get_db(context)
-    methods = await db.fetchall(
-        "SELECT * FROM payment_methods WHERE is_active = 1 ORDER BY sort_order ASC, id ASC"
-    )
     settings = await db.get_settings()
-    online = doku.is_enabled(settings)
-    lines = [
-        "💳 <b>Pembayaran Invoice</b>",
-        "",
-        f"Invoice: <code>{esc(order['invoice'])}</code>",
-        f"Layanan: {esc(order['service_name'])}",
-        f"Total: <b>{format_rupiah(order['total_price'])}</b>",
-        f"Batas Bayar: {fmt_dt(order.get('payment_deadline'))}",
-        "",
-    ]
-    if online:
-        lines.append(
-            "⚡ <b>Bayar Online</b> tersedia — nomor Virtual Account BRI "
-            "dikirim langsung di chat (tanpa link), QRIS lewat halaman DOKU. "
-            "Pembayaran diverifikasi otomatis."
+    cfg = mutations.bank_config(settings)
+    text = mutations.payment_card_text(order, settings)
+    if not cfg["account_number"] or not cfg["account_holder"]:
+        text += (
+            "\n\n⚠️ <b>Rekening tujuan belum diisi admin.</b> Jangan transfer "
+            "dulu; hubungi admin agar rekening diisi di Panel Admin."
         )
-        lines.append("")
-    if methods:
-        lines.append("Pilih metode pembayaran di bawah ini untuk melihat detail:")
-        lines.append("\n".join(f"• {esc(m['label'])}" for m in methods))
-        lines.append("")
-        lines.append(
-            "Setelah melakukan pembayaran, kirim <b>FOTO bukti transfer</b> "
-            "ke chat ini. Pesanan diproses setelah admin memverifikasi pembayaran."
-        )
-    elif not online:
-        lines.append(
-            "⚠️ Metode pembayaran belum diatur oleh admin. "
-            "Silakan hubungi admin untuk menyelesaikan pembayaran."
-        )
-    kb = menus.payment_methods(int(order["id"]), methods, online=online)
+    kb = menus.payment_card(int(order["id"]))
     if update.callback_query:
-        await helpers.render(update.callback_query, "\n".join(lines), kb)
+        await helpers.render(update.callback_query, text, kb)
     else:
         await update.effective_message.reply_text(
-            "\n".join(lines), reply_markup=kb, parse_mode=ParseMode.HTML
+            text, reply_markup=kb, parse_mode=ParseMode.HTML
         )
 
 
@@ -812,10 +788,10 @@ async def _payment_method_detail(
     )
 
 
-async def _start_doku_payment(
+async def _mark_transfer_claimed(
     update: Update, context: ContextTypes.DEFAULT_TYPE, order_id: int
 ) -> None:
-    """Buat nomor Virtual Account BRI (atau link Checkout) dan tampilkan."""
+    """Tombol "Saya sudah transfer": antre verifikasi, bukan melunasi order."""
 
     query = update.callback_query
     db = get_db(context)
@@ -825,6 +801,13 @@ async def _start_doku_payment(
     )
     if not order:
         await helpers.safe_answer(query, "Pesanan tidak ditemukan.", True)
+        return
+    if order["payment_status"] == "awaiting_verification":
+        await helpers.safe_answer(
+            query,
+            "Pembayaranmu sudah ditandai dan menunggu mutasi rekening cocok.",
+            True,
+        )
         return
     if order["payment_status"] != "pending_payment":
         await helpers.safe_answer(
@@ -834,108 +817,42 @@ async def _start_doku_payment(
         )
         return
 
-    try:
-        result = await doku.create_online_payment(db, "orders", order)
-    except doku.DokuError as exc:
-        hint = doku.credential_hint(str(exc))
-        # Petunjuk perbaikan hanya untuk admin; pelanggan cukup melihat singkat.
-        note = (
-            f"\n\n💡 {esc(hint)}"
-            if hint and is_admin(update.effective_user.id)
-            else ""
-        )
-        await helpers.render(
-            query,
-            "❌ <b>Pembayaran online belum bisa dibuat</b>\n\n"
-            f"{esc(str(exc))}{note}\n\n"
-            "Kamu masih bisa memakai transfer manual lewat tombol di bawah.",
-            menus.back_menu("⬅️ Metode Lain", f"pay:{order_id}"),
-        )
+    settings = await db.get_settings()
+    ok, note, updated = await order_service.attach_proof(
+        db,
+        order_id,
+        {"label": mutations.bank_label(settings)},
+        None,
+        int(update.effective_chat.id),
+        None,
+        "none",
+    )
+    if not ok or updated is None:
+        await helpers.safe_answer(query, note, True)
         return
 
-    expires_at = result.get("expires_at") or order.get("payment_deadline")
-    va_number = str(result.get("va_number") or "").strip()
-    if va_number:
-        text = (
-            "⚡ <b>Pembayaran Online — Virtual Account BRI</b>\n\n"
-            f"Invoice: <code>{esc(order['invoice'])}</code>\n"
-            f"Total: <b>{format_rupiah(order['total_price'])}</b>\n"
-            f"Berlaku Sampai: {fmt_dt(expires_at)}\n\n"
-            "Nomor Virtual Account BRI:\n"
-            f"<code>{esc(va_number)}</code>\n\n"
-            "Bayar lewat ATM, Internet/Mobile Banking BRI, atau aplikasi lain "
-            "yang mendukung VA BRI dengan memasukkan nomor di atas dan nominal "
-            "<b>tepat</b> sebesar Total. Tidak perlu membuka link.\n\n"
-            "Setelah membayar, tekan <b>Cek Status</b>. Bot juga memeriksa "
-            "status otomatis setiap menit."
-        )
-        rows: "list[list[InlineKeyboardButton]]" = []
-        if result.get("url"):
-            rows.append([InlineKeyboardButton("📄 Cara Bayar", url=result["url"])])
-        rows.append([menus.btn("🔄 Cek Status", f"dpayck:{order_id}")])
-        rows.append([menus.btn("⬅️ Metode Lain", f"pay:{order_id}")])
-        await helpers.render(query, text, menus.kb(rows))
-        return
-
-    text = (
-        "⚡ <b>Pembayaran Online — DOKU</b>\n\n"
-        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
-        f"Total: <b>{format_rupiah(order['total_price'])}</b>\n"
-        f"Berlaku Sampai: {fmt_dt(expires_at)}",
-        "",
-        "Tekan <b>Bayar Sekarang</b>, lalu pilih QRIS atau Virtual Account "
-        "BRI dan selesaikan pembayaran di halaman DOKU.",
-        "",
-        "Setelah membayar, kembali ke bot lalu tekan <b>Cek Status</b>. "
-        "Bot juga memeriksa status otomatis setiap menit.",
+    await helpers.safe_answer(query, "Ditandai. Menunggu mutasi rekening.", True)
+    await notify.notify_admins(
+        context.bot,
+        "💸 <b>Pembeli Menandai Sudah Transfer</b>\n\n"
+        f"Invoice: <code>{esc(updated['invoice'])}</code>\n"
+        f"Nominal: <b>{format_rupiah(updated.get('pay_amount') or updated['total_price'])}</b>\n"
+        "Status tetap menunggu pembayaran sampai mutasi rekening cocok.",
     )
-    keyboard = menus.kb(
-        [
-            [InlineKeyboardButton("🔗 Bayar Sekarang", url=result["url"])],
-            [menus.btn("🔄 Cek Status", f"dpayck:{order_id}")],
-            [menus.btn("⬅️ Metode Lain", f"pay:{order_id}")],
-        ]
-    )
-    await helpers.render(query, "\n".join(text), keyboard)
+    await _show_order_detail(update, context, order_id)
 
 
-async def _check_doku_payment(
+async def _cancel_order_user(
     update: Update, context: ContextTypes.DEFAULT_TYPE, order_id: int
 ) -> None:
-    """Cek status DOKU saat pelanggan menekan tombol Cek Status."""
+    """Pembeli membatalkan order yang belum dibayar."""
 
     query = update.callback_query
     db = get_db(context)
-    order = await db.fetchone(
-        "SELECT * FROM orders WHERE id = ? AND user_telegram_id = ?",
-        (order_id, int(update.effective_user.id)),
+    ok, message = await order_service.cancel_by_user(
+        context.bot, db, order_id, int(update.effective_user.id)
     )
-    if not order:
-        await helpers.safe_answer(query, "Pesanan tidak ditemukan.", True)
-        return
-
-    try:
-        result = await doku.check_payment(db, order)
-    except doku.DokuError as exc:
-        await helpers.safe_answer(query, str(exc), True)
-        return
-
-    status = str(result.get("status") or "UNKNOWN")
-    if status in doku.PAID_STATUSES:
-        paid_amount = result.get("amount")
-        if paid_amount is not None and int(paid_amount) != int(order["total_price"]):
-            await helpers.safe_answer(
-                query, "Nominal pembayaran tidak sesuai. Hubungi admin.", True
-            )
-            return
-        ok, message = await order_service.confirm_online_payment(
-            context.bot, db, order_id, str(order.get("payment_channel") or "DOKU")
-        )
-        await helpers.safe_answer(query, message, True)
-        await _show_order_detail(update, context, order_id)
-        return
-
-    await helpers.safe_answer(query, f"Status DOKU: {status or 'PENDING'}. Belum lunas.", True)
+    await helpers.safe_answer(query, message, show_alert=not ok)
     await _show_order_detail(update, context, order_id)
 
 
@@ -1163,9 +1080,15 @@ def order_detail_text(order: Mapping[str, Any], has_proof: bool = False) -> str:
         f"Jumlah: {int(order['quantity']):,}".replace(",", "."),
         f"Harga / 1.000: {format_price(order['unit_price'])}",
         f"Total Pembayaran: <b>{format_rupiah(order['total_price'])}</b>",
+    ]
+    if order.get("pay_amount"):
+        lines.append(f"Nominal Transfer: <b>{format_rupiah(order['pay_amount'])}</b>")
+    lines.extend(
+        [
         f"Tanggal Transaksi: {fmt_dt(order['created_at'])}",
         f"Status Pembayaran: <b>{payment_label(order['payment_status'])}</b>",
-    ]
+        ]
+    )
     if order.get("payment_deadline") and order["payment_status"] == "pending_payment":
         lines.append(f"Batas Bayar: {fmt_dt(order['payment_deadline'])}")
     if order.get("paid_at"):
@@ -1471,14 +1394,12 @@ async def cb_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await _confirm_order(update, context, int(parts[1]))
         return
 
-    if action == "dpay" and len(parts) >= 2 and parts[1].isdigit():
-        await helpers.safe_answer(query, "Menyiapkan pembayaran…")
-        await _start_doku_payment(update, context, int(parts[1]))
+    if action == "paydone" and len(parts) >= 2 and parts[1].isdigit():
+        await _mark_transfer_claimed(update, context, int(parts[1]))
         return
 
-    if action == "dpayck" and len(parts) >= 2 and parts[1].isdigit():
-        await helpers.safe_answer(query, "Memeriksa pembayaran…")
-        await _check_doku_payment(update, context, int(parts[1]))
+    if action == "paycancel" and len(parts) >= 2 and parts[1].isdigit():
+        await _cancel_order_user(update, context, int(parts[1]))
         return
 
     await helpers.safe_answer(query)

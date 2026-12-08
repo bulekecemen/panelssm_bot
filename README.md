@@ -28,7 +28,7 @@ Bot Telegram profesional untuk berjualan layanan **SMM Panel** (followers, likes
 18. [Pengujian](#18-pengujian)
 19. [Troubleshooting](#19-troubleshooting)
 20. [Layanan Nokos (Nomor Virtual)](#20-layanan-nokos-nomor-virtual)
-21. [Pembayaran Online DOKU (VA BRI & QRIS)](#21-pembayaran-online-doku-va-bri--qris-opsional)
+21. [Pembayaran Transfer Bank + Kode Unik](#21-pembayaran-transfer-bank-pribadi--kode-unik)
 22. [Struk Pembelian, Channel Telegram & Kelola Riwayat Chat](#22-struk-pembelian-channel-telegram--kelola-riwayat-chat)
 
 ---
@@ -339,14 +339,14 @@ Service memakai `Restart=always`, sehingga bot otomatis hidup lagi setelah crash
 | `LOG_LEVEL` | — | `INFO` | `DEBUG` untuk diagnosis |
 | `DEFAULT_MARKUP_PERCENT` | — | `20` | Markup awal saat database pertama dibuat |
 | `DEFAULT_MARKUP_FIXED` | — | `0` | Markup nominal awal |
-| `PAYMENT_TIMEOUT_MINUTES` | — | `120` | Batas bayar awal (menit) |
+| `PAYMENT_EXPIRE_MINUTES` | — | `30` | Masa berlaku nominal berkode (menit) |
 | `STATUS_SYNC_INTERVAL` | — | `300` | Interval cek status ke provider (detik) |
 | `HTTP_TIMEOUT` | — | `30` | Timeout request API provider |
 | `BACKUP_INTERVAL_HOURS` | — | `24` | Interval backup otomatis |
 | `BACKUP_KEEP` | — | `14` | Jumlah file backup yang disimpan |
 | `MENU_BANNER` | — | `assets/banner.jpg` | Banner menu utama: URL `https://`, `file_id` Telegram, atau path file lokal. Bisa juga diganti dari **Panel Admin → ⚙️ Pengaturan Bot → 🖼️ Banner Menu** (kirim foto) |
 
-**Penting:** nilai `DEFAULT_MARKUP_*`, `PAYMENT_TIMEOUT_MINUTES`, dan `STATUS_SYNC_INTERVAL` hanya dipakai saat database **pertama kali** dibuat. Setelah itu ubah melalui panel admin.
+**Penting:** nilai `DEFAULT_MARKUP_*`, `PAYMENT_EXPIRE_MINUTES`, dan `STATUS_SYNC_INTERVAL` hanya dipakai saat database **pertama kali** dibuat. Setelah itu ubah melalui panel admin.
 
 Jangan pernah membagikan isi `.env` atau meng-commit-nya (sudah masuk `.gitignore`).
 
@@ -663,9 +663,9 @@ Selalu hentikan bot sebelum menyalin file database secara manual; gunakan tombol
 ### Anti-duplikasi & satu instance
 
 - **Update Telegram**: setiap `update_id` diklaim lebih dulu di tabel `processed_updates` (grup handler `-1`). Update yang dikirim ulang Telegram, atau diterima setelah restart, langsung dihentikan sebelum handler mana pun berjalan.
-- **Pembayaran**: verifikasi memakai `UPDATE ... WHERE payment_status IN (...)` di dalam `BEGIN IMMEDIATE`, jadi satu invoice hanya diproses sekali (manual maupun DOKU).
+- **Pembayaran**: verifikasi memakai `UPDATE ... WHERE payment_status IN (...)` di dalam `BEGIN IMMEDIATE`, jadi satu invoice hanya diproses sekali (verifikasi admin maupun mutasi bank).
 - **OTP nokos**: kode hanya dinotifikasi bila berbeda dari `sms_code` terakhir yang tersimpan di pesanan.
-- **Kunci idempoten tambahan**: tabel `processed_events` menyediakan `claim_event()` untuk kunci seperti `doku:<invoice>:paid`.
+- **Kunci idempoten tambahan**: tabel `processed_events` menyediakan `claim_event()` untuk kunci seperti `mutation:<id>` sehingga satu mutasi tidak pernah melunasi dua order.
 - **Satu instance**: `main.py` mengambil lock `data/bot.lock`; bila masih dipegang proses lain, bot berhenti dengan pesan jelas alih-alih polling ganda.
 - Catatan update lebih tua dari 7 hari dibersihkan otomatis oleh job harian `cleanup_updates`.
 
@@ -712,7 +712,7 @@ Hasil pada build ini: **187 pemeriksaan lulus**, mencakup:
 - struk, cek status, cek SMS, dan tombol Selesai hanya diproses untuk **pemilik pesanan** (callback ID palsu ditolak);
 - klaim notifikasi channel dilepas saat pengiriman gagal sehingga bisa dicoba ulang, dan tidak dikirim ganda saat berhasil;
 - draft pesanan diklaim sebelum invoice dibuat sehingga dua ketukan beruntun tidak membuat dua invoice;
-- notifikasi rekonsiliasi DOKU memakai baris baru asli (bukan `\n` literal);
+- idempotensi mutasi bank: satu mutasi hanya melunasi satu order, CSV/payload yang diunggah ulang dilewati;
 - mode polling menghapus webhook lama lebih dulu agar tidak gagal `409 Conflict`;
 - pesanan berbayar yang macet di `submitting` (SMM) atau `buying` (nokos) karena proses berhenti saat memanggil provider ditandai gagal-kirim setelah 15 menit, admin diberi tahu untuk memeriksa panel provider lebih dulu, tidak ada pengiriman/pembelian ulang otomatis, dan hasil provider yang datang terlambat tetap disimpan agar pesanan tidak dikirim/beli dobel (mekanismenya dipusatkan di `services/recovery.py`);
 - pesanan hasil pemulihan yang ternyata **sudah ada** di provider bisa diisi ID pesanan/nomor-nya dari Panel Admin (tombol **Isi ID Provider** di detail pesanan SMM, **Isi ID Provider** di detail nokos); ID yang tersimpan membuat tombol kirim/beli ulang hilang sehingga pesanan tidak dobel, dengan validasi format, audit log, dan notifikasi pelanggan;
@@ -735,13 +735,14 @@ Selain itu sudah diverifikasi: seluruh file berhasil dikompilasi, semua modul da
 | Harga tidak berubah | Lakukan sinkron layanan; markup admin tidak ditimpa sync. |
 | Pelanggan tidak bisa bayar | Pastikan minimal satu metode pembayaran aktif. |
 | Alert `Error bot: NetworkError: httpx.ReadError` | Gangguan koneksi Telegram sesaat, bukan bug bot. Sejak versi terbaru error ini hanya dicatat di log (tidak lagi dikirim sebagai alert admin). Bila berulang, cek koneksi/DNS server dan `HTTP_TIMEOUT`. |
-| `Tidak dapat menghubungi DOKU` | Koneksi ke `api.doku.com` terputus/timeout. Coba lagi; bila terus terjadi, cek DNS/firewall server. |
+| Mutasi tidak pernah cocok | Cek nominal (total + kode) dan sumber mutasi di panel. Dengan `csv_import`, unggah CSV terbaru lewat `/unggah_mutasi` lalu lihat `/mutasi`. |
+| Webhook mutasi menolak request | `WEBHOOK_TOKEN` di `.env` harus sama dengan token di URL aggregator; endpoint hanya menerima `POST /mutasi?token=...`. |
 | `database is locked` | Jangan buka database dengan tool lain saat bot berjalan; gunakan fitur backup. |
 | Gambar QRIS tidak muncul | `file_id` hanya valid untuk bot yang sama; upload ulang gambar setelah mengganti token. |
 | Bot mati setelah keluar Termux | Gunakan `termux-wake-lock`, tmux, dan nonaktifkan optimasi baterai; lihat bagian 5.6. |
 | Service gagal start | Cek path di unit (`/opt/PENELSSMSTORE`), user `penelssm`, dan permission `logs/`. Lihat `journalctl -u penelssmstore -n 50`. |
 | `RuntimeError: There is no current event loop in thread 'MainThread'` | Terjadi di Python 3.14 karena `asyncio` tidak lagi membuat event loop otomatis. Versi terbaru `main.py` sudah membuat loop sebelum `run_polling()`; pastikan file `main.py` paling baru, lalu jalankan ulang. |
-| `TypeError: '>' not supported between instances of 'str' and 'int'` saat start | Nilai angka di `.env` (`BACKUP_INTERVAL_HOURS`, `STATUS_SYNC_INTERVAL`, `PAYMENT_TIMEOUT_MINUTES`, `HTTP_TIMEOUT`, `BACKUP_KEEP`) dulu dibaca sebagai teks. Versi terbaru `config.py` membacanya sebagai angka dan memakai nilai default bila isian tidak valid; `git pull` lalu jalankan ulang. |
+| `TypeError: '>' not supported between instances of 'str' and 'int'` saat start | Nilai angka di `.env` (`BACKUP_INTERVAL_HOURS`, `STATUS_SYNC_INTERVAL`, `PAYMENT_EXPIRE_MINUTES`, `HTTP_TIMEOUT`, `BACKUP_KEEP`) dulu dibaca sebagai teks. Versi terbaru `config.py` membacanya sebagai angka dan memakai nilai default bila isian tidak valid; `git pull` lalu jalankan ulang. |
 
 ---
 
@@ -785,240 +786,196 @@ Semua pengaturan di atas dapat diubah dari **Panel Admin → Pengaturan Bot →
 > Pastikan saldo akun provider mencukupi. Jika saldo habis atau nomor sedang kosong,
 > pembelian gagal dan admin dapat mencoba ulang dari detail pesanan nokos.
 
-## 21. Pembayaran Online DOKU (VA BRI & QRIS) (Opsional)
+## 21. Pembayaran Transfer Bank Pribadi + Kode Unik
 
-Selain transfer manual, bot bisa menerima pembayaran otomatis lewat DOKU.
-Secara default bot membuat **nomor Virtual Account BRI langsung** melalui
-[DOKU Direct BRIVA](https://jokul.doku.com/docs/docs/jokul-direct/virtual-account/bri-va-guide)
-(`POST /bri-virtual-account/v2/payment-code`) dan mengirim nomornya di chat,
-jadi pelanggan **tidak perlu membuka link**. Bila layanan BRIVA Direct API belum
-aktif/ditolak DOKU, bot otomatis membuat
-[DOKU Checkout](https://docs.doku.com/accept-payments/integration-tools/doku-checkout)
-(`POST /checkout/v1/payment`, kanal **QRIS** dan **Virtual Account BRI**) dan
-menampilkan tombol **🔗 Bayar Sekarang** sebagai cadangan. Bot **hanya
-memanggil endpoint produksi** `https://api.doku.com` — tidak ada mode sandbox dan
-tidak ada pilihan environment. Alur manual tetap tersedia sebagai cadangan.
+> **DOKU sudah tidak dipakai.** Kredensial, endpoint, tombol, job sinkronisasi,
+> dan rekonsiliasi pembayaran online lama sudah dihapus dari kode. Metode resmi
+> sekarang adalah **transfer ke rekening bank pribadi pemilik toko** dengan
+> kode unik nominal. Catatan ini disimpan sebagai riwayat perubahan.
 
-### Cara mengaktifkan
+### 21.1 Konsep inti
 
-1. Pastikan akun merchant DOKU **produksi** sudah aktif dan DOKU Checkout sudah
-   diaktifkan di <https://dashboard.doku.com>.
-2. Buka **Settings → Account → API Keys**, klik **Reveal Key**, masukkan OTP email,
-   lalu salin **Client ID** dan **Secret Key** (Secret hanya tampil 30 detik).
-3. Di bot: **Panel Admin → ⚙️ Pengaturan Bot**:
-   - **🆔 Client ID DOKU** — tempel Client ID (`BRN-…`).
-   - **🗝️ Secret Key DOKU** — tempel Secret Key (`SK-…`).
-   - **⚡ DOKU Aktif/Nonaktif** — `1` untuk mengaktifkan.
+- Setiap order yang menunggu pembayaran mendapat **kode unik 3 digit acak**
+  (100–999). Nominal bayar = total belanja + kode unik.
+  Contoh: total **Rp30.000** → transfer **Rp30.147**.
+- Kode unik diambil di dalam transaksi `BEGIN IMMEDIATE` dan dicek terhadap
+  semua order aktif (SMM & nokos), jadi dua order tidak mungkin memakai
+  nominal yang sama.
+- Nominal berkode berlaku **30 menit** (bisa diubah di `.env` atau panel
+  admin). Lewat batas waktu order menjadi `expired`, kode otomatis bebas, dan
+  pembeli harus membuat order baru.
+- Status lunas **hanya** berasal dari mutasi rekening yang nominalnya persis
+  cocok. Screenshot bukti transfer hanya pelengkap dan tidak pernah melunasi
+  order.
 
-Client ID dan Secret Key punya tombol dan kolom sendiri-sendiri
-(`doku_client_id`, `doku_secret_key`): tekan tombolnya, tempel nilainya, bot
-menyimpan lalu menghapus pesan itu. Tidak perlu mengetik gabungan seperti
-`Client ID|Secret` dalam satu pesan.
+### 21.2 Konfigurasi `.env`
 
-Halaman **API Keys** di dashboard DOKU menampilkan lebih dari dua nilai. Hanya
-dua yang dipakai bot:
+```env
+BANK_NAME=BCA
+BANK_ACCOUNT_NUMBER=1234567890
+BANK_ACCOUNT_HOLDER=NAMA_SESUAI_BUKU_REKENING
+PAYMENT_EXPIRE_MINUTES=30
+UNIQUE_CODE_MIN=100
+UNIQUE_CODE_MAX=999
 
-| Yang tampil di halaman API Keys | Dipakai bot? | Diisi ke |
-| --- | --- | --- |
-| **Client ID** (`BRN-…`) | Ya | 🆔 **Client ID DOKU** |
-| **Secret Key** (`SK-…`) | Ya, untuk membuat signature | 🗝️ **Secret Key DOKU** |
-| **API Key** (`doku_key_…`) | Tidak | — dipakai DOKU untuk Basic Auth di API lain, bukan Checkout |
-| **DOKU Public Key** / **Merchant Public Key** | Tidak | — hanya untuk memverifikasi notifikasi/webhook, sedangkan bot memakai polling |
+# csv_import | webhook_aggregator | sms_forwarder
+MUTATION_PROVIDER=csv_import
 
-Karena itu panel bot hanya punya dua kolom kredensial DOKU; nilai API Key dan
-public key tidak perlu disalin ke mana pun.
+# Wajib untuk webhook_aggregator / sms_forwarder
+WEBHOOK_TOKEN=ganti-token-panjang-acak
+MUTATION_WEBHOOK_HOST=0.0.0.0
+MUTATION_WEBHOOK_PORT=8080
+```
 
-Panel menolak nilai yang jelas milik kolom lain sebelum disimpan — misalnya
-`SK-…` atau `doku_key_…` di kolom Client ID, `BRN-…` di kolom Secret Key, public
-key, atau Secret Key yang masih tersamarkan. Pesan penolakannya menyebut tombol
-yang benar, dan pesan berisi nilai itu langsung dihapus dari chat.
+Nilai rekening di `.env` hanya **bawaan awal**. Setelah bot berjalan, semuanya
+dapat diubah dari panel admin (tersimpan di tabel `settings`, menang atas
+`.env`).
 
-> Pesan yang berisi **Client ID** atau **Secret Key** langsung dihapus bot dari
-> riwayat chat setelah disimpan, dan nilainya tidak pernah ditampilkan lagi di
-> layar pengaturan — hanya status **Tersimpan ✅**. Kalau perlu mengganti, tekan
-> tombolnya lagi dan tempel nilai baru.
->
-> Tombol **🗑️ Hapus Kredensial DOKU** mengosongkan Client ID dan Secret Key
-> sekaligus setelah konfirmasi, lalu menampilkan tombol untuk mengisi pasangan
-> kredensial baru. Selama salah satu nilai kosong, ⚡ Bayar Online otomatis
-> nonaktif sampai keduanya terisi lagi.
->
-> Aturan yang sama berlaku untuk **API Key/Secret Key provider** (tombol
-> **🔑 Tambah API Key** / **🗝️ Tambah Secret Key**) dan **API Key Provider**:
-> pesan berisi kunci dihapus otomatis setelah disimpan, dan konfirmasinya
-> dikirim sebagai pesan baru tanpa menampilkan nilainya.
+### 21.3 Mengubah rekening dari Panel Admin
 
-4. Buka invoice mana pun; tombol **⚡ Bayar Online (QRIS/VA BRI)** muncul di halaman
-   pembayaran SMM maupun nokos.
+**Panel Admin → 🏦 Rekening & Mutasi**:
 
-### Kalau muncul `Invalid Client-Id`
+- **Nama Bank**, **No. Rekening**, **Nama Pemilik Rekening**;
+- **Kode Unik Min/Max** dan **Batas Bayar (menit)**;
+- **Sumber Mutasi** (`csv_import`, `webhook_aggregator`, `sms_forwarder`);
+- **Mutasi Belum Cocok** untuk melihat antrean dan perintah `/cocokkan`.
 
-Artinya DOKU tidak mengenali nilai Client ID tersebut. Karena bot hanya memanggil
-endpoint produksi, kuncinya harus berasal dari akun produksi.
+Setelah rekening diisi, kartu pembayaran pelanggan langsung memakai rekening
+baru tanpa restart. Nomor rekening di pengaturan panel disamarkan
+(`BCA •••• 7890`); nomor lengkap hanya dikirim ke pembeli pada kartu transfer.
 
-1. **Ambil kunci dari dashboard produksi** (`dashboard.doku.com`). Client ID
-   sandbox tidak berlaku di endpoint produksi.
-2. **Salin ulang lewat tombol** **🆔 Client ID DOKU** — jangan menempel Client ID
-   dan Secret Key dalam satu pesan, dan jangan menaruh Secret Key di kolom Client ID.
-3. **Tekan ✅ Tes Kredensial DOKU**. Layar hasil menampilkan Client ID tersamarkan
-   dan jumlah karakternya, jadi Anda bisa memastikan nilai yang tersimpan benar
-   (mis. `BRN-0239-1736742088036` = 21 karakter). Client ID tersamarkan juga
-   tampil di layar **⚙️ Pengaturan Bot**.
-4. Jika tes tetap menolak, pastikan akun merchant sudah mengaktifkan DOKU
-   Checkout dan Client ID/Secret Key berasal dari akun yang sama.
+### 21.4 Kartu pembayaran pelanggan
 
-### Kalau tes menampilkan `Request-Timestamp is not in +- 60 second of now`
+Order `pending_payment` menampilkan:
 
-Ini **bukan** masalah Client ID/Secret Key: jam perangkat/server bot melenceng
-lebih dari 60 detik dari jam DOKU, sehingga DOKU menolak request sebelum
-memeriksa signature. Layar tes menampilkannya sebagai peringatan jam, bukan
-sebagai “kredensial valid”.
+```
+🏦 Transfer Bank — BCA
+No. Rekening: 1234567890
+Atas Nama: NAMA PEMILIK
+Total Belanja: Rp30.000
+Kode Unik: +147
+Nominal Transfer: Rp30.147   ← tebal
+Batas Bayar: 08/12/2026 09:00
 
-Bot sudah menangani kasus ini otomatis: setiap balasan DOKU membawa header
-`Date` (jam server DOKU). Bot menghitung selisihnya, mengoreksi
-`Request-Timestamp` untuk request berikutnya, lalu **mengulang request sekali**.
-Jadi link pembayaran dan cek status tetap bisa dibuat walau jam perangkat
-melenceng, dan layar tes menampilkan catatan berapa detik jam dikoreksi.
+Transfer persis sesuai nominal termasuk 3 digit terakhir. Jangan dibulatkan.
+Biaya transfer/admin bank ditanggung pembeli agar nominal yang masuk tetap sama.
+```
 
-Kalau peringatan ini **masih** muncul, artinya DOKU tidak mengirim header
-`Date` atau koreksi belum cukup — sinkronkan jam perangkat secara permanen:
+Tombol: **✅ Saya sudah transfer** (menandai menunggu verifikasi, **bukan**
+lunas) dan **❌ Batalkan order** (melepas kode unik).
 
-1. Sinkronkan jam: Android → Pengaturan → Tanggal & waktu → **Set time
-automatically**; VPS → `sudo timedatectl set-ntp true`.
-2. Pastikan dengan `date -u` (harus sama dengan jam UTC sekarang).
-3. Tekan **✅ Tes Kredensial DOKU** lagi — baru setelah itu status kredensial
-   bisa dipastikan.
+### 21.5 Sumber data mutasi
 
-### Kalau muncul `PAYMENT CHANNEL IS INACTIVE`
+Semua sumber memakai matcher yang sama di `services/mutations.py`.
 
-Artinya kanal yang diminta belum aktif di akun DOKU merchant. Sebelum pesan ini
-tampil, bot sudah mencoba dua jalur: **BRIVA Direct API** lebih dulu (nomor VA
-dikirim di chat) lalu **DOKU Checkout** dengan
-`payment_method_types = ["QRIS", "VIRTUAL_ACCOUNT_BRI"]`; bila DOKU menolak
-karena salah satu kanal Checkout belum aktif, request Checkout diulang sekali
-dengan `["VIRTUAL_ACCOUNT_BRI"]` saja. Pesan error ini baru muncul bila
-**Virtual Account BRI dan QRIS** sama-sama belum aktif. Ini masalah aktivasi
-layanan di sisi DOKU, bukan Client ID/Secret Key, dan tidak bisa diperbaiki dari
-kode bot.
+| Provider | Cara kerja | Kelebihan | Kekurangan |
+|---|---|---|---|
+| `csv_import` | Admin export mutasi dari mobile banking lalu kirim file CSV/TXT lewat `/unggah_mutasi` | Gratis, paling andal, tanpa server publik | Tidak real-time; harus upload berkala |
+| `webhook_aggregator` | Aggregator mutasi (Moota/sejenisnya) mengirim `POST /mutasi?token=...` | Otomatis penuh | Berbayar, butuh domain/port publik |
+| `sms_forwarder` | SMS notifikasi bank diteruskan Tasker/gateway ke `POST /sms?token=...` atau `/sms?text=...` | Cukup HP admin | Bergantung sinyal & keandalan HP |
 
-1. Buka [DOKU Dashboard](https://dashboard.doku.com) → **Settings → Service**,
-   aktifkan layanan QRIS dan/atau Virtual Account BRI
-   ([panduan resmi](https://docs.doku.com/get-started/manage-business/activate-services)).
-   Aktivasi QRIS butuh persetujuan akuisisi/acquirer, jadi statusnya bisa
-   `UPDATING` beberapa hari kerja; VA BRI biasanya langsung `ACTIVE`.
-2. Tunggu status layanan yang dipakai berubah `ACTIVE` di dashboard. Pastikan
-   juga **Checkout Page** aktif di *Setting → Checkout Page*.
-3. Tekan **✅ Tes Kredensial DOKU** untuk memastikan Client ID/Secret Key, lalu
-   buat pesanan dan coba **⚡ Bayar Online** lagi.
-4. Selama semua kanal online belum aktif, pelanggan tetap bisa membayar lewat
-   transfer manual; bot menampilkan pesan yang menjelaskan hal ini, bukan error
-   mentah DOKU.
+Endpoint webhook/SMS hanya dijalankan bila provider dipilih, memakai
+`http.server` bawaan Python (tanpa dependensi baru) pada `MUTATION_WEBHOOK_PORT`
+dengan token `WEBHOOK_TOKEN`. Payload mentah disimpan di kolom
+`mutations.raw_payload` untuk audit. Mengubah **Sumber Mutasi** dari panel
+tersimpan langsung, tetapi endpoint HTTP baru aktif setelah bot di-restart.
 
-### Cara kerja
+Contoh payload aggregator:
 
-1. Pelanggan menekan **⚡ Bayar Online** → bot memanggil
-   `POST https://api.doku.com/bri-virtual-account/v2/payment-code`
-   (`billing_type = FIX_BILL`, nominal tepat sebesar total invoice) dan
-   menampilkan **nomor Virtual Account BRI** di chat beserta tombol
-   **📄 Cara Bayar** (halaman petunjuk DOKU, opsional) dan **🔄 Cek Status**.
-2. Bila BRIVA Direct API belum aktif atau ditolak DOKU, bot otomatis memanggil
-   `POST https://api.doku.com/checkout/v1/payment` dengan
-   `payment.payment_method_types = ["QRIS", "VIRTUAL_ACCOUNT_BRI"]` dan
-   menampilkan tombol **🔗 Bayar Sekarang**. Bila DOKU menjawab
-   `PAYMENT CHANNEL IS INACTIVE` (mis. QRIS masih `UPDATING`), request Checkout
-   diulang sekali dengan `["VIRTUAL_ACCOUNT_BRI"]` saja.
-3. Pelanggan membayar lewat VA BRI atau halaman DOKU, lalu kembali ke bot.
-4. Bot memeriksa status lewat `GET /orders/v1/status/{invoice}`:
-   - otomatis setiap **60 detik** untuk invoice online yang belum lunas, dan
-   - saat pelanggan menekan **🔄 Cek Status**.
-5. Status `SUCCESS` → pembayaran ditandai `paid`, lalu pesanan langsung dikirim ke
-   provider SMM / nomor dibeli dari provider nokos. Nominal transaksi dicocokkan dengan total
-   invoice; jika berbeda, pesanan tidak diproses dan admin diberi catatan audit.
+```json
+{"amount": 30147, "note": "TRANSFER MASUK", "created_at": "2026-12-08T08:14:00+07:00"}
+```
 
-Nomor VA disimpan di kolom `orders.payment_va` / `nokos_orders.payment_va` bersama
-`payment_channel`, sehingga menekan **⚡ Bayar Online** lagi memakai nomor VA yang
-sama selama belum kedaluwarsa. Invoice yang hanya punya nomor VA tetap dipantau
-job 60 detik dan rekonsiliasi, bukan hanya invoice yang punya link Checkout.
+Contoh SMS yang diterima:
 
-**Tidak perlu webhook, domain publik, atau port terbuka.** Status diambil dengan
-polling, jadi fitur ini tetap jalan di Termux maupun Pterodactyl di balik NAT.
-DOKU menyarankan cek status minimal 60 detik setelah pembayaran; job bot memakai
-interval yang sama. Setiap putaran memeriksa **semua** invoice pending yang punya
-link DOKU, diurutkan dari yang paling lama tidak dicek (`doku_checked_at`), jadi
-invoice baru tidak menunggu giliran di belakang invoice lain, baik yang dibayar
-lewat link Checkout maupun nomor Virtual Account BRI.
+```
+BCA: Kredit Rp30.147 ke rekening 1234567890 pada 08/12/2026 08:14
+```
 
-### Checklist uji produksi
+### 21.6 Aturan pencocokan
 
-Integrasi ini memakai endpoint dan uang sungguhan. Uji dengan **nominal terkecil**
-yang diizinkan sebelum memakai nominal besar.
+Mutasi dilunasi otomatis hanya bila **semua** syarat terpenuhi:
 
-- [ ] **1. Kredensial.** Isi **🆔 Client ID DOKU** dan **🗝️ Secret Key DOKU** dari
-      `dashboard.doku.com` → Settings → API Keys (dua tombol terpisah), lalu
-      **⚡ DOKU Aktif/Nonaktif** = `1`. Layar pengaturan harus menampilkan
-      `⚡ DOKU Checkout: Aktif ✅ (Produksi)`, `🆔 Client ID DOKU: Tersimpan ✅`,
-      dan `🗝️ Secret Key DOKU: Tersimpan ✅`.
-- [ ] **1b. Tes kredensial.** Tekan **✅ Tes Kredensial DOKU**. Bot memanggil
-      Check Status API dengan nomor invoice acak, jadi tidak ada transaksi yang
-      dibuat. Hasil **valid** berarti signature diterima: DOKU boleh membalas
-      404 (invoice uji tidak ada) atau 400 yang tidak menyangkut kredensial.
-      Tes hanya menandai **ditolak** bila HTTP 401/403 atau pesan DOKU menyebut
-      Client ID/signature/API key (mis. `Invalid Client-Id`, `Invalid
-      Signature`), dan pesan aslinya ditampilkan apa adanya.
-- [ ] **2. Data layanan.** Pastikan minimal satu layanan aktif punya harga jual
-      dan ID layanan provider. Untuk nokos, cek **🧪 Tes Koneksi Provider** dan saldo
-      akun provider.
-- [ ] **3. Buat invoice.** Dari akun pelanggan: pilih kategori → layanan →
-      target/jumlah → konfirmasi. Invoice baru berstatus belum dibayar dan
-      menampilkan tombol **⚡ Bayar Online (QRIS/VA BRI)**.
-- [ ] **4. Buat pembayaran.** Tekan tombol itu; bot membalas **nomor Virtual
-      Account BRI** (bayar dengan nominal **tepat** sebesar total invoice) atau,
-      bila layanan BRIVA Direct API belum aktif, tombol **🔗 Bayar Sekarang**
-      dengan URL `doku.com`.
-- [ ] **5. Bayar.** Selesaikan pembayaran dengan nominal terkecil. Jangan
-      menutup bot; kembali ke chat.
-- [ ] **6. Konfirmasi otomatis.** Tunggu ≤ 2 menit: job 60 detik harus mengubah
-      invoice menjadi lunas dan mengirim notifikasi ke pelanggan serta admin.
-- [ ] **7. Konfirmasi manual.** Di invoice lain, tekan **🔄 Cek Status** sebelum
-      60 detik; status harus ikut berubah tanpa membuat pesanan ganda.
-- [ ] **8. Cek database.** `payment_status` = `paid`, `payment_ref` terisi,
-      `payment_va`/`payment_url` terisi sesuai jalur yang dipakai, ada baris baru
-      di tabel `payments`, dan audit `doku_va_created` atau
-      `doku_payment_created` tercatat.
-- [ ] **9. Teruskan ke provider.** `provider_order_id` terisi dan status pesanan
-      berpindah ke `pending`/`processing` (nokos: nomor benar-benar dibeli di
-      provider nokos). Kalau langkah ini gagal, cek log `submit_to_provider`/`buy_number`.
-- [ ] **10. Uji negatif.** Nominal DOKU yang berbeda dari total invoice harus
-      ditolak dan tercatat sebagai `doku_amount_mismatch`; invoice yang
-      kedaluwarsa tidak boleh dikirim ke provider; menekan **⚡ Bayar Online**
-      dua kali harus memakai link yang sama selama belum kedaluwarsa; Secret
-      yang salah harus menghasilkan pesan error dan tidak mengubah pesanan.
-- [ ] **11. Fallback manual.** Set **⚡ DOKU Aktif/Nonaktif** = `0`; tombol bayar
-      online hilang dan alur bukti transfer + verifikasi admin tetap berjalan.
+1. `amount == order pay_amount` (total + kode unik, rupiah penuh);
+2. waktu mutasi di antara `created_at` dan `payment_deadline` (toleransi 5
+   menit setelah batas waktu);
+3. belum ada order lain yang memakai kode tersebut;
+4. mutasi belum pernah dipakai (`status = terpakai`).
 
-### Pengaturan
+Hasil lain:
 
-| Pengaturan | Default | Keterangan |
+| Kondisi | Status order | Tindakan |
 |---|---|---|
-| `doku_enabled` | `0` | Aktif/nonaktif pembayaran online |
-| `doku_client_id` | kosong | Client ID dari Dashboard DOKU produksi |
-| `doku_secret_key` | kosong | Secret Key dari Dashboard DOKU produksi |
+| Nominal persis + dalam window | `dibayar` (`payment_status = paid`) | Proses layanan, struk + notifikasi DM & channel |
+| Nominal beda / kode lain / kurang / lebih | tetap `pending_payment` lalu `expired` | Tidak diproses; pembeli diminta membuat order baru |
+| Mutasi tidak ada di sumber data | tidak berubah | Masuk antrean `unmatched`, admin mencocokkan manual |
+| Mutasi cocok tetapi order sudah `expired` | `manual_review` | Tidak diproses otomatis; admin putuskan |
+| Dua mutasi untuk satu order | `paid` + `duplicate_payment` bertambah | Layanan tetap sekali; kelebihan dicatat untuk refund |
 
-Invoice yang dikirim ke DOKU adalah nomor invoice tanpa tanda hubung (mis.
-`INV-20261207-0001` → `INV202612070001`), karena DOKU membatasi 64 karakter dan
-melarang simbol untuk kanal Kartu Kredit Indonesia.
+Mutasi yang sama (file/payload diunggah ulang) tidak diproses dua kali:
+`mutations.dedupe_key` unik dan `processed_events` mengunci
+`mutation:<id>`.
 
-### Catatan biaya
+### 21.7 Perintah admin
 
-Biaya DOKU (MDR/biaya per kanal) ditanggung merchant dan **tidak boleh** dibebankan
-ke pelanggan sebagai surcharge, khususnya QRIS. Per Desember 2026: QRIS 0,7% untuk
-transaksi di atas Rp100.000 (0% + biaya proses Rp1.000 + PPN untuk transaksi
-≤ Rp100.000 pada merchant baru), Virtual Account Rp4.000 (BCA Rp4.500), e-wallet
-1,5%–4%, semuanya belum termasuk PPN. Pastikan markup layanan menutup biaya ini.
+```text
+/unggah_mutasi                 → instruksi, lalu kirim file CSV/TXT
+/mutasi                        → antrean mutasi unmatched/manual_review
+/cocokkan <id_mutasi> <id_order> → cocokkan manual (nominal wajib sama)
+```
 
-> Tidak ada mode sandbox: setiap link yang dibuat bot adalah transaksi produksi.
-> Uji dengan nominal terkecil dan pastikan nominal di halaman DOKU sama dengan
-> total invoice sebelum menyelesaikan pembayaran.
+Panel: **🏦 Rekening & Mutasi → 🧾 Mutasi Belum Cocok**.
+
+Order yang sudah `expired` lalu dicocokkan manual akan menjadi
+`manual_review`, bukan otomatis lunas.
+
+### 21.8 Export CSV dari mobile banking
+
+1. **BCA mobile** → Mutasi Rekening → pilih rentang tanggal → **Unduh/Export**
+   → CSV atau Excel (simpan sebagai CSV).
+2. **Mandiri Livin'** → Rekening → Mutasi → **Download** → CSV/PDF.
+3. **BRI BRImo** → Informasi Rekening → Mutasi → **Export** → CSV.
+4. **BNI mobile** → Rekening → Mutasi → **Unduh** → CSV.
+
+Parser menerima pemisah `,`, `;`, atau tab, serta file tanpa header dengan
+urutan **tanggal, nominal, keterangan**. Contoh:
+
+```csv
+Tanggal;Nominal;Keterangan
+08/12/2026 08:14;30.147;TRANSFER MASUK DRAGON
+08/12/2026 08:20;50.000;TRANSFER MASUK LAIN
+```
+
+Yang dianggap pembayaran hanya nominal **positif/masuk**; baris pengeluaran
+diabaikan. Format PDF belum diparse — simpan/ekspor ulang sebagai CSV.
+
+### 21.9 Skenario uji
+
+| # | Skenario | Hasil yang diharapkan |
+|---|---|---|
+| 1 | Mutasi persis Rp30.147 untuk order Rp30.000 + kode 147 | `paid`, mutasi `terpakai`, struk terkirim |
+| 2 | Mutasi Rp30.000 (tanpa kode) | tidak cocok, order tetap menunggu, masuk `unmatched` |
+| 3 | Mutasi Rp30.200 (lebih) atau Rp30.100 (kurang) | tidak cocok, tidak diproses |
+| 4 | Mutasi datang setelah 30 menit | order `expired`, mutasi `manual_review`, admin diberi tahu |
+| 5 | Dua mutasi nominal sama untuk satu order | order tetap `paid` sekali, `duplicate_payment` +1, admin diberi tahu |
+| 6 | CSV berisi dua mutasi valid sekaligus | dua order lunas dalam satu unggahan, ringkasan impor menampilkan 2 cocok |
+| 7 | CSV yang sama diunggah dua kali | unggahan kedua dihitung `duplicate`, tidak ada order kedua |
+| 8 | Tombol "Saya sudah transfer" tanpa mutasi | status `awaiting_verification`, **bukan** lunas |
+
+Uji otomatis: `python tools/selfcheck.py` (230 pemeriksaan, termasuk parser,
+kode unik, matcher, dan dedupe mutasi).
+
+### 21.10 Batasan jujur
+
+- Rekening pribadi **tidak punya API resmi bank**. Verifikasi otomatis hanya
+  mungkin lewat salah satu sumber mutasi di atas; tanpa sumber itu, keputusan
+  lunas harus manual.
+- `csv_import` bukan real-time. Pelanggan yang menekan "Saya sudah transfer"
+  tetap menunggu sampai admin mengunggah mutasi.
+- Webhook/SMS membutuhkan port yang dapat dijangkau aggregator/Tasker. Di
+  Termux tanpa IP publik, gunakan `csv_import` atau terowongan (cloudflared).
+- Jangan pernah menampilkan saldo atau mutasi milik orang lain ke pembeli;
+  notifikasi mutasi hanya dikirim ke admin.
 
 ## 22. Struk Pembelian, Channel Telegram & Kelola Riwayat Chat
 
@@ -1030,13 +987,13 @@ transaksi di atas Rp100.000 (0% + biaya proses Rp1.000 + PPN untuk transaksi
 4. Bot menampilkan kembali foto itu di chat dengan status “Menunggu Verifikasi Admin”, lalu meneruskan foto + ringkasan ke semua admin.
 5. Admin membuka **Daftar Pesanan → detail → 🖼️ Lihat Bukti Pembayaran** untuk melihat ukuran penuh, lalu memilih **Verifikasi** atau **Tolak**.
 
-Mengirim foto **tidak** otomatis melunasi invoice. Status baru berubah setelah admin menekan Verifikasi. Untuk pembayaran DOKU, status tetap diverifikasi lewat Check Status API resmi DOKU (server-to-server), bukan dari foto.
+Mengirim foto **tidak** otomatis melunasi invoice. Status lunas hanya berasal dari mutasi rekening yang nominalnya persis cocok (bagian 21); foto hanya pelengkap dan admin tetap bisa menolak.
 
 Pelanggan dapat membuka lagi bukti yang pernah dikirim lewat **detail pesanan → 🖼️ Lihat Bukti Transfer**.
 
 ### 22.2 Struk pembelian PNG
 
-Struk dibuat otomatis begitu pembayaran berstatus **lunas** (`payment_status = paid`) — tepat setelah verifikasi admin maupun konfirmasi pembayaran online (DOKU) — dan tetap dicek ulang saat pesanan selesai. Struk **tidak** dibuat untuk pesanan `pending_payment`, `canceled`, `failed`, atau kedaluwarsa.
+Struk dibuat otomatis begitu pembayaran berstatus **lunas** (`payment_status = paid`) — setelah verifikasi admin maupun pencocokan mutasi transfer bank — dan tetap dicek ulang saat pesanan selesai. Struk **tidak** dibuat untuk pesanan `pending_payment`, `canceled`, `failed`, atau kedaluwarsa.
 
 - gambar PNG potret (Pillow, lebar 760 px) di atas kertas putih bersih: logo huruf berwarna aksen ungu `#7C5CFC`, nama toko & subjudul “Toko Layanan Digital”, garis pemisah putus-putus abu-abu muda, rincian pesanan (nama layanan, jumlah, harga satuan, nominal di kanan), baris `TOTAL` tebal berwarna ungu, metode pembayaran, badge hijau `#34D399` **LUNAS**, ID pesanan, barcode dekoratif, dan footer terima kasih;
 - semua teks diambil dari database: nomor struk unik (`RCPT-YYYYMMDD-S0001` / `N0001` untuk nokos), tanggal & jam konfirmasi, nama/username pembeli, layanan, jumlah, harga, total, metode, dan status;
@@ -1187,7 +1144,7 @@ Yang dicatat adalah pesan masuk pengguna, layar/menu bot (dengan `message_id` bi
 
 ### 22.8 Batasan yang jujur
 
-- Uji langsung ke Telegram/DOKU/provider nokos membutuhkan token bot, kredensial DOKU, API key provider nokos, dan channel sungguhan; lingkungan pengembangan ini hanya memverifikasi lewat `python tools/selfcheck.py` (187 pemeriksaan) dan objek keyboard/DB, bukan aplikasi Telegram asli.
-- Pembayaran DOKU diverifikasi lewat **Check Status API** resmi (polling tiap 60 detik + tombol Cek Status). Bot ini tidak menjalankan server HTTP webhook karena dijalankan dengan polling di Termux/VPS tanpa domain publik; jangan menganggap foto bukti sebagai pengganti verifikasi DOKU.
+- Uji langsung ke Telegram/provider nokos membutuhkan token bot, API key provider, rekening nyata, dan channel sungguhan; lingkungan pengembangan ini memverifikasi lewat `python tools/selfcheck.py` (230 pemeriksaan), skrip integrasi DB, dan objek keyboard, bukan aplikasi Telegram asli.
+- Verifikasi otomatis pembayaran bergantung pada sumber mutasi (CSV/webhook/SMS). Tanpa salah satunya, rekening pribadi tidak bisa "mendengar" transfer sendiri dan admin harus memverifikasi manual. Jangan pernah menganggap screenshot sebagai pengganti data mutasi.
 - Telegram membatasi penghapusan pesan bot (48 jam). Pesan yang lebih lama tetap ada di chat pengguna meski baris database-nya sudah dihapus.
 - Perubahan channel hanya berlaku untuk transaksi **berikutnya**; struk lama yang sudah ditandai `skipped` tidak dikirim ulang ke channel baru.

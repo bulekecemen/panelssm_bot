@@ -103,6 +103,25 @@ FIVESIM_BASE_URL: str = _clean(os.getenv("FIVESIM_BASE_URL"), "https://5sim.net/
 
 PAYMENT_TIMEOUT_MINUTES: int = _env_int("PAYMENT_TIMEOUT_MINUTES", 120)
 
+# ----------------------------------------------------- transfer bank pribadi
+# Rekening tujuan transfer. Nilai ini menjadi bawaan; admin bisa mengubahnya
+# dari Panel Admin → Rekening Transfer tanpa restart bot.
+BANK_NAME: str = _clean(os.getenv("BANK_NAME"), "BCA")
+BANK_ACCOUNT_NUMBER: str = _clean(os.getenv("BANK_ACCOUNT_NUMBER"))
+BANK_ACCOUNT_HOLDER: str = _clean(os.getenv("BANK_ACCOUNT_HOLDER"))
+# Kode unik 3 digit ditambahkan ke total belanja (Rp30.000 -> Rp30.147).
+UNIQUE_CODE_MIN: int = _env_int("UNIQUE_CODE_MIN", 100)
+UNIQUE_CODE_MAX: int = _env_int("UNIQUE_CODE_MAX", 999)
+# Masa berlaku nominal berkode sebelum order kedaluwarsa.
+PAYMENT_EXPIRE_MINUTES: int = _env_int("PAYMENT_EXPIRE_MINUTES", 30)
+
+# Sumber data mutasi rekening: csv_import | webhook_aggregator | sms_forwarder.
+MUTATION_PROVIDER: str = _clean(os.getenv("MUTATION_PROVIDER"), "csv_import").lower()
+# Token wajib untuk endpoint webhook/SMS (samakan dengan aggregator/Tasker).
+MUTATION_WEBHOOK_TOKEN: str = _clean(os.getenv("WEBHOOK_TOKEN"))
+MUTATION_WEBHOOK_HOST: str = _clean(os.getenv("MUTATION_WEBHOOK_HOST"), "0.0.0.0")
+MUTATION_WEBHOOK_PORT: int = _env_int("MUTATION_WEBHOOK_PORT", 8080)
+
 # Mode webhook (opsional). Isi WEBHOOK_URL agar bot menerima update lewat HTTPS
 # (produksi). Kosong = polling (bawaan, aman untuk Pterodactyl/Termux).
 WEBHOOK_URL: str = _clean(os.getenv("WEBHOOK_URL"))
