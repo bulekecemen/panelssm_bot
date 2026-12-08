@@ -586,6 +586,7 @@ def bank_menu() -> InlineKeyboardMarkup:
                 btn("🔵 Kode Unik Max", "adm:set:k:unique_code_max", style="primary"),
             ],
             [btn("🔵 Sumber Mutasi", "adm:set:k:mutation_provider", style="primary")],
+            [btn("📱 String QRIS Statis", "adm:set:k:qris_static_payload", style="primary")],
             [btn("🧾 Mutasi Belum Cocok", "adm:mut:list", style="success")],
             [btn("⚙️ Pengaturan Bot", "adm:set", style="primary")],
         ]

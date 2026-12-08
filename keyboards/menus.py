@@ -211,12 +211,13 @@ def payment_methods(
     return kb(rows)
 
 
-def payment_card(order_id: int) -> InlineKeyboardMarkup:
-    """Tombol kartu transfer bank: tandai transfer atau batalkan order."""
+def payment_card(order_id: int, qris: bool = False) -> InlineKeyboardMarkup:
+    """Tombol kartu pembayaran: tandai sudah bayar atau batalkan order."""
 
+    done_label = "✅ Saya sudah bayar" if qris else "✅ Saya sudah transfer"
     return kb(
         [
-            [_green("✅ Saya sudah transfer", f"paydone:{order_id}")],
+            [_green(done_label, f"paydone:{order_id}")],
             [_green("❌ Batalkan order", f"paycancel:{order_id}")],
             [
                 _green("🔎 Cek Pesanan", f"od:{order_id}"),

@@ -108,6 +108,17 @@ def bank_label(settings: Mapping[str, Any]) -> str:
     return f"Transfer Bank — {bank_config(settings)['bank_name']}"
 
 
+def payment_label_for_order(
+    order: Mapping[str, Any], settings: Mapping[str, Any]
+) -> str:
+    """Label metode yang muncul di notifikasi dan struk."""
+
+    if str(order.get("payment_method") or "") == "qris":
+        amount = order.get("pay_amount") or order.get("total_price")
+        return f"QRIS Dinamis — {_rp(amount)}"
+    return bank_label(settings)
+
+
 def payment_card_text(
     order: Mapping[str, Any], settings: Mapping[str, Any], *, kind: str = "smm"
 ) -> str:
@@ -506,7 +517,8 @@ def _in_window(order: Mapping[str, Any], mutated_at: datetime) -> bool:
 
 async def _candidates(db, amount: int) -> "list[dict[str, Any]]":
     rows = await db.fetchall(
-        "SELECT * FROM orders WHERE pay_amount = ? AND payment_method = 'transfer_bank' "
+        "SELECT * FROM orders WHERE pay_amount = ? "
+        "AND payment_method IN ('transfer_bank', 'qris') "
         "ORDER BY created_at ASC LIMIT 20",
         (int(amount),),
     )
@@ -514,7 +526,8 @@ async def _candidates(db, amount: int) -> "list[dict[str, Any]]":
         row["_kind"] = "smm"
     nokos_rows = await db.fetchall(
         "SELECT * FROM nokos_orders WHERE pay_amount = ? "
-        "AND payment_method = 'transfer_bank' ORDER BY created_at ASC LIMIT 20",
+        "AND payment_method IN ('transfer_bank', 'qris') "
+        "ORDER BY created_at ASC LIMIT 20",
         (int(amount),),
     )
     for row in nokos_rows:
@@ -543,7 +556,7 @@ async def mark_paid(bot, db, order: Mapping[str, Any], mutation: Mapping[str, An
     from services import orders as order_service
 
     settings = await db.get_settings()
-    label = bank_label(settings)
+    label = payment_label_for_order(order, settings)
     service = nokos_service if kind == "nokos" else order_service
     ok, message = await service.confirm_online_payment(
         bot, db, int(order["id"]), label, mutation_id=int(mutation["id"])
@@ -780,7 +793,7 @@ async def manual_match(
             bot,
             db,
             int(order["id"]),
-            bank_label(settings),
+            payment_label_for_order(order, settings),
             mutation_id=int(mutation["id"]),
         )
         if not ok:

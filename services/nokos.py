@@ -21,7 +21,7 @@ from telegram import Bot
 
 from config import FIVESIM_API_KEY
 from database import Database
-from services import channel, mutations, notify, receipts, recovery
+from services import channel, mutations, notify, qris_dynamic, receipts, recovery
 from services.nokos_api import NokosError, NokosProviderClient
 from services.orders import payment_label
 from utils.helpers import (
@@ -180,12 +180,17 @@ async def create_order(
     deadline = utc_iso(now_utc() + timedelta(minutes=timeout_minutes))
 
     order_id: "int | None" = None
+    qr_temp: "str | None" = None
     async with db.transaction() as conn:
         for _ in range(8):
             invoice = await _next_invoice(conn)
             unique_code, pay_amount = await mutations.allocate_unique_code(
                 conn, sell, bank["code_min"], bank["code_max"]
             )
+            qr_payload, qr_temp = qris_dynamic.prepare_order_qr(
+                settings, pay_amount, "nokos"
+            )
+            payment_method = "qris" if qr_payload else "transfer_bank"
             try:
                 cursor = await conn.execute(
                     """
@@ -194,8 +199,8 @@ async def create_order(
                         operator, product, product_text, provider_price,
                         provider_cost, total_price, payment_status, order_status,
                         created_at, payment_deadline, unique_code, pay_amount,
-                        payment_method, updated_at
-                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'transfer_bank', ?)
+                        payment_method, qris_payload, updated_at
+                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         invoice,
@@ -215,6 +220,8 @@ async def create_order(
                         deadline,
                         unique_code,
                         pay_amount,
+                        payment_method,
+                        qr_payload or None,
                         now,
                     ),
                 )
@@ -222,6 +229,8 @@ async def create_order(
                 break
             except aiosqlite.IntegrityError:
                 # Nomor invoice bentrok -> coba nomor berikutnya.
+                qris_dynamic.discard_temp(qr_temp)
+                qr_temp = None
                 continue
         if order_id is None:
             raise RuntimeError("Gagal membuat nomor invoice unik.")
@@ -239,6 +248,17 @@ async def create_order(
     order = await db.fetchone("SELECT * FROM nokos_orders WHERE id = ?", (order_id,))
     if order is None:  # pragma: no cover - proteksi tambahan
         raise RuntimeError("Pesanan nokos gagal dibaca setelah dibuat.")
+    if qr_temp:
+        try:
+            image_path = qris_dynamic.place_order_qr(qr_temp, "nokos", order_id)
+            await db.execute(
+                "UPDATE nokos_orders SET qris_image = ? WHERE id = ?",
+                (image_path, order_id),
+            )
+            order["qris_image"] = image_path
+        except Exception:  # noqa: BLE001 - order tetap ada, QR bisa dikirim ulang
+            logger.exception("Gagal menyimpan gambar QR nokos %s", invoice)
+            qris_dynamic.discard_temp(qr_temp)
     return order
 
 
@@ -1175,7 +1195,7 @@ async def cancel_by_user(
 # ------------------------------------------------------------------- expiry
 async def expire_overdue_invoices(bot: Bot, db: Database) -> int:
     rows = await db.fetchall(
-        "SELECT id, invoice, user_telegram_id FROM nokos_orders "
+        "SELECT id, invoice, user_telegram_id, qris_image FROM nokos_orders "
         "WHERE payment_status = 'pending_payment' AND payment_deadline IS NOT NULL "
         "AND payment_deadline < ?",
         (utc_iso(),),
@@ -1190,6 +1210,7 @@ async def expire_overdue_invoices(bot: Bot, db: Database) -> int:
         )
         if changed == 1:
             expired += 1
+            qris_dynamic.remove_qr_image(row["qris_image"])
             await notify.notify_user(
                 bot,
                 row["user_telegram_id"],

@@ -30,6 +30,7 @@ Bot Telegram profesional untuk berjualan layanan **SMM Panel** (followers, likes
 20. [Layanan Nokos (Nomor Virtual)](#20-layanan-nokos-nomor-virtual)
 21. [Pembayaran Transfer Bank + Kode Unik](#21-pembayaran-transfer-bank-pribadi--kode-unik)
 22. [Struk Pembelian, Channel Telegram & Kelola Riwayat Chat](#22-struk-pembelian-channel-telegram--kelola-riwayat-chat)
+23. [QRIS Dinamis per Pesanan](#23-qris-dinamis-per-pesanan)
 
 ---
 
@@ -1144,7 +1145,179 @@ Yang dicatat adalah pesan masuk pengguna, layar/menu bot (dengan `message_id` bi
 
 ### 22.8 Batasan yang jujur
 
-- Uji langsung ke Telegram/provider nokos membutuhkan token bot, API key provider, rekening nyata, dan channel sungguhan; lingkungan pengembangan ini memverifikasi lewat `python tools/selfcheck.py` (230 pemeriksaan), skrip integrasi DB, dan objek keyboard, bukan aplikasi Telegram asli.
+- Uji langsung ke Telegram/provider nokos membutuhkan token bot, API key provider, rekening nyata, dan channel sungguhan; lingkungan pengembangan ini memverifikasi lewat `python tools/selfcheck.py` (248 pemeriksaan), skrip integrasi DB, dan objek keyboard, bukan aplikasi Telegram asli.
 - Verifikasi otomatis pembayaran bergantung pada sumber mutasi (CSV/webhook/SMS). Tanpa salah satunya, rekening pribadi tidak bisa "mendengar" transfer sendiri dan admin harus memverifikasi manual. Jangan pernah menganggap screenshot sebagai pengganti data mutasi.
 - Telegram membatasi penghapusan pesan bot (48 jam). Pesan yang lebih lama tetap ada di chat pengguna meski baris database-nya sudah dihapus.
 - Perubahan channel hanya berlaku untuk transaksi **berikutnya**; struk lama yang sudah ditandai `skipped` tidak dikirim ulang ke channel baru.
+
+## 23. QRIS Dinamis per Pesanan
+
+> Pembayaran utama sekarang **QRIS dinamis**: satu QRIS statis pribadi diubah
+> per order sehingga nominal (total + kode unik) muncul sendiri saat discan.
+> Transfer bank tetap tersedia sebagai cadangan bila QRIS belum diisi.
+
+### 23.1 Konsep & alur
+
+- `STATIC_QRIS_PAYMENT_STRING` (string mentah QRIS statis pribadi) disimpan
+  **hanya di server**: `.env` atau Panel Admin. Yang dikirim ke pembeli hanya
+  gambar QR hasil olahan.
+- Setiap order menunggu bayar mendapat kode unik 100–999; `pay_amount = total
+  + kode` (contoh Rp30.000 + 147 = **Rp30.147**).
+- QR dibuat dari payload statis:
+  1. Tag `01` diubah `11` → `12` (statis → dinamis).
+  2. Tag `54` berisi nominal disisipkan **sebelum Tag 58**.
+  3. CRC16-CCITT Tag `63` dihitung ulang, payload di-decode ulang untuk
+     memastikan CRC dan posisi tag benar.
+- Bot mengirim **foto QR** + caption (invoice, nominal persis, batas waktu,
+  instruksi “scan dan bayar persis, jangan dibulatkan”) dengan tombol
+  **✅ Saya sudah bayar**. Tombol itu hanya menandai `awaiting_verification`;
+  status lunas tetap berasal dari mutasi rekening.
+- Mutasi dengan nominal **persis** `pay_amount` di dalam jendela waktu →
+  `paid`, layanan diproses, struk dikirim ke DM + channel admin dengan baris
+  metode `QRIS Dinamis — Rp30.147`.
+- Order kedaluwarsa (30 menit) → `expired`, kode bebas, file QR dihapus. Order
+  baru membuat kode, payload, dan CRC baru.
+- Bila string QRIS belum diisi/tidak sah, order otomatis memakai kartu
+  **transfer bank** (fitur lama) agar toko tidak berhenti.
+
+### 23.2 Konfigurasi `.env`
+
+```env
+STATIC_QRIS_PAYMENT_STRING=00020101021126...
+QR_EXPIRE_MINUTES=30
+QR_LOGO_PATH=assets/logo_small.png
+QR_IMAGE_DIR=receipts/qris/
+QR_PIXEL_BOX=10
+```
+
+- `STATIC_QRIS_PAYMENT_STRING` — payload mentah, **bukan** gambar. Jangan
+  pernah menempelkannya di chat publik atau commit ke Git.
+- `QR_EXPIRE_MINUTES` — fallback bila `PAYMENT_EXPIRE_MINUTES` kosong; nilai
+  yang dipakai order tetap satu: `payment_expire_minutes` (bisa diubah di
+  panel admin).
+- `QR_LOGO_PATH` — logo kecil di tengah QR (opsional). Bila file tidak ada,
+  QR dibuat tanpa logo. Logo ditempel dengan bantalan putih dan error
+  correction level H agar tetap terbaca.
+- Dependensi baru: `qrcode==8.0` (sudah ada di `requirements.txt` dan
+  `requirements-termux.txt`; Pillow sudah dipakai struk).
+
+Mengubah dari panel: **Panel Admin → 🏦 Rekening & Mutasi → 📱 String QRIS
+Statis**. Kirim string payload; kirim `-` untuk mematikan QRIS dan kembali ke
+transfer bank. Panel menampilkan status validasi (mis. “Tag 01 = 12, harus
+11”) tanpa membocorkan isi payload ke log audit.
+
+### 23.3 Fungsi inti — `services/qris_dynamic.py`
+
+| Fungsi | Kegunaan |
+|---|---|
+| `parse_tlv(payload)` | Memecah payload menjadi `[(tag, value, raw)]`, memvalidasi panjang tiap tag. |
+| `set_tag_value(payload, tag, value)` | Mengganti/menyisipkan tag; tag baru masuk urut, sehingga `54` jatuh sebelum `58`. CRC dihitung ulang bila Tag 63 sudah ada. |
+| `crc16_ccitt(payload)` | CRC16-CCITT (CCITT-FALSE), poly `0x1021`, init `0xFFFF`, 4 hex huruf besar. |
+| `build_dynamic_qris(static_payload, amount)` | Ubah Tag 01 → 12, sisipkan Tag 54, hitung ulang Tag 63, lalu decode ulang + verifikasi. |
+| `render_qr_png(payload, path)` | Render PNG (qrcode + Pillow), quiet zone 4 modul, opsional logo. Menolak payload dengan CRC salah. |
+| `prepare_order_qr(settings, amount, kind)` | Bangun payload + file sementara; `(None, None)` bila QRIS tidak aktif. |
+| `place_order_qr(temp, kind, order_id)` | Pindahkan file ke `receipts/qris/<kind>-<id>.png`. |
+| `remove_qr_image(path)` | Hapus QR saat order kedaluwarsa. |
+| `qris_config(settings)` | Konfigurasi efektif (panel admin menang atas `.env`) + alasan bila tidak valid. |
+
+Contoh CRC (sama dengan implementasi):
+
+```python
+def crc16_ccitt(payload: str) -> str:
+    crc = 0xFFFF
+    for byte in payload.encode("utf-8"):
+        crc ^= byte << 8
+        for _ in range(8):
+            if crc & 0x8000:
+                crc = ((crc << 1) ^ 0x1021) & 0xFFFF
+            else:
+                crc = (crc << 1) & 0xFFFF
+    return f"{crc:04X}"
+```
+
+Tag `63` selalu dihitung atas payload **termasuk** `6304`:
+`payload_akhir = isi_tanpa_63 + "6304" + crc16_ccitt(isi_tanpa_63 + "6304")`.
+
+### 23.4 Contoh transformasi payload (data uji)
+
+Payload statis (dummy, bukan QRIS asli):
+
+```text
+00020101021126590014ID.CO.QRIS.WWW01189360000000000000000215ID10200000000005204581253033605802ID5908TOKO UJI6007JAKARTA61051011063043355
+```
+
+Urutan tag: `00, 01, 26, 52, 53, 58, 59, 60, 61, 63`.
+
+1. Sesudah **Tag 01 → 12** (CRC otomatis dihitung ulang):
+
+```text
+00020101021226590014ID.CO.QRIS.WWW01189360000000000000000215ID10200000000005204581253033605802ID5908TOKO UJI6007JAKARTA61051011063042D63
+```
+
+2. Sesudah **Tag 54 = 30147** disisipkan sebelum Tag 58 (CRC dihitung ulang):
+
+```text
+00020101021226590014ID.CO.QRIS.WWW01189360000000000000000215ID10200000000005204581253033605405301475802ID5908TOKO UJI6007JAKARTA61051011063044CD5
+```
+
+3. Hasil final `build_dynamic_qris(statis, 30147)` sama dengan langkah 2 (CRC
+   sudah final): urutan tag `00, 01, 26, 52, 53, 54, 58, 59, 60, 61, 63`.
+   Tag 54 `0530147` = panjang 5, nilai `30147`; Tag 63 = `4CD5`.
+
+### 23.5 Cara mengambil string QRIS statis
+
+1. Buka aplikasi dompet/bank yang memiliki QRIS penerimaan (DANA, OVO, GoPay,
+   ShopeePay, Livin’ Mandiri, BRImo, BCA mobile, dan sejenisnya), masuk ke
+   menu **QRIS / Terima Pembayaran / Terima Uang**, lalu tampilkan QRIS
+   pribadi toko.
+2. Simpan **gambar** QR tersebut (screenshot/unduh), bukan langsung dipakai
+   bot.
+3. Baca isi QR dengan aplikasi pembaca QR yang menampilkan **teks/payload**
+   (banyak “QR Scanner” di Play Store punya opsi “Show content/Text”). String
+   yang benar diawali `000201...` dan diakhiri 4 digit CRC.
+4. Salin string itu ke `STATIC_QRIS_PAYMENT_STRING` di `.env` **atau** kirim
+   lewat Panel Admin → String QRIS Statis.
+5. Uji: buat order kecil, scan QR dari bot dengan aplikasi bank lain, pastikan
+   nominal muncul persis dan nama merchant sesuai. Batalkan order uji setelah
+   selesai (tombol ❌) supaya kode uniknya bebas.
+
+Catatan: sebagian aplikasi tidak menampilkan payload mentah di menu. Cara
+yang paling pasti adalah memakai fitur ekspor/decode QRIS dari dashboard
+merchant/aggregator, atau pembaca QR yang memang menampilkan isi mentah.
+Jangan mengetik ulang string secara manual — satu karakter salah membuat CRC
+ditolak.
+
+### 23.6 Skenario uji
+
+| # | Skenario | Hasil yang diharapkan |
+|---|---|---|
+| 1 | Order total Rp30.000 | QR dibuat; decode: Tag 01 = `12`, Tag 54 = `30147`, Tag 63 valid |
+| 2 | Scan dengan aplikasi bank | Nominal Rp30.147 tampil; nama merchant sama dengan QRIS sumber |
+| 3 | Mutasi Rp30.147 dalam 30 menit | `paid`, layanan diproses, struk ke DM + channel dengan metode `QRIS Dinamis — Rp30.147` |
+| 4 | Mutasi Rp30.000 (tanpa kode) | Ditolak; order tetap menunggu sampai kedaluwarsa |
+| 5 | Mutasi Rp31.000 (dibulatkan) | Ditolak; layanan tidak dikirim |
+| 6 | Mutasi cocok setelah order kedaluwarsa | `manual_review`, admin yang memutuskan |
+| 7 | QR kedaluwarsa lalu order baru | Kode, nominal, payload, dan checksum berbeda; file QR lama terhapus |
+| 8 | Pembayaran ganda nominal sama | `duplicate_payment` +1, layanan tetap sekali |
+| 9 | String QRIS salah / Tag 01 = 12 | QR tidak dirender; order memakai transfer bank dan panel menampilkan alasan |
+
+### 23.7 Batasan yang jujur
+
+- **Tidak ada callback pembayaran.** QRIS statis pribadi bukan merchant resmi
+  dengan API; Tag 54 hanya membuat aplikasi pembaca **menampilkan** nominal.
+  Konfirmasi dana tetap dari sumber mutasi (CSV/webhook aggregator/SMS) seperti
+  bagian 21.
+- Modifikasi payload di luar jalur resmi penyedia berisiko: sebagian aplikasi
+  atau versi QRIS dapat menolak/mengabaikan Tag 54, dan ketentuan penyedia
+  dapat melarang perubahan manual. Uji dengan nominal kecil di HP sendiri
+  sebelum dipakai pembeli.
+- Beberapa QRIS statis sudah “dinamis” dari penyedia (Tag 01 = `12`) atau
+  memuat tag merchant khusus. Bot **menolak** mengubahnya dan meminta
+  integrasi API penyedia; QR rusak tidak pernah dikirim.
+- String QRIS adalah rahasia pembayaran. Jangan membagikannya; siapa pun yang
+  memilikinya dapat membuat QR atas nama toko. Hanya gambar QR per order yang
+  dikirim ke pembeli.
+- Uji end-to-end ke aplikasi bank, Telegram asli, dan mutasi nyata tidak
+  mungkin dilakukan di lingkungan pengembangan; verifikasi di sini berupa
+  `tools/selfcheck.py` (248 pemeriksaan), termasuk CRC vektor uji, decode
+  ulang, render PNG, dan pembuatan order QRIS.

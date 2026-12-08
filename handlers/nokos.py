@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from datetime import timedelta
+from pathlib import Path
 from typing import Any, Mapping
 
 from telegram import Update
@@ -13,7 +14,14 @@ from telegram.ext import ContextTypes
 from config import ADMIN_IDS
 from handlers.user import get_db, upsert_user
 from keyboards import admin_kb, nokos_kb
-from services import channel, mutations, nokos as nokos_service, notify, receipts
+from services import (
+    channel,
+    mutations,
+    nokos as nokos_service,
+    notify,
+    qris_dynamic,
+    receipts,
+)
 from services.nokos_api import NokosError
 from utils import helpers
 from utils.flags import flag_for
@@ -498,6 +506,16 @@ async def _create_order(
             cost_usd=draft.get("cost"),
             settings=settings,
         )
+    except qris_dynamic.QRISError as exc:
+        logger.warning("QRIS nokos gagal dibuat untuk user %s: %s", user["telegram_id"], exc)
+        data["draft"] = draft
+        await _render(
+            update,
+            "❌ QR pembayaran gagal dibuat, jadi pesanan belum dibuat. "
+            "Silakan coba lagi atau hubungi admin.",
+            nokos_kb.back_home(),
+        )
+        return
     except Exception:  # noqa: BLE001 - jangan sampai bot berhenti
         logger.exception("Gagal membuat pesanan nokos user %s", user["telegram_id"])
         # Kembalikan draft supaya pengguna bisa mencoba lagi.
@@ -526,13 +544,54 @@ async def _create_order(
     )
 
 
+async def _send_qris_card(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, order: Mapping[str, Any], kb
+) -> None:
+    """Kirim foto QRIS nokos; gagal kirim gambar → fallback payload teks."""
+
+    chat_id = update.effective_chat.id
+    image = order.get("qris_image")
+    if image and Path(str(image)).exists():
+        try:
+            await context.bot.send_photo(
+                chat_id=chat_id,
+                photo=str(image),
+                caption=helpers.clip_html_text(
+                    qris_dynamic.qris_card_text(order, kind="nokos"),
+                    helpers.MAX_CAPTION,
+                ),
+                reply_markup=kb,
+                parse_mode=ParseMode.HTML,
+            )
+            return
+        except Exception:  # noqa: BLE001 - fallback ke teks
+            logger.exception(
+                "Gagal mengirim gambar QR nokos %s", order.get("invoice")
+            )
+    await context.bot.send_message(
+        chat_id=chat_id,
+        text=helpers.clip_html_text(
+            qris_dynamic.qris_payload_fallback_text(order), helpers.MAX_MESSAGE
+        ),
+        reply_markup=kb,
+        parse_mode=ParseMode.HTML,
+        disable_web_page_preview=True,
+    )
+
+
 async def _show_payment_methods(
     update: Update, context: ContextTypes.DEFAULT_TYPE, order: Mapping[str, Any]
 ) -> None:
-    """Kartu transfer bank nokos: rekening + kode unik + nominal persis."""
+    """Kartu pembayaran nokos: QRIS dinamis atau transfer bank cadangan."""
 
     db = get_db(context)
     settings = await db.get_settings()
+    kb = nokos_kb.payment_card(
+        int(order["id"]), qris=bool(order.get("qris_payload"))
+    )
+    if order.get("qris_payload"):
+        await _send_qris_card(update, context, order, kb)
+        return
     cfg = mutations.bank_config(settings)
     text = mutations.payment_card_text(order, settings, kind="nokos")
     if not cfg["account_number"] or not cfg["account_holder"]:
@@ -540,7 +599,7 @@ async def _show_payment_methods(
             "\n\n⚠️ <b>Rekening tujuan belum diisi admin.</b> Jangan transfer "
             "dulu; hubungi admin agar rekening diisi di Panel Admin."
         )
-    await _render(update, text, nokos_kb.payment_card(int(order["id"])))
+    await _render(update, text, kb)
 
 
 async def _payment_method_detail(

@@ -21,6 +21,7 @@ from services import (
     notify,
     orders as order_service,
     pricing,
+    qris_dynamic,
     receipts,
 )
 from services.orders import is_final_status, order_label, order_progress, payment_label
@@ -640,13 +641,51 @@ async def handle_qty_text(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     )
 
 
+async def _send_qris_card(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, order: Mapping[str, Any], kb
+) -> None:
+    """Kirim foto QR; bila gagal, kirim payload teks tanpa membatalkan order."""
+
+    chat_id = update.effective_chat.id
+    image = order.get("qris_image")
+    if image and Path(str(image)).exists():
+        try:
+            await context.bot.send_photo(
+                chat_id=chat_id,
+                photo=str(image),
+                caption=helpers.clip_html_text(
+                    qris_dynamic.qris_card_text(order), helpers.MAX_CAPTION
+                ),
+                reply_markup=kb,
+                parse_mode=ParseMode.HTML,
+            )
+            return
+        except Exception:  # noqa: BLE001 - fallback ke teks
+            logger.exception("Gagal mengirim gambar QR order %s", order.get("invoice"))
+    await context.bot.send_message(
+        chat_id=chat_id,
+        text=helpers.clip_html_text(
+            qris_dynamic.qris_payload_fallback_text(order), helpers.MAX_MESSAGE
+        ),
+        reply_markup=kb,
+        parse_mode=ParseMode.HTML,
+        disable_web_page_preview=True,
+    )
+
+
 async def _show_payment_methods(
     update: Update, context: ContextTypes.DEFAULT_TYPE, order: Mapping[str, Any]
 ) -> None:
-    """Kartu transfer bank: rekening tujuan + kode unik + nominal persis."""
+    """Kartu pembayaran: QRIS dinamis per order, atau transfer bank cadangan."""
 
     db = get_db(context)
     settings = await db.get_settings()
+    kb = menus.payment_card(
+        int(order["id"]), qris=bool(order.get("qris_payload"))
+    )
+    if order.get("qris_payload"):
+        await _send_qris_card(update, context, order, kb)
+        return
     cfg = mutations.bank_config(settings)
     text = mutations.payment_card_text(order, settings)
     if not cfg["account_number"] or not cfg["account_holder"]:
@@ -654,7 +693,6 @@ async def _show_payment_methods(
             "\n\n⚠️ <b>Rekening tujuan belum diisi admin.</b> Jangan transfer "
             "dulu; hubungi admin agar rekening diisi di Panel Admin."
         )
-    kb = menus.payment_card(int(order["id"]))
     if update.callback_query:
         await helpers.render(update.callback_query, text, kb)
     else:
@@ -705,6 +743,17 @@ async def _confirm_order(
         order = await order_service.create_order(
             db, user, service, int(quantity), str(draft["target"]), settings
         )
+    except qris_dynamic.QRISError as exc:
+        logger.warning("QRIS gagal dibuat untuk user %s: %s", user["telegram_id"], exc)
+        context.user_data["draft"] = draft
+        context.user_data["state"] = "await_confirm"
+        await helpers.safe_answer(
+            query,
+            "QR pembayaran gagal dibuat, jadi pesanan belum dibuat. "
+            "Silakan coba lagi atau hubungi admin.",
+            True,
+        )
+        return
     except Exception:
         logger.exception("Gagal membuat pesanan untuk user %s", user["telegram_id"])
         # Kembalikan draft supaya pengguna bisa menekan Konfirmasi lagi.

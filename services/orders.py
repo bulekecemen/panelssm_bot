@@ -18,7 +18,7 @@ import aiosqlite
 from telegram import Bot
 
 from database import Database
-from services import channel, mutations, notify, pricing, receipts, recovery
+from services import channel, mutations, notify, pricing, qris_dynamic, receipts, recovery
 from services.smm_api import ProviderError, get_adapter
 from utils.helpers import (
     LOCAL_TZ,
@@ -181,12 +181,19 @@ async def create_order(
     deadline = utc_iso(now_utc() + timedelta(minutes=timeout_minutes))
 
     order_id: "int | None" = None
+    qr_temp: "str | None" = None
     async with db.transaction() as conn:
         for _ in range(8):
             invoice = await _next_invoice(conn)
             unique_code, pay_amount = await mutations.allocate_unique_code(
                 conn, total, bank["code_min"], bank["code_max"]
             )
+            # QR dinamis dibuat dari nominal final. Bila QRIS belum/tidak sah
+            # dikonfigurasi, order tetap memakai kartu transfer bank.
+            qr_payload, qr_temp = qris_dynamic.prepare_order_qr(
+                settings, pay_amount, "smm"
+            )
+            payment_method = "qris" if qr_payload else "transfer_bank"
             try:
                 cursor = await conn.execute(
                     """
@@ -195,8 +202,9 @@ async def create_order(
                         provider_service_id, service_name, target, quantity,
                         provider_rate, provider_cost, unit_price, total_price,
                         payment_status, order_status, created_at, payment_deadline,
-                        unique_code, pay_amount, payment_method, updated_at
-                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'transfer_bank', ?)
+                        unique_code, pay_amount, payment_method, qris_payload,
+                        updated_at
+                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         invoice,
@@ -218,6 +226,8 @@ async def create_order(
                         deadline,
                         unique_code,
                         pay_amount,
+                        payment_method,
+                        qr_payload or None,
                         now,
                     ),
                 )
@@ -225,6 +235,8 @@ async def create_order(
                 break
             except aiosqlite.IntegrityError:
                 # Invoice bentrok (dua user bersamaan) -> coba nomor berikutnya.
+                qris_dynamic.discard_temp(qr_temp)
+                qr_temp = None
                 continue
         if order_id is None:
             raise RuntimeError("Gagal membuat nomor invoice unik.")
@@ -242,6 +254,17 @@ async def create_order(
     order = await db.fetchone("SELECT * FROM orders WHERE id = ?", (order_id,))
     if order is None:  # pragma: no cover - proteksi tambahan
         raise RuntimeError("Pesanan gagal dibaca setelah dibuat.")
+    if qr_temp:
+        try:
+            image_path = qris_dynamic.place_order_qr(qr_temp, "smm", order_id)
+            await db.execute(
+                "UPDATE orders SET qris_image = ? WHERE id = ?",
+                (image_path, order_id),
+            )
+            order["qris_image"] = image_path
+        except Exception:  # noqa: BLE001 - order tetap ada, QR bisa dikirim ulang
+            logger.exception("Gagal menyimpan gambar QR order %s", invoice)
+            qris_dynamic.discard_temp(qr_temp)
     return order
 
 
@@ -522,7 +545,7 @@ async def confirm_online_payment(
     )
     await notify.notify_admins(
         bot,
-        "💳 <b>Pembayaran Transfer Diterima</b>\n\n"
+        "💳 <b>Pembayaran Diterima</b>\n\n"
         f"Invoice: <code>{esc(order['invoice'])}</code>\n"
         f"Nominal: <b>{format_rupiah(order.get('pay_amount') or order['total_price'])}</b>\n"
         f"Metode: {esc(label)}",
@@ -531,7 +554,7 @@ async def confirm_online_payment(
         bot,
         db,
         "payments",
-        "✅ <b>Pembayaran Transfer Diterima</b>\n\n"
+        "✅ <b>Pembayaran Diterima</b>\n\n"
         f"Invoice: <code>{esc(order['invoice'])}</code>\n"
         f"Nominal: <b>{format_rupiah(order.get('pay_amount') or order['total_price'])}</b>\n"
         f"Metode: {esc(label)}",
@@ -1140,7 +1163,7 @@ async def set_order_status(
 # ------------------------------------------------------------------- expiry
 async def expire_overdue_invoices(bot: Bot, db: Database) -> int:
     rows = await db.fetchall(
-        "SELECT id, invoice, user_telegram_id FROM orders "
+        "SELECT id, invoice, user_telegram_id, qris_image FROM orders "
         "WHERE payment_status = 'pending_payment' AND payment_deadline IS NOT NULL "
         "AND payment_deadline < ?",
         (utc_iso(),),
@@ -1154,6 +1177,8 @@ async def expire_overdue_invoices(bot: Bot, db: Database) -> int:
         )
         if changed == 1:
             expired += 1
+            # Kode unik otomatis bebas; QR lama tidak boleh bisa dibayar lagi.
+            qris_dynamic.remove_qr_image(row["qris_image"])
             await notify.notify_user(
                 bot,
                 row["user_telegram_id"],

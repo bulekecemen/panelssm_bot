@@ -25,6 +25,7 @@ from services import (
     notify,
     orders as order_service,
     pricing,
+    qris_dynamic,
     receipts,
 )
 from services.smm_api import ProviderError, get_adapter, mask_key
@@ -70,6 +71,10 @@ SETTING_HINTS = {
     "unique_code_max": "Kirim batas atas kode unik 3 digit (1 - 999, harus di atas batas bawah).",
     "mutation_provider": (
         "Kirim sumber data mutasi: csv_import, webhook_aggregator, atau sms_forwarder."
+    ),
+    "qris_static_payload": (
+        "Kirim string mentah QRIS statis pribadi (bukan gambar, bukan foto). "
+        "Kirim tanda - untuk menghapus."
     ),
 }
 
@@ -1108,6 +1113,13 @@ async def _show_bank_panel(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     settings = await db.get_settings()
     bank = mutations_service.bank_config(settings)
     pending = await mutations_service.count_pending(db)
+    qris = qris_dynamic.qris_config(settings)
+    if qris["enabled"]:
+        qris_status = "✅ Aktif — setiap order mendapat QR + nominal sendiri"
+    elif not qris["static"]:
+        qris_status = "⚪ Belum aktif — isi string QRIS statis"
+    else:
+        qris_status = f"⚠️ Tidak aktif — {qris['error']}"
     provider_note = {
         "csv_import": "admin mengunggah file mutasi lewat /unggah_mutasi",
         "webhook_aggregator": "endpoint /mutasi menerima payload aggregator",
@@ -1122,7 +1134,8 @@ async def _show_bank_panel(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         f"Batas Bayar: <b>{bank['expire_minutes']} menit</b>\n"
         f"Sumber Mutasi: <b>{esc(bank['provider'])}</b> — {esc(provider_note)}\n"
         f"Mutasi Belum Cocok: <b>{pending}</b>\n\n"
-        "Nominal transfer = total belanja + kode unik. Hanya mutasi dengan "
+        f"📱 QRIS Dinamis: {qris_status}\n\n"
+        "Nominal transfer/QRIS = total belanja + kode unik. Hanya mutasi dengan "
         "nominal persis yang melunasi order.\n\n"
         "Perintah admin:\n"
         "• <code>/unggah_mutasi</code> lalu kirim file CSV mutasi\n"
@@ -2534,6 +2547,34 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                 )
                 return True
             await db.set_setting(key, value)
+        elif key == "qris_static_payload":
+            value = text.strip()
+            if value in ("-", "hapus", "reset"):
+                await db.set_setting(key, "")
+                await db.audit(uid, "qris_static_payload_cleared")
+                await done(
+                    "QRIS dinamis dimatikan. Order baru memakai kartu transfer bank.",
+                    admin_kb.back_admin("adm:mut", "⬅️ Rekening & Mutasi"),
+                )
+                return True
+            try:
+                tags = qris_dynamic.validate_static_payload(value)
+            except qris_dynamic.QRISError as exc:
+                await fail(f"String QRIS tidak valid: {esc(str(exc))}")
+                return True
+            await db.set_setting(key, value)
+            # Isi payload tidak ditulis ke audit log (rahasia pembayaran).
+            await db.audit(
+                uid,
+                "qris_static_payload_set",
+                f"tag01={tags.get('01')} merchant={tags.get('59', '-')} len={len(value)}",
+            )
+            await done(
+                "✅ String QRIS statis disimpan. Order berikutnya otomatis "
+                "memakai QR dinamis. Uji dengan nominal kecil sebelum dipakai.",
+                admin_kb.back_admin("adm:mut", "⬅️ Rekening & Mutasi"),
+            )
+            return True
         elif key == "status_sync_interval":
             value = validators.parse_positive_int(text, 60, 86400)
             if value is None:

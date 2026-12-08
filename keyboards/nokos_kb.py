@@ -75,12 +75,13 @@ def summary() -> InlineKeyboardMarkup:
     )
 
 
-def payment_card(order_id: int) -> InlineKeyboardMarkup:
-    """Tombol kartu transfer bank untuk pesanan nokos."""
+def payment_card(order_id: int, qris: bool = False) -> InlineKeyboardMarkup:
+    """Tombol kartu pembayaran untuk pesanan nokos."""
 
+    done_label = "✅ Saya sudah bayar" if qris else "✅ Saya sudah transfer"
     return kb(
         [
-            [btn("✅ Saya sudah transfer", f"nks:paydone:{order_id}", style="success")],
+            [btn(done_label, f"nks:paydone:{order_id}", style="success")],
             [btn("❌ Batalkan order", f"nks:paycancel:{order_id}", style="danger")],
             [
                 btn("🔎 Detail", f"nks:od:{order_id}", style="primary"),

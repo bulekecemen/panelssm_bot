@@ -2206,6 +2206,156 @@ async def run() -> None:
             "penyebab gagal gambar struk tercatat di audit log",
         )
 
+        # ---------------------------------------------------------- QRIS dinamis
+        import services.qris_dynamic as qris
+
+        def _tlv(tag: str, value: str) -> str:
+            return f"{tag}{len(value):02d}{value}"
+
+        qris_body = (
+            _tlv("00", "01")
+            + _tlv("01", "11")
+            + _tlv(
+                "26",
+                _tlv("00", "ID.CO.QRIS.WWW")
+                + _tlv("01", "936000000000000000")
+                + _tlv("02", "ID1020000000000"),
+            )
+            + _tlv("52", "5812")
+            + _tlv("53", "360")
+            + _tlv("58", "ID")
+            + _tlv("59", "TOKO UJI")
+            + _tlv("60", "JAKARTA")
+            + _tlv("61", "10110")
+        )
+        static_qris = qris_body + "6304" + qris.crc16_ccitt(qris_body + "6304")
+        check(
+            qris.crc16_ccitt("123456789") == "29B1",
+            "CRC16-CCITT-FALSE vektor uji 123456789 = 29B1",
+        )
+        check(
+            len(qris.parse_tlv(static_qris)) == 10,
+            "parse_tlv membaca seluruh tag QRIS statis",
+        )
+        check(
+            qris.validate_static_payload(static_qris).get("01") == "11",
+            "payload statis uji lolos validasi (Tag 01 = 11)",
+        )
+        dynamic_qris = qris.build_dynamic_qris(static_qris, 30147)
+        dyn_tags = {tag: value for tag, value, _ in qris.parse_tlv(dynamic_qris)}
+        check(
+            dyn_tags.get("01") == "12",
+            "build_dynamic_qris mengubah Tag 01 menjadi 12",
+        )
+        check(
+            dyn_tags.get("54") == "30147",
+            "build_dynamic_qris menyisipkan Tag 54 = 30147",
+        )
+        order_tags = [tag for tag, _, _ in qris.parse_tlv(dynamic_qris)]
+        check(
+            order_tags.index("54") < order_tags.index("58"),
+            "Tag 54 berada tepat sebelum Tag 58",
+        )
+        check(
+            qris.is_valid_dynamic(dynamic_qris, 30147),
+            "payload dinamis lolos decode ulang + CRC",
+        )
+        other = qris.build_dynamic_qris(static_qris, 30999)
+        check(
+            other[-4:] != dynamic_qris[-4:],
+            "nominal berbeda menghasilkan checksum berbeda",
+        )
+        check(
+            not qris.is_valid_dynamic(dynamic_qris[:-1] + "0"),
+            "payload yang diubah ditolak (checksum tidak valid)",
+        )
+        try:
+            qris.build_dynamic_qris(dynamic_qris, 30147)
+            rejected_dynamic = False
+        except qris.QRISError:
+            rejected_dynamic = True
+        check(rejected_dynamic, "payload yang sudah dinamis tidak dipaksa diubah")
+
+        with tempfile.TemporaryDirectory() as qr_dir:
+            qr_path = Path(qr_dir) / "uji-30147.png"
+            qris.render_qr_png(dynamic_qris, str(qr_path), box_size=6)
+            from PIL import Image
+
+            with Image.open(qr_path) as qr_image:
+                check(
+                    qr_image.width > 100 and qr_image.height == qr_image.width,
+                    "render_qr_png menghasilkan PNG persegi yang bisa dibaca Pillow",
+                )
+
+            qris_settings = dict(await db.get_settings())
+            qris_settings["qris_static_payload"] = static_qris
+            qris_settings["qris_image_dir"] = qr_dir
+            qris_settings["qris_pixel_box"] = "6"
+            qris_order = await order_service.create_order(
+                db, user, service, 1000, "https://x.com/qris", qris_settings
+            )
+            check(
+                str(qris_order["payment_method"]) == "qris"
+                and qris.is_valid_dynamic(
+                    str(qris_order["qris_payload"]), int(qris_order["pay_amount"])
+                ),
+                "order QRIS memakai metode qris + payload bernominal pay_amount",
+            )
+            check(
+                Path(str(qris_order["qris_image"])).exists(),
+                "file QR order tersimpan di qris_image",
+            )
+            await mutations.ingest(
+                db,
+                bot,
+                [
+                    {
+                        "source": "csv_import",
+                        "mutated_at": utc_iso(),
+                        "amount": int(qris_order["pay_amount"]),
+                        "note": "QRIS masuk",
+                    }
+                ],
+                "csv_import",
+            )
+            paid_qris = await db.fetchone(
+                "SELECT payment_status, paid_mutation_id FROM orders WHERE id = ?",
+                (int(qris_order["id"]),),
+            )
+            check(
+                str(paid_qris["payment_status"]) == "paid"
+                and paid_qris["paid_mutation_id"] is not None,
+                "mutasi nominal QRIS melunasi order + mencatat paid_mutation_id",
+            )
+            qris_payment = await db.fetchone(
+                "SELECT method_label FROM payments WHERE order_id = ? "
+                "ORDER BY id DESC LIMIT 1",
+                (int(qris_order["id"]),),
+            )
+            check(
+                str(qris_payment["method_label"]).startswith("QRIS Dinamis — Rp"),
+                "label pembayaran & struk memakai QRIS Dinamis + nominal",
+            )
+            order_amount_tag = {
+                tag: value for tag, value, _ in qris.parse_tlv(qris_order["qris_payload"])
+            }.get("54")
+            check(
+                order_amount_tag == str(qris_order["pay_amount"]),
+                "Tag 54 order sama dengan nominal berkode pay_amount",
+            )
+            qris.remove_qr_image(qris_order["qris_image"])
+            check(
+                not Path(str(qris_order["qris_image"])).exists(),
+                "remove_qr_image menghapus QR kedaluwarsa",
+            )
+            check(
+                qris.prepare_order_qr(
+                    {"qris_static_payload": ""}, 30147
+                )
+                == (None, None),
+                "QRIS dimatikan di panel → order memakai transfer bank",
+            )
+
         await db.close()
 
     print("\n" + "=" * 60)

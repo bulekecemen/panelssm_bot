@@ -746,6 +746,9 @@ async def _load_order(
 
 
 async def _method_label(db: Database, kind: str, order: Mapping[str, Any]) -> str:
+    if str(order.get("payment_method") or "") == "qris":
+        amount = order.get("pay_amount") or order.get("total_price")
+        return f"QRIS Dinamis — {format_rupiah(amount).replace('Rp ', 'Rp')}"
     if kind == "nokos":
         return str(order.get("method_label") or "Transfer Bank")
     row = await db.fetchone(
