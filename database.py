@@ -157,6 +157,7 @@ CREATE TABLE IF NOT EXISTS payments (
     method_id          INTEGER,
     method_label       TEXT,
     amount             INTEGER NOT NULL,
+    amount_source      TEXT NOT NULL DEFAULT 'requested',
     proof_file_id      TEXT,
     proof_chat_id      INTEGER,
     proof_message_id   INTEGER,
@@ -527,6 +528,19 @@ class Database:
             await self.conn.execute("ALTER TABLE payments ADD COLUMN sender_id INTEGER")
             await self.conn.commit()
             logger.info("Migrasi database: kolom payments.sender_id ditambahkan.")
+
+        # Sumber nominal bukti: 'requested' (dari tagihan) atau 'received'
+        # (dicatat admin dari mutasi rekening) untuk pemeriksaan pra-verifikasi.
+        cursor = await self.conn.execute("PRAGMA table_info(payments)")
+        columns = {row["name"] for row in await cursor.fetchall()}
+        await cursor.close()
+        if "amount_source" not in columns:
+            await self.conn.execute(
+                "ALTER TABLE payments ADD COLUMN amount_source TEXT NOT NULL "
+                "DEFAULT 'requested'"
+            )
+            await self.conn.commit()
+            logger.info("Migrasi database: kolom payments.amount_source ditambahkan.")
 
         # Nomor pengiriman bukti (1, 2, 3, ...) untuk riwayat kirim ulang.
         for table in ("payments", "nokos_payments"):

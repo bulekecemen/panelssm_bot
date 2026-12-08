@@ -450,6 +450,7 @@ async def _show_order(
     payments = await db.fetchall(
         "SELECT * FROM payments WHERE order_id = ? ORDER BY id DESC", (order_id,)
     )
+    checks = await order_service.precheck_proofs(db, [order_id])
     profit = pricing.profit(order["total_price"], order["provider_cost"])
     lines = [
         "🧾 <b>Detail Pesanan (Admin)</b>",
@@ -498,8 +499,9 @@ async def _show_order(
         )
         lines.append(
             f"👤 Pengirim bukti: <code>{esc(latest.get('sender_id') or latest.get('proof_chat_id') or '-')}</code> • "
-            f"Nominal: {format_rupiah(latest.get('amount'))}"
+            f"Nominal tercatat: {format_rupiah(latest.get('amount'))}"
         )
+        lines.extend(order_service.precheck_lines(checks.get(order_id)))
 
     status_rows = await history_service.recent(db, "smm", order_id, 6)
     if status_rows:
@@ -556,6 +558,9 @@ async def _pending_payments(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     if not rows:
         text = "💳 <b>Verifikasi Pembayaran</b>\n\n✅ Tidak ada pembayaran yang menunggu verifikasi."
     else:
+        checks = await order_service.precheck_proofs(
+            db, [int(row["id"]) for row in rows]
+        )
         lines = [
             "💳 <b>Verifikasi Pembayaran</b>",
             f"Menunggu: <b>{len(rows)}</b>",
@@ -568,6 +573,9 @@ async def _pending_payments(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                 f"  {esc(row['service_name'])[:44]}\n"
                 f"  Dikirim: {fmt_dt(row['updated_at'])}"
             )
+            badge = order_service.precheck_badge(checks.get(int(row["id"])))
+            if badge:
+                lines.append(f"  {badge}")
         text = "\n".join(lines)
     data = [
         {
@@ -1401,7 +1409,7 @@ async def _route(
         return
 
     if section == "pay":
-        if len(args) >= 2 and args[0] in ("ok", "no", "rs", "hist") and args[1].isdigit():
+        if len(args) >= 2 and args[0] in ("ok", "no", "rs", "hist", "amt") and args[1].isdigit():
             action = args[0]
             order_id = int(args[1])
             if action == "hist":
@@ -1421,6 +1429,24 @@ async def _route(
                     "Kirim <b>-</b> untuk catatan bawaan.\n\n"
                     "Pesanan tetap menunggu bukti baru pada invoice yang sama; "
                     "tidak ada pesanan atau struk baru.",
+                    admin_kb.back_admin(f"adm:order:{order_id}", "⬅️ Detail Pesanan"),
+                )
+                return
+            if action == "amt":
+                context.user_data["admin_input"] = {
+                    "kind": "received_amount",
+                    "order_id": order_id,
+                }
+                context.user_data["state"] = "admin_input"
+                await helpers.render(
+                    update.callback_query,
+                    "💵 <b>Catat Nominal Diterima</b>\n\n"
+                    "Buka mutasi rekening/e-wallet, lalu kirim nominal yang "
+                    "benar-benar masuk untuk invoice ini (contoh: "
+                    "<code>30147</code>).\n\n"
+                    "Bot akan membandingkannya dengan tagihan dan menandai "
+                    "kekurangan atau kelebihan sebelum kamu menekan Verifikasi. "
+                    "Foto bukti tetap harus diperiksa.",
                     admin_kb.back_admin(f"adm:order:{order_id}", "⬅️ Detail Pesanan"),
                 )
                 return
@@ -2422,6 +2448,29 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             update,
             ("✅ " if ok else "⚠️ ") + message,
             admin_kb.back_admin(f"adm:order:{order_id}", "⬅️ Detail Pesanan"),
+        )
+        return True
+
+    if kind == "received_amount":
+        order_id = int(pending.get("order_id") or 0)
+        value = validators.parse_amount(text)
+        if value is None or int(value) <= 0:
+            await fail(
+                "Nominal tidak valid. Contoh: 30147",
+                admin_kb.back_admin(f"adm:order:{order_id}", "⬅️ Detail Pesanan"),
+            )
+            return True
+        ok, message = await order_service.set_received_amount(
+            db, order_id, int(value), uid
+        )
+        context.user_data.pop("admin_input", None)
+        context.user_data.pop("state", None)
+        await _show_order(
+            update,
+            context,
+            order_id,
+            note=("✅ " if ok else "⚠️ ") + message,
+            query=False,
         )
         return True
 

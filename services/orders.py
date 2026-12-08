@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 from datetime import timedelta
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 import aiosqlite
 from telegram import Bot
@@ -260,6 +260,235 @@ async def _scalar_conn(
     row = await cursor.fetchone()
     await cursor.close()
     return row[0] if row is not None else 0
+
+
+# ---------------------------------------------------------- pra-verifikasi
+async def set_received_amount(
+    db: Database, order_id: int, amount: int, admin_id: int
+) -> "tuple[bool, str]":
+    """Catat nominal transfer yang benar-benar diterima menurut mutasi bank.
+
+    Bukti pembayaran selalu dibuat dengan nominal tagihan (total + kode unik),
+    jadi angka itu belum tentu sama dengan dana yang masuk. Admin mencatat
+    nominal asli dari mutasi rekening agar bot bisa memeriksa selisihnya
+    sebelum tombol Verifikasi ditekan.
+    """
+
+    value = int(amount)
+    if value <= 0:
+        return False, "Nominal harus lebih dari 0."
+
+    now = utc_iso()
+    async with db.transaction() as conn:
+        cursor = await conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,))
+        row = await cursor.fetchone()
+        await cursor.close()
+        if row is None:
+            return False, "Pesanan tidak ditemukan."
+        order = dict(row)
+        if order["payment_status"] != "awaiting_verification":
+            return False, (
+                "Nominal hanya bisa dicatat saat status pembayaran "
+                "Menunggu Verifikasi Admin."
+            )
+
+        cursor = await conn.execute(
+            "UPDATE payments SET amount = ?, amount_source = 'received' "
+            "WHERE id = (SELECT id FROM payments WHERE order_id = ? "
+            "AND status = 'waiting' ORDER BY id DESC LIMIT 1)",
+            (value, order_id),
+        )
+        if cursor.rowcount != 1:
+            await cursor.close()
+            return False, "Tidak ada bukti yang menunggu verifikasi."
+        await cursor.close()
+
+        await conn.execute(
+            "INSERT INTO audit_log(actor_id, action, detail, created_at) VALUES(?, ?, ?, ?)",
+            (
+                admin_id,
+                "proof_amount_recorded",
+                f"{order['invoice']} nominal diterima={value}",
+                now,
+            ),
+        )
+
+    return True, (
+        f"Nominal diterima {format_rupiah(value)} dicatat untuk {order['invoice']}."
+    )
+
+
+async def precheck_proofs(
+    db: Database, order_ids: "Sequence[int]"
+) -> "dict[int, dict[str, Any]]":
+    """Ringkas kesiapan bukti sebelum admin menekan Verifikasi.
+
+    Untuk setiap pesanan dikembalikan ``expected`` (tagihan), ``amount``
+    (nominal bukti terakhir), ``diff`` (negatif = kurang), ``state``
+    (``match``/``under``/``over``/``missing``), ``recorded`` (nominal sudah
+    dicatat admin dari mutasi), ``has_proof`` (ada foto), dan ``duplicates``
+    (foto bukti yang sama sudah dipakai pesanan SMM/nokos lain).
+    """
+
+    ids = sorted({int(item) for item in order_ids})
+    if not ids:
+        return {}
+    marks = ",".join("?" for _ in ids)
+    orders = await db.fetchall(
+        f"SELECT id, invoice, total_price, pay_amount FROM orders WHERE id IN ({marks})",
+        tuple(ids),
+    )
+    if not orders:
+        return {}
+
+    proofs = await db.fetchall(
+        f"SELECT * FROM payments WHERE order_id IN ({marks}) ORDER BY id DESC",
+        tuple(ids),
+    )
+    latest: "dict[int, dict[str, Any]]" = {}
+    for proof in proofs:
+        latest.setdefault(int(proof["order_id"]), proof)
+
+    files: "dict[str, set[int]]" = {}
+    for proof in latest.values():
+        if proof.get("proof_file_id"):
+            files.setdefault(str(proof["proof_file_id"]), set()).add(
+                int(proof["order_id"])
+            )
+    duplicates: "dict[int, list[dict[str, Any]]]" = {}
+    if files:
+        file_marks = ",".join("?" for _ in files)
+        rows = await db.fetchall(
+            "SELECT p.proof_file_id, p.order_id, p.status, p.submitted_at, "
+            "o.invoice FROM payments p JOIN orders o ON o.id = p.order_id "
+            f"WHERE p.proof_file_id IN ({file_marks}) ORDER BY p.id DESC",
+            tuple(files),
+        )
+        nokos_rows = await db.fetchall(
+            "SELECT p.proof_file_id, p.order_id, p.status, p.submitted_at, "
+            "o.invoice FROM nokos_payments p JOIN nokos_orders o ON o.id = p.order_id "
+            f"WHERE p.proof_file_id IN ({file_marks}) ORDER BY p.id DESC",
+            tuple(files),
+        )
+        for kind, items in (("smm", rows), ("nokos", nokos_rows)):
+            for item in items:
+                owners = files.get(str(item["proof_file_id"])) or set()
+                other_id = int(item["order_id"])
+                for owner in owners:
+                    if owner == other_id:
+                        continue
+                    found = duplicates.setdefault(owner, [])
+                    if any(
+                        entry["order_id"] == other_id and entry["kind"] == kind
+                        for entry in found
+                    ):
+                        continue
+                    found.append(
+                        {
+                            "kind": kind,
+                            "order_id": other_id,
+                            "invoice": str(item.get("invoice") or "-"),
+                            "status": str(item.get("status") or "-"),
+                            "submitted_at": item.get("submitted_at"),
+                        }
+                    )
+
+    result: "dict[int, dict[str, Any]]" = {}
+    for order in orders:
+        order_id = int(order["id"])
+        proof = latest.get(order_id)
+        expected = int(order.get("pay_amount") or order["total_price"] or 0)
+        amount = int(proof["amount"]) if proof and proof.get("amount") is not None else None
+        if amount is None:
+            state, diff = "missing", 0
+        else:
+            diff = amount - expected
+            state = "match" if diff == 0 else ("under" if diff < 0 else "over")
+        result[order_id] = {
+            "order_id": order_id,
+            "invoice": str(order.get("invoice") or "-"),
+            "expected": expected,
+            "amount": amount,
+            "diff": diff,
+            "state": state,
+            "recorded": str((proof or {}).get("amount_source") or "") == "received",
+            "has_proof": bool(proof and proof.get("proof_file_id")),
+            "duplicates": duplicates.get(order_id, []),
+        }
+    return result
+
+
+def precheck_badge(info: "Mapping[str, Any] | None") -> str:
+    """Ringkasan satu baris untuk daftar antrean verifikasi."""
+
+    if not info:
+        return ""
+    parts: "list[str]" = []
+    if not info.get("has_proof"):
+        parts.append("⚠️ tanpa foto bukti")
+    elif not info.get("recorded"):
+        parts.append("💵 nominal diterima belum dicatat")
+    if info.get("recorded"):
+        diff = int(info.get("diff") or 0)
+        if diff < 0:
+            parts.append(f"⚠️ kurang {format_rupiah(-diff)}")
+        elif diff > 0:
+            parts.append(f"ℹ️ lebih {format_rupiah(diff)}")
+    if info.get("duplicates"):
+        parts.append(f"⚠️ bukti dipakai {len(info['duplicates'])} pesanan lain")
+    return " · ".join(parts)
+
+
+def precheck_lines(
+    info: "Mapping[str, Any] | None", limit: int = 3
+) -> "list[str]":
+    """Rincian pra-verifikasi untuk layar detail pesanan admin."""
+
+    if not info:
+        return []
+    lines = ["🔍 <b>Pra-verifikasi bukti</b>"]
+    if info.get("state") == "missing":
+        lines.append("  • Belum ada bukti pembayaran yang tercatat.")
+        return lines
+
+    expected = format_rupiah(info.get("expected"))
+    amount = (
+        format_rupiah(info.get("amount")) if info.get("amount") is not None else "-"
+    )
+    if not info.get("has_proof"):
+        lines.append(
+            "  • ⚠️ Tidak ada foto bukti — pembeli hanya menekan “sudah bayar”."
+        )
+    if not info.get("recorded"):
+        lines.append(
+            f"  • 💵 Nominal dari mutasi belum dicatat (tagihan {expected}). "
+            "Tekan <b>Catat Nominal Diterima</b> agar selisih diperiksa."
+        )
+    else:
+        diff = int(info.get("diff") or 0)
+        if diff == 0:
+            lines.append(f"  • ✅ Nominal diterima {amount} sesuai tagihan {expected}.")
+        elif diff < 0:
+            lines.append(
+                f"  • ⚠️ Nominal diterima {amount} — <b>kurang "
+                f"{format_rupiah(-diff)}</b> dari tagihan {expected}."
+            )
+        else:
+            lines.append(
+                f"  • ℹ️ Nominal diterima {amount} — lebih {format_rupiah(diff)} "
+                f"dari tagihan {expected}."
+            )
+
+    for item in (info.get("duplicates") or [])[:limit]:
+        kind = "Nokos" if item.get("kind") == "nokos" else "SMM"
+        lines.append(
+            "  • ⚠️ Foto bukti yang sama sudah dipakai di "
+            f"<code>{esc(item.get('invoice'))}</code> ({kind}, "
+            f"{esc(item.get('status'))}) — cocokkan mutasi sebelum menyetujui."
+        )
+    if len(info.get("duplicates") or []) > limit:
+        lines.append("  • … dan bukti lain di pesanan berbeda.")
+    return lines
 
 
 # --------------------------------------------------------------- bukti bayar

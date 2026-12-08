@@ -1462,7 +1462,9 @@ async def cb_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await helpers.render(
             query,
             "📖 <b>Panduan Pembelian</b>\n\n"
-            + esc(settings.get("guide_text") or "-"),
+            "<blockquote expandable>"
+            + esc(settings.get("guide_text") or "-")
+            + "</blockquote>",
             menus.back_menu(),
         )
     elif action == "contact":
@@ -1471,9 +1473,12 @@ async def cb_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         url = _contact_url(contact)
         text = (
             "📞 <b>Hubungi Admin</b>\n\n"
-            f"Kontak: <b>{esc(contact or 'Belum diatur')}</b>\n\n"
-            "Silakan hubungi admin untuk kendala pembayaran, pesanan, atau "
-            "pertanyaan lainnya."
+            "<blockquote>"
+            f"Kontak: <b>{esc(contact or 'Belum diatur')}</b>",
+        )
+        text += (
+            "\n\nSilakan hubungi admin untuk kendala pembayaran, pesanan, atau "
+            "pertanyaan lainnya.</blockquote>"
         )
         await helpers.render(
             query, text, menus.contact_admin(url) if url else menus.back_menu()

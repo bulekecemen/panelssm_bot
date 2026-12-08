@@ -46,7 +46,7 @@ Bot Telegram profesional untuk berjualan layanan **SMM Panel** (followers, likes
 | Nokos | Nomor virtual via API penyedia nomor: negara → layanan → operator → invoice → verifikasi admin → nomor dibeli otomatis → kode SMS dipantau (lihat [bagian 20](#20-layanan-nokos-nomor-virtual)) |
 | Bendera negara | Setiap negara provider nokos diberi emoji bendera menurut ISO 3166-1 alpha-2 (`utils/flags.py`); kode tak dikenal memakai 🌐 |
 | Platform | Empat tombol hijau di paling atas daftar layanan, urut **Instagram → TikTok → Telegram → WhatsApp**. Tiap tombol membuka sub-kategori platform itu + daftar gabungannya dengan pagination |
-| Tampilan | Semua tombol layanan pelanggan (kategori, layanan, pencarian, riwayat, nokos, pembayaran) memakai warna hijau `success`; merah hanya untuk tombol batal |
+| Tampilan | Tombol berwarna Bot API 9.4 (`style`) dengan bentuk pil seragam: **hijau** untuk aksi utama (beli, konfirmasi, kirim bukti, verifikasi), **biru** untuk navigasi & pilihan, **merah** untuk batal/tutup/hapus/tolak, tanpa warna untuk info sekunder. Aksi utama satu baris sendiri, navigasi 2–3 tombol per baris, tombol keluar di baris bawah; teks penjelas panjang memakai blockquote |
 | Anti-duplikasi | `update_id` Telegram, pembayaran, OTP, bukti foto, dan struk diproses tepat sekali; status pengiriman struk disimpan di SQLite sehingga aman setelah restart |
 | Pembayaran | Manual: transfer bank, QRIS (dengan gambar), e-wallet, lainnya. Tanpa deposit/saldo |
 | Verifikasi | Bukti foto diteruskan ke admin, admin pilih **Verifikasi** / **Tolak**. Foto bukti bisa dibuka lagi dari detail pesanan pelanggan maupun panel admin |
@@ -510,7 +510,7 @@ Panel Admin → **💳 Metode Pembayaran**:
 - **✏️ Ubah Label & Detail** — nama metode, nama bank, nomor rekening, nama pemilik.
 - **📝 Ubah Instruksi** — instruksi pembayaran yang tampil di bawah detail metode.
 - **🖼️ Ganti Gambar QRIS** — kirim foto QRIS; gambar ikut terkirim ke pembeli.
-- **🔴 Hapus Metode** — label pada pesanan lama tetap tersimpan.
+- **🗑️ Hapus Metode** — label pada pesanan lama tetap tersimpan.
 
 Semua perubahan langsung dipakai bot tanpa restart karena dibaca dari database.
 Bila belum ada metode aktif, pembeli diarahkan ke **📞 Hubungi Admin**.
@@ -632,7 +632,8 @@ Buka dengan `/admin`. Menu:
 - **💳 Metode Pembayaran** — tambah/ubah/hapus, aktif/nonaktif, label + detail
   rekening (bank, nomor, nama pemilik), instruksi pembayaran, dan gambar QRIS.
   Semua perubahan langsung dipakai bot. Antrean bukti punya tombol **Verifikasi**,
-  **Tolak**, **🔁 Minta Kirim Ulang**, dan **🖼️ Riwayat Bukti**.
+  **Tolak**, **🔁 Minta Kirim Ulang**, **💵 Catat Nominal Diterima**, dan
+  **🖼️ Riwayat Bukti**.
 - **👥 Kelola Pengguna** — daftar, jumlah pesanan, total pembayaran, blokir/buka blokir.
 - **📢 Broadcast** — kirim pesan ke semua pengguna aktif dengan jeda anti flood. Proses berjalan di latar belakang (bot tetap melayani pengguna lain), progres & ringkasan dikirim ke chat admin, dan pesan yang HTML-nya ditolak Telegram otomatis dikirim ulang sebagai teks biasa.
 - **⚙️ Pengaturan Bot** — nama toko, tagline menu, info toko, banner menu (kirim foto atau URL), kontak admin, panduan, batas bayar, interval sinkron status (langsung diterapkan).
@@ -719,7 +720,7 @@ Tersedia pemeriksaan mandiri tanpa Telegram/internet:
 python tools/selfcheck.py
 ```
 
-Hasil pada build ini: **237 pemeriksaan lulus**, mencakup:
+Hasil pada build ini: **257 pemeriksaan lulus**, mencakup:
 
 - perhitungan markup, prioritas markup, harga manual, pembulatan ke atas;
 - validasi link & jumlah;
@@ -740,10 +741,12 @@ Hasil pada build ini: **237 pemeriksaan lulus**, mencakup:
 - draft pesanan diklaim sebelum invoice dibuat sehingga dua ketukan beruntun tidak membuat dua invoice;
 - pembayaran manual: kode unik tidak memakai kode order aktif, nominal = total + kode, dan bukti ganda saat menunggu verifikasi ditolak sehingga verifikasi tidak dobel;
 - alur tombol pembayaran manual diuji langsung lewat handler: **payproof** membuka mode unggah bukti hanya untuk pemilik invoice, **paydone** mengubah status menjadi menunggu verifikasi tanpa membuat bukti kedua saat ditekan ulang, dan **paycancel** membatalkan invoice yang belum dibayar (ketukan kedua ditolak);
+- pra-verifikasi bukti: nominal yang dicatat admin dari mutasi dibandingkan dengan tagihan berkode (sesuai/kurang/lebih), nominal nol ditolak, pencatatan ditolak setelah lunas, foto bukti yang sama terdeteksi sudah dipakai pesanan SMM **atau** nokos lain (pesanan sendiri tidak dianggap duplikat), bukti tanpa foto ditandai, dan tombol **💵 Catat Nominal Diterima** terpasang di detail pesanan;
 - mode polling menghapus webhook lama lebih dulu agar tidak gagal `409 Conflict`;
 - pesanan berbayar yang macet di `submitting` (SMM) atau `buying` (nokos) karena proses berhenti saat memanggil provider ditandai gagal-kirim setelah 15 menit, admin diberi tahu untuk memeriksa panel provider lebih dulu, tidak ada pengiriman/pembelian ulang otomatis, dan hasil provider yang datang terlambat tetap disimpan agar pesanan tidak dikirim/beli dobel (mekanismenya dipusatkan di `services/recovery.py`);
 - pesanan hasil pemulihan yang ternyata **sudah ada** di provider bisa diisi ID pesanan/nomor-nya dari Panel Admin (tombol **Isi ID Provider** di detail pesanan SMM, **Isi ID Provider** di detail nokos); ID yang tersimpan membuat tombol kirim/beli ulang hilang sehingga pesanan tidak dobel, dengan validasi format, audit log, dan notifikasi pelanggan;
-- penghapusan riwayat chat per pengguna/semua **tidak** menghapus pesanan, pembayaran, bukti, atau struk.
+- penghapusan riwayat chat per pengguna/semua **tidak** menghapus pesanan, pembayaran, bukti, atau struk;
+- konsistensi tampilan tombol (bagian `[12b]`): seluruh 321 tombol di `keyboards/` hanya memakai gaya `success`/`primary`/`danger`, tidak ada label yang masih memakai penanda warna 🔵/🟡/🟢/🔴, ketiga warna terpakai sesuai peran, dan tombol netral tetap ada;
 
 Selain itu sudah diverifikasi: seluruh file berhasil dikompilasi, semua modul dapat di-import, `build_application()` berhasil mendaftarkan seluruh handler, dan setiap keyboard dapat dirender.
 
@@ -852,8 +855,8 @@ dapat diubah dari panel admin (tersimpan di tabel `settings`, menang atas
 
 **Panel Admin → 🏦 Rekening Transfer**:
 
-- **🔵 Nama Bank**, **🔵 No. Rekening**, **🔵 Nama Pemilik Rekening**;
-- **🔵 Kode Unik Min/Max** (rentang kode unik yang dialokasikan);
+- **🏦 Nama Bank**, **🔢 No. Rekening**, **👤 Nama Pemilik Rekening**;
+- **🔻 Kode Unik Min** / **🔺 Kode Unik Max** (rentang kode unik yang dialokasikan);
 - **⚙️ Pengaturan Bot** → **⏰ Batas Bayar** untuk mengubah batas waktu.
 
 Setelah rekening diisi, kartu pembayaran pelanggan langsung memakai rekening
@@ -890,14 +893,23 @@ verifikasi, **bukan** lunas), **📞 Hubungi Admin**, **❌ Batalkan order**
    foto bukti lewat **📤 Kirim Bukti Transfer**.
 2. Bot menyimpan bukti (`file_id`, pengirim, nominal, metode, waktu, nomor
    bukti) lalu meneruskan foto + ringkasannya ke semua admin.
-3. Admin membuka **💳 Verifikasi Pembayaran** atau detail pesanan, lalu memilih
-   **Verifikasi**, **Tolak** (dengan alasan), atau **🔁 Minta Kirim Ulang**.
-4. **Verifikasi** menjadikan pembayaran `paid` dan pesanan dikirim ke provider;
+3. Admin membuka **💳 Verifikasi Pembayaran** atau detail pesanan. Antrean dan
+   detail menampilkan **pra-verifikasi**: nominal tagihan berkode, status
+   pencatatan nominal, selisih kurang/lebih, dan peringatan bila foto bukti yang
+   sama sudah dipakai pesanan lain (SMM maupun nokos).
+4. Admin menekan **💵 Catat Nominal Diterima** dan mengirim nominal yang
+   benar-benar masuk menurut mutasi rekening/e-wallet. Angka ini disimpan di
+   baris bukti (`payments.amount`, `amount_source = 'received'`) dan dicatat di
+   `audit_log`, sehingga bot bisa menunjukkan selisihnya.
+5. Admin memilih **Verifikasi**, **Tolak** (dengan alasan), atau
+   **🔁 Minta Kirim Ulang**.
+6. **Verifikasi** menjadikan pembayaran `paid` dan pesanan dikirim ke provider;
    **Tolak** menghentikan pesanan tanpa pengiriman.
 
 Admin **wajib** mencocokkan nominal bukti dengan mutasi rekening bank sungguhan
 (mobile banking/ATM) sebelum menekan Verifikasi — bot tidak membaca mutasi
-rekening.
+rekening. Pra-verifikasi hanya membandingkan angka yang dicatat admin; ia tidak
+membuktikan dana benar-benar masuk.
 
 ### 21.6 Skenario uji
 
@@ -911,7 +923,7 @@ rekening.
 | 6 | Tombol "Saya sudah bayar" tanpa foto bukti | status `awaiting_verification`, **bukan** lunas |
 | 7 | Metode dinonaktifkan admin | hilang dari daftar metode pembeli |
 
-Uji otomatis: `python tools/selfcheck.py` (237 pemeriksaan, termasuk alokasi
+Uji otomatis: `python tools/selfcheck.py` (257 pemeriksaan, termasuk alokasi
 kode unik dan anti-duplikasi verifikasi).
 
 ### 21.7 Batasan jujur
@@ -1013,9 +1025,9 @@ Panel Admin → **📢 Pengaturan Channel Telegram**:
 | Tambah/ubah channel | ➕ Tambah/Ubah Channel (username `@nama`, `t.me/nama`, atau ID `-100…`) |
 | Hapus channel | 🗑️ Hapus Channel (dengan konfirmasi) |
 | Lihat channel aktif | Tampil di halaman pengaturan |
-| Kirim struk | 🟢/🔴 Kirim Struk ke Channel |
-| Notifikasi pesanan | 🟢/🔴 Notifikasi Pesanan |
-| Notifikasi pembayaran | 🟢/🔴 Notifikasi Pembayaran |
+| Kirim struk | ✅/🚫 Kirim Struk ke Channel |
+| Notifikasi pesanan | ✅/🚫 Notifikasi Pesanan |
+| Notifikasi pembayaran | ✅/🚫 Notifikasi Pembayaran |
 | Format caption | ✏️ Format Caption Channel |
 | Tes koneksi | 🧪 Tes Koneksi |
 | Cek izin bot | 🔐 Cek Izin Bot |
@@ -1099,7 +1111,7 @@ Yang dicatat adalah pesan masuk pengguna, layar/menu bot (dengan `message_id` bi
 
 ### 22.8 Batasan yang jujur
 
-- Uji langsung ke Telegram/provider nokos membutuhkan token bot, API key provider, rekening nyata, dan channel sungguhan; lingkungan pengembangan ini memverifikasi lewat `python tools/selfcheck.py` (237 pemeriksaan), skrip integrasi DB, dan objek keyboard, bukan aplikasi Telegram asli.
+- Uji langsung ke Telegram/provider nokos membutuhkan token bot, API key provider, rekening nyata, dan channel sungguhan; lingkungan pengembangan ini memverifikasi lewat `python tools/selfcheck.py` (257 pemeriksaan), skrip integrasi DB, dan objek keyboard, bukan aplikasi Telegram asli.
 - Semua pembayaran diverifikasi manual oleh admin. Bot tidak membaca mutasi rekening bank, jadi admin harus mencocokkan nominal bukti dengan mutasi rekening sungguhan sebelum menekan Verifikasi. Jangan pernah menganggap screenshot sebagai bukti lunas.
 - Telegram membatasi penghapusan pesan bot (48 jam). Pesan yang lebih lama tetap ada di chat pengguna meski baris database-nya sudah dihapus.
 - Perubahan channel hanya berlaku untuk transaksi **berikutnya**; struk lama yang sudah ditandai `skipped` tidak dikirim ulang ke channel baru.

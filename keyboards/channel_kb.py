@@ -8,7 +8,9 @@ from keyboards.menus import btn, kb
 
 
 def _toggle(active: bool, label: str, data: str) -> InlineKeyboardButton:
-    icon = "🟢" if active else "🔴"
+    """Tombol sakelar: hijau ✅ saat aktif, merah 🚫 saat nonaktif."""
+
+    icon = "✅" if active else "🚫"
     return btn(f"{icon} {label}", data, style="success" if active else "danger")
 
 
@@ -21,7 +23,7 @@ def channel_menu(
     rows: "list[list[InlineKeyboardButton]]" = [
         [
             btn(
-                "➕ Tambah/Ubah Channel" if not has_channel else "🔵 Ubah Channel",
+                "➕ Tambah/Ubah Channel" if not has_channel else "✏️ Ubah Channel",
                 "adm:ch:set",
                 style="success",
             )
@@ -52,7 +54,7 @@ def input_cancel(data: str = "adm:ch", label: str = "❌ Batalkan") -> InlineKey
 def channel_delete_confirm() -> InlineKeyboardMarkup:
     return kb(
         [
-            [btn("🔴 Ya, Hapus Channel", "adm:ch:del_yes", style="danger")],
+            [btn("🗑️ Ya, Hapus Channel", "adm:ch:del_yes", style="danger")],
             [btn("↩️ Kembali", "adm:ch", style="primary")],
         ]
     )
@@ -105,7 +107,7 @@ def chat_user_confirm(user_id: int, label: str = "ya") -> InlineKeyboardMarkup:
         [
             [
                 btn(
-                    "🔴 Ya, Hapus Chat Pengguna",
+                    "Ya, Hapus Chat Pengguna",
                     f"adm:chat:user_yes:{user_id}",
                     style="danger",
                 )
@@ -118,7 +120,7 @@ def chat_user_confirm(user_id: int, label: str = "ya") -> InlineKeyboardMarkup:
 def chat_all_confirm() -> InlineKeyboardMarkup:
     return kb(
         [
-            [btn("🔴 Ya, Hapus SEMUA Riwayat", "adm:chat:all_yes", style="danger")],
+            [btn("🗑️ Ya, Hapus SEMUA Riwayat", "adm:chat:all_yes", style="danger")],
             [btn("↩️ Kembali", "adm:chat", style="primary")],
         ]
     )

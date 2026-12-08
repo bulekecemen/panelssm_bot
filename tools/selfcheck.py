@@ -50,6 +50,12 @@ from utils.helpers import utc_iso  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 KEYBOARD_DIR = ROOT / "keyboards"
 
+# Pembuat tombol di keyboards/*.py (btn + pembungkus warna di keyboards.menus).
+BUTTON_FACTORY_NAMES = {"btn", "primary", "success", "danger", "neutral"}
+BUTTON_STYLE_ALLOWED = {"success", "primary", "danger"}
+# Penanda warna lama pada label; warna kini diatur lewat ``style`` tombol.
+LEGACY_DOT_PREFIXES = ("🔵 ", "🟡 ", "🟢 ", "🔴 ")
+
 PASSED = 0
 FAILED: "list[str]" = []
 
@@ -138,7 +144,7 @@ def _keyboard_callbacks(directory: Path = KEYBOARD_DIR) -> "set[str]":
                 name = getattr(node.func, "id", None) or getattr(
                     node.func, "attr", None
                 )
-                if name == "btn" and len(node.args) >= 2:
+                if name in BUTTON_FACTORY_NAMES and len(node.args) >= 2:
                     data = node.args[1]
                 elif name == "InlineKeyboardButton":
                     for keyword in node.keywords:
@@ -155,6 +161,30 @@ def _keyboard_callbacks(directory: Path = KEYBOARD_DIR) -> "set[str]":
                 if text and ":" in text:
                     callbacks.add(text)
     return callbacks
+
+
+def _button_specs(directory: Path = KEYBOARD_DIR) -> "list[tuple[str, str | None]]":
+    """(label, style) setiap tombol di keyboards/*.py; label kosong bila dinamis."""
+
+    specs: "list[tuple[str, str | None]]" = []
+    for path in sorted(directory.glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+            if name not in BUTTON_FACTORY_NAMES or not node.args:
+                continue
+            label = ""
+            first = node.args[0]
+            if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                label = first.value
+            style = None
+            for keyword in node.keywords:
+                if keyword.arg == "style" and isinstance(keyword.value, ast.Constant):
+                    style = keyword.value.value
+            specs.append((label, style))
+    return specs
 
 
 def _unrouted_callbacks(root: Path = ROOT) -> "list[tuple[str, str]]":
@@ -992,6 +1022,28 @@ async def run() -> None:
         )
         for callback, reason in unrouted:
             print(f"     ❌ {callback} — {reason}")
+
+        # ------------------------------- gaya visual tombol (bentuk & struktur)
+        print("\n[12b] Gaya visual tombol konsisten di semua keyboard")
+        specs = _button_specs()
+        styles = [style for _label, style in specs if style is not None]
+        check(
+            len(specs) >= 150 and all(style in BUTTON_STYLE_ALLOWED for style in styles),
+            f"{len(specs)} tombol hanya memakai gaya success/primary/danger",
+        )
+        legacy_labels = [
+            label for label, _style in specs if label.startswith(LEGACY_DOT_PREFIXES)
+        ]
+        check(
+            not legacy_labels,
+            "label tombol tidak lagi memakai penanda warna 🔵/🟡/🟢/🔴",
+        )
+        colored = set(styles)
+        neutral_count = len([style for _label, style in specs if style is None])
+        check(
+            colored == BUTTON_STYLE_ALLOWED and neutral_count > 0,
+            f"tiga warna dipakai sesuai peran + {neutral_count} tombol netral",
+        )
 
         # -------------------------------------- notifikasi panjang & throttle
         print("\n[13] Notifikasi panjang & throttle per chat")
@@ -2370,6 +2422,236 @@ async def run() -> None:
             "paycancel kedua ditolak dengan peringatan",
         )
         notify_service.ADMIN_IDS = notify_backup
+
+        # ---------------- pra-verifikasi bukti: selisih nominal & bukti bekas
+        print("\n[22] Pra-verifikasi bukti: selisih nominal & bukti bekas")
+        from admin import panel as admin_panel
+
+        precheck_order = await order_service.create_order(
+            db, user, service, 1000, "https://x.com/precheck", settings
+        )
+        precheck_id = int(precheck_order["id"])
+        pay_target = int(precheck_order["pay_amount"])
+        proof_ok, _, _ = await order_service.attach_proof(
+            db, precheck_id, None, "file-bukti-bekas", 555001, 1001
+        )
+        check(proof_ok, "bukti pembayaran tersimpan untuk pemeriksaan pra-verifikasi")
+
+        checks = await order_service.precheck_proofs(db, [precheck_id])
+        info = checks.get(precheck_id) or {}
+        check(
+            info.get("expected") == pay_target
+            and info.get("state") == "match"
+            and info.get("recorded") is False
+            and info.get("has_proof") is True,
+            "pra-verifikasi memakai tagihan berkode & menandai nominal belum dicatat",
+        )
+        check(
+            "nominal" in order_service.precheck_badge(info).lower()
+            and any(
+                "belum dicatat" in line
+                for line in order_service.precheck_lines(info)
+            ),
+            "badge & rincian mengingatkan nominal mutasi belum dicatat",
+        )
+
+        ok_under, _ = await order_service.set_received_amount(
+            db, precheck_id, pay_target - 147, 999
+        )
+        info_under = (
+            await order_service.precheck_proofs(db, [precheck_id])
+        )[precheck_id]
+        check(
+            ok_under
+            and info_under["state"] == "under"
+            and info_under["diff"] == -147
+            and info_under["recorded"] is True,
+            "nominal diterima kurang terdeteksi sebagai selisih -147",
+        )
+        row_under = await db.fetchone(
+            "SELECT amount, amount_source FROM payments WHERE order_id = ? "
+            "ORDER BY id DESC LIMIT 1",
+            (precheck_id,),
+        )
+        audit_amount = await db.fetchone(
+            "SELECT detail FROM audit_log WHERE action = 'proof_amount_recorded' "
+            "ORDER BY id DESC LIMIT 1"
+        )
+        check(
+            row_under is not None
+            and int(row_under["amount"]) == pay_target - 147
+            and str(row_under["amount_source"]) == "received"
+            and audit_amount is not None
+            and str(pay_target - 147) in str(audit_amount["detail"]),
+            "nominal diterima tersimpan di baris bukti & tercatat di audit log",
+        )
+        check(
+            "kurang" in " ".join(order_service.precheck_lines(info_under))
+            and "kurang" in order_service.precheck_badge(info_under),
+            "rincian & badge menampilkan kekurangan nominal",
+        )
+
+        await order_service.set_received_amount(db, precheck_id, pay_target + 500, 999)
+        info_over = (
+            await order_service.precheck_proofs(db, [precheck_id])
+        )[precheck_id]
+        check(
+            info_over["state"] == "over"
+            and info_over["diff"] == 500
+            and "lebih" in order_service.precheck_badge(info_over),
+            "nominal diterima lebih terdeteksi sebagai selisih positif",
+        )
+        ok_zero, _ = await order_service.set_received_amount(db, precheck_id, 0, 999)
+        check(not ok_zero, "nominal nol ditolak saat mencatat nominal diterima")
+
+        reuse_order = await order_service.create_order(
+            db, user, service, 1000, "https://x.com/precheck-2", settings
+        )
+        reuse_id = int(reuse_order["id"])
+        await order_service.attach_proof(
+            db, reuse_id, None, "file-bukti-bekas", 555001, 1002
+        )
+        friends = await order_service.precheck_proofs(db, [precheck_id, reuse_id])
+        reuse_info = friends.get(reuse_id) or {}
+        own_info = (
+            await order_service.precheck_proofs(db, [precheck_id])
+        )[precheck_id]
+        check(
+            any(
+                item["invoice"] == precheck_order["invoice"]
+                and item["kind"] == "smm"
+                for item in reuse_info.get("duplicates", [])
+            ),
+            "bukti yang sudah dipakai pesanan SMM lain terdeteksi",
+        )
+        check(
+            any(
+                item["invoice"] == reuse_order["invoice"]
+                for item in own_info.get("duplicates", [])
+            )
+            and all(
+                item["invoice"] != precheck_order["invoice"]
+                for item in own_info.get("duplicates", [])
+            ),
+            "pesanan tidak menganggap buktinya sendiri sebagai duplikat",
+        )
+        check(
+            "bukti dipakai" in order_service.precheck_badge(reuse_info)
+            and any(
+                "sudah dipakai" in line
+                for line in order_service.precheck_lines(reuse_info)
+            ),
+            "badge & rincian memperingatkan bukti bekas pesanan lain",
+        )
+
+        nokos_seed = await db.fetchone(
+            "SELECT id FROM nokos_orders WHERE invoice = 'NKS-PRECHECK-1'"
+        )
+        if nokos_seed is None:
+            await db.execute(
+                "INSERT INTO nokos_orders("
+                "invoice, user_id, user_telegram_id, country, country_text, "
+                "operator, product, product_text, provider_price, provider_cost, "
+                "total_price, payment_status, order_status, created_at, updated_at"
+                ") VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    "NKS-PRECHECK-1",
+                    int(user["id"]),
+                    int(user["telegram_id"]),
+                    "id",
+                    "Indonesia",
+                    "any",
+                    "wa",
+                    "WhatsApp",
+                    "1000",
+                    900,
+                    2000,
+                    "awaiting_verification",
+                    "waiting_verification",
+                    utc_iso(),
+                    utc_iso(),
+                ),
+            )
+            nokos_id = int(
+                await db.scalar(
+                    "SELECT id FROM nokos_orders WHERE invoice = 'NKS-PRECHECK-1'",
+                    default=0,
+                )
+            )
+            await db.execute(
+                "INSERT INTO nokos_payments("
+                "order_id, amount, proof_file_id, status, submitted_at"
+                ") VALUES(?, ?, ?, 'waiting', ?)",
+                (nokos_id, 2000, "file-bukti-bekas", utc_iso()),
+            )
+        nokos_dupes = (
+            await order_service.precheck_proofs(db, [precheck_id])
+        )[precheck_id]["duplicates"]
+        check(
+            any(item["kind"] == "nokos" for item in nokos_dupes),
+            "bukti yang sama di pesanan nokos juga terdeteksi",
+        )
+        check(
+            (await order_service.precheck_proofs(db, [999999999])).get(999999999)
+            is None,
+            "pra-verifikasi mengabaikan pesanan yang tidak ada",
+        )
+
+        no_photo_order = await order_service.create_order(
+            db, user, service, 1000, "https://x.com/precheck-3", settings
+        )
+        no_photo_id = int(no_photo_order["id"])
+        await order_service.attach_proof(
+            db, no_photo_id, None, None, 555001, 1003, proof_type="none"
+        )
+        no_photo_info = (
+            await order_service.precheck_proofs(db, [no_photo_id])
+        )[no_photo_id]
+        check(
+            no_photo_info["has_proof"] is False
+            and "tanpa foto" in order_service.precheck_badge(no_photo_info)
+            and any(
+                "foto bukti" in line
+                for line in order_service.precheck_lines(no_photo_info)
+            ),
+            "bukti tanpa foto ditandai di antrean pra-verifikasi",
+        )
+
+        paid_target = await order_service.create_order(
+            db, user, service, 1000, "https://x.com/precheck-4", settings
+        )
+        paid_id = int(paid_target["id"])
+        await db.execute(
+            "UPDATE orders SET payment_status = 'paid' WHERE id = ?", (paid_id,)
+        )
+        ok_paid, _ = await order_service.set_received_amount(db, paid_id, 5000, 999)
+        check(
+            not ok_paid,
+            "nominal diterima tidak bisa dicatat setelah pembayaran lunas",
+        )
+
+        review_kb = admin_kb.payment_review(precheck_id)
+        callbacks = [
+            str(button.callback_data)
+            for row in review_kb.inline_keyboard
+            for button in row
+        ]
+        check(
+            f"adm:pay:amt:{precheck_id}" in callbacks,
+            "tombol Catat Nominal Diterima tersedia di detail pesanan",
+        )
+
+        panel_path = Path(admin_panel.__file__)
+        show_src = _handler_source(panel_path, "_show_order")
+        pending_src = _handler_source(panel_path, "_pending_payments")
+        route_src = _handler_source(panel_path, "_route")
+        check(
+            "precheck_proofs" in show_src
+            and "precheck_lines" in show_src
+            and "precheck_badge" in pending_src
+            and '"amt"' in route_src,
+            "layar antrean & detail admin memakai pemeriksaan pra-verifikasi",
+        )
 
         await db.close()
 

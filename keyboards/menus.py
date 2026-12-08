@@ -1,4 +1,17 @@
-"""Inline keyboard untuk sisi pengguna."""
+"""Inline keyboard untuk sisi pengguna.
+
+Gaya tampilan mengikuti panel tombol berwarna Telegram (Bot API 9.4+); semua
+tombol berbentuk pil dengan warna yang sama di seluruh layar:
+
+* ``success`` (hijau) — aksi positif: beli, konfirmasi, setuju, kirim bukti.
+* ``primary`` (biru)  — navigasi & pilihan: buka layar, pilih item, kembali.
+* ``danger``  (merah) — tindakan merusak: batalkan, tutup, hapus, tolak.
+* tanpa warna         — info sekunder: hubungi admin, menu utama, dokumen.
+
+Tata letak baris: aksi utama berdiri sendiri, navigasi 2–3 tombol per baris,
+dan tombol keluar (Tutup/Batal) selalu di baris paling bawah. Label memakai satu
+emoji fungsional di depan, tanpa penanda warna tambahan.
+"""
 
 from __future__ import annotations
 
@@ -64,37 +77,59 @@ def _grid(buttons: Sequence[InlineKeyboardButton], per_row: int = 2) -> list[lis
     return [list(buttons[i : i + per_row]) for i in range(0, len(buttons), per_row)]
 
 
-def _green(text: str, data: str) -> InlineKeyboardButton:
+def primary(text: str, data: str) -> InlineKeyboardButton:
+    """Tombol biru: navigasi dan pilihan."""
+
+    return btn(text, data, style="primary")
+
+
+def success(text: str, data: str) -> InlineKeyboardButton:
+    """Tombol hijau: aksi positif yang diharapkan pengguna."""
+
     return btn(text, data, style="success")
+
+
+def danger(text: str, data: str) -> InlineKeyboardButton:
+    """Tombol merah: batal, tutup, hapus, atau tolak."""
+
+    return btn(text, data, style="danger")
+
+
+def neutral(text: str, data: str) -> InlineKeyboardButton:
+    """Tombol tanpa warna: info sekunder dan jalan keluar ke menu."""
+
+    return btn(text, data)
 
 
 def platform_bar() -> "list[list[InlineKeyboardButton]]":
     """Empat pintasan platform, selalu urut Instagram → TikTok → Telegram → WhatsApp."""
 
-    return _grid([_green(label, data) for label, _slug, data in PLATFORM_BUTTONS], 2)
+    return _grid([primary(label, data) for label, _slug, data in PLATFORM_BUTTONS], 2)
 
 
 def main_menu(is_admin_user: bool = False) -> InlineKeyboardMarkup:
-    rows = [
+    rows: list[list[InlineKeyboardButton]] = [
         [
-            _green("🛒 Menu Layanan", "m:buy"),
-            _green("🔎 Cek Pesanan", "m:check"),
+            success("🛒 Menu Layanan", "m:buy"),
+            primary("🔎 Cek Pesanan", "m:check"),
         ],
-        [_green("📱 Nokos / Nomor Virtual", "nks:home")],
         [
-            _green("🧾 Riwayat Transaksi", "m:hist"),
-            _green("📖 Panduan Pembelian", "m:guide"),
+            primary("📱 Nokos", "nks:home"),
+            primary("🧾 Riwayat", "m:hist"),
+            primary("📖 Panduan", "m:guide"),
         ],
-        [_green("📞 Hubungi Admin", "m:contact")],
-        [btn("🧹 Hapus Riwayat Chat Saya", "m:delchat", style="danger")],
+        [
+            neutral("📞 Hubungi Admin", "m:contact"),
+            danger("🧹 Hapus Riwayat Chat", "m:delchat"),
+        ],
     ]
     if is_admin_user:
-        rows.append([_green("⚙️ Panel Admin", "adm:home")])
+        rows.append([success("⚙️ Panel Admin", "adm:home")])
     return kb(rows)
 
 
 def back_menu(label: str = "🏠 Menu Utama", data: str = "m:home") -> InlineKeyboardMarkup:
-    return kb([[_green(label, data)]])
+    return kb([[neutral(label, data)]])
 
 
 def categories(
@@ -104,21 +139,21 @@ def categories(
 ) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = list(platform_bar())
     buttons = [
-        _green(f"📁 {row['name']} ({row['total']})", f"c:{row['id']}:0")
+        primary(f"📁 {row['name']} ({row['total']})", f"c:{row['id']}:0")
         for row in categories_list
     ]
     rows.extend(_grid(buttons, 2))
     nav: list[InlineKeyboardButton] = []
     if page > 0:
-        nav.append(_green("⬅️ Sebelumnya", f"cat:{page - 1}"))
+        nav.append(primary("⬅️ Sebelumnya", f"cat:{page - 1}"))
     if page < pages - 1:
-        nav.append(_green("Berikutnya ➡️", f"cat:{page + 1}"))
+        nav.append(primary("Berikutnya ➡️", f"cat:{page + 1}"))
     if nav:
         rows.append(nav)
     rows.append(
         [
-            _green("🔍 Cari Layanan", "m:search"),
-            _green("🏠 Menu", "m:home"),
+            primary("🔍 Cari Layanan", "m:search"),
+            neutral("🏠 Menu", "m:home"),
         ]
     )
     return kb(rows)
@@ -133,20 +168,18 @@ def services(
     rows: list[list[InlineKeyboardButton]] = []
     for row in services_list:
         price = format_price(row["sell_price"])
-        rows.append(
-            [_green(f"{row['name']} — {price}/1K", f"d:{row['id']}")]
-        )
+        rows.append([primary(f"{row['name']} — {price}/1K", f"d:{row['id']}")])
     nav: list[InlineKeyboardButton] = []
     if page > 0:
-        nav.append(_green("⬅️", f"s:{category_id}:{page - 1}"))
+        nav.append(primary("⬅️", f"s:{category_id}:{page - 1}"))
     if page < pages - 1:
-        nav.append(_green("➡️", f"s:{category_id}:{page + 1}"))
+        nav.append(primary("➡️", f"s:{category_id}:{page + 1}"))
     if nav:
         rows.append(nav)
     rows.append(
         [
-            _green("📂 Kategori", "m:cats"),
-            _green("🏠 Menu", "m:home"),
+            primary("📂 Kategori", "m:cats"),
+            neutral("🏠 Menu", "m:home"),
         ]
     )
     return kb(rows)
@@ -155,17 +188,17 @@ def services(
 def service_detail(service_id: int, category_id: int) -> InlineKeyboardMarkup:
     return kb(
         [
-            [_green("🛒 Beli Sekarang", f"buy:{service_id}")],
+            [success("🛒 Beli Sekarang", f"buy:{service_id}")],
             [
-                _green("⬅️ Kembali", f"s:{category_id}:0"),
-                _green("📂 Kategori", "m:cats"),
+                primary("⬅️ Kembali", f"s:{category_id}:0"),
+                neutral("📂 Kategori", "m:cats"),
             ],
         ]
     )
 
 
 def cancel_draft() -> InlineKeyboardMarkup:
-    return kb([[btn("🔴 Batalkan", "m:home", style="danger")]])
+    return kb([[danger("❌ Tutup", "m:home")]])
 
 
 def delete_chat_confirm() -> InlineKeyboardMarkup:
@@ -173,8 +206,8 @@ def delete_chat_confirm() -> InlineKeyboardMarkup:
 
     return kb(
         [
-            [btn("🔴 Ya, Hapus Riwayat Saya", "m:delchat:yes", style="danger")],
-            [btn("↩️ Kembali", "m:home", style="primary")],
+            [danger("🗑️ Ya, Hapus Riwayat Saya", "m:delchat:yes")],
+            [primary("🔄 Kembali", "m:home")],
         ]
     )
 
@@ -182,8 +215,8 @@ def delete_chat_confirm() -> InlineKeyboardMarkup:
 def confirm_order(service_id: int) -> InlineKeyboardMarkup:
     return kb(
         [
-            [_green("🟢 Konfirmasi Pesanan", f"co:{service_id}")],
-            [btn("🔴 Batalkan", "m:home", style="danger")],
+            [success("✅ Konfirmasi Pesanan", f"co:{service_id}")],
+            [danger("❌ Batalkan", "m:home")],
         ]
     )
 
@@ -194,15 +227,15 @@ def payment_methods(
     """Daftar metode pembayaran aktif yang dapat dipilih pembeli."""
 
     rows: list[list[InlineKeyboardButton]] = [
-        [_green(f"💳 {row['label']}", f"pm:{order_id}:{row['id']}")]
+        [primary(f"💳 {row['label']}", f"pm:{order_id}:{row['id']}")]
         for row in methods
     ]
     if not methods:
-        rows.append([_green("📞 Hubungi Admin", "m:contact")])
+        rows.append([neutral("📞 Hubungi Admin", "m:contact")])
     rows.append(
         [
-            _green("🔎 Cek Pesanan", f"od:{order_id}"),
-            _green("🏠 Menu", "m:home"),
+            primary("🔎 Cek Pesanan", f"od:{order_id}"),
+            neutral("🏠 Menu", "m:home"),
         ]
     )
     return kb(rows)
@@ -212,13 +245,13 @@ def payment_card(order_id: int, method_id: int = 0) -> InlineKeyboardMarkup:
     """Tombol kartu pembayaran setelah metode dipilih."""
 
     rows: list[list[InlineKeyboardButton]] = [
-        [_green("📤 Kirim Bukti Transfer", f"payproof:{order_id}:{method_id}")],
-        [_green("✅ Saya sudah bayar", f"paydone:{order_id}")],
-        [_green("📞 Hubungi Admin", "m:contact")],
-        [btn("❌ Batalkan order", f"paycancel:{order_id}", style="danger")],
+        [success("📤 Kirim Bukti Transfer", f"payproof:{order_id}:{method_id}")],
+        [primary("✅ Saya sudah bayar", f"paydone:{order_id}")],
+        [neutral("📞 Hubungi Admin", "m:contact")],
+        [danger("❌ Batalkan Order", f"paycancel:{order_id}")],
         [
-            _green("⬅️ Ganti Metode", f"pm:{order_id}"),
-            _green("🔎 Cek Pesanan", f"od:{order_id}"),
+            primary("⬅️ Ganti Metode", f"pm:{order_id}"),
+            neutral("🔎 Cek Pesanan", f"od:{order_id}"),
         ],
     ]
     return kb(rows)
@@ -229,11 +262,10 @@ def proof_resend(order_id: int) -> InlineKeyboardMarkup:
 
     return kb(
         [
-            [_green("📤 Kirim Ulang Bukti", f"pm:{order_id}")],
-            [_green("🔎 Detail Pesanan", f"od:{order_id}")],
+            [success("📤 Kirim Ulang Bukti", f"pm:{order_id}")],
+            [primary("🔎 Detail Pesanan", f"od:{order_id}")],
         ]
     )
-
 
 
 def order_detail_user(
@@ -245,23 +277,23 @@ def order_detail_user(
 ) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
     actions: list[InlineKeyboardButton] = []
-    if can_refresh:
-        actions.append(_green("🔄 Cek Status", f"ck:{order_id}"))
     if can_pay:
-        actions.append(_green("💳 Info Pembayaran", f"pay:{order_id}"))
+        actions.append(success("💳 Info Pembayaran", f"pay:{order_id}"))
+    if can_refresh:
+        actions.append(primary("🔄 Cek Status", f"ck:{order_id}"))
     if actions:
         rows.append(actions)
     documents: list[InlineKeyboardButton] = []
     if has_proof:
-        documents.append(_green("🖼️ Lihat Bukti Transfer", f"od:{order_id}:p"))
+        documents.append(neutral("🖼️ Lihat Bukti", f"od:{order_id}:p"))
     if has_receipt:
-        documents.append(_green("🧾 Lihat Struk", f"od:{order_id}:r"))
+        documents.append(neutral("🧾 Lihat Struk", f"od:{order_id}:r"))
     if documents:
         rows.append(documents)
     rows.append(
         [
-            _green("🧾 Riwayat", "m:hist"),
-            _green("🏠 Menu", "m:home"),
+            primary("🧾 Riwayat", "m:hist"),
+            neutral("🏠 Menu", "m:home"),
         ]
     )
     return kb(rows)
@@ -269,49 +301,49 @@ def order_detail_user(
 
 def orders_list(orders_list: Sequence[Mapping[str, Any]], page: int, pages: int) -> InlineKeyboardMarkup:
     rows = [
-        [_green(f"{row['invoice']} • {row['headline']}", f"od:{row['id']}")]
+        [primary(f"{row['invoice']} • {row['headline']}", f"od:{row['id']}")]
         for row in orders_list
     ]
     nav: list[InlineKeyboardButton] = []
     if page > 0:
-        nav.append(_green("⬅️", f"h:{page - 1}"))
+        nav.append(primary("⬅️", f"h:{page - 1}"))
     if page < pages - 1:
-        nav.append(_green("➡️", f"h:{page + 1}"))
+        nav.append(primary("➡️", f"h:{page + 1}"))
     if nav:
         rows.append(nav)
-    rows.append([_green("🏠 Menu Utama", "m:home")])
+    rows.append([neutral("🏠 Menu Utama", "m:home")])
     return kb(rows)
 
 
 def history(orders_list: Sequence[Mapping[str, Any]], page: int, pages: int) -> InlineKeyboardMarkup:
     rows = [
-        [_green(f"{row['invoice']} • {row['headline']}", f"od:{row['id']}")]
+        [primary(f"{row['invoice']} • {row['headline']}", f"od:{row['id']}")]
         for row in orders_list
     ]
     nav: list[InlineKeyboardButton] = []
     if page > 0:
-        nav.append(_green("⬅️", f"h:{page - 1}"))
+        nav.append(primary("⬅️", f"h:{page - 1}"))
     if page < pages - 1:
-        nav.append(_green("➡️", f"h:{page + 1}"))
+        nav.append(primary("➡️", f"h:{page + 1}"))
     if nav:
         rows.append(nav)
-    rows.append([_green("🏠 Menu Utama", "m:home")])
+    rows.append([neutral("🏠 Menu Utama", "m:home")])
     return kb(rows)
 
 
 def search_results(results: Sequence[Mapping[str, Any]], page: int, pages: int) -> InlineKeyboardMarkup:
     rows = [
-        [_green(f"{row['name']} — {format_price(row['sell_price'])}/1K", f"d:{row['id']}")]
+        [primary(f"{row['name']} — {format_price(row['sell_price'])}/1K", f"d:{row['id']}")]
         for row in results
     ]
     nav: list[InlineKeyboardButton] = []
     if page > 0:
-        nav.append(_green("⬅️", f"srch:{page - 1}"))
+        nav.append(primary("⬅️", f"srch:{page - 1}"))
     if page < pages - 1:
-        nav.append(_green("➡️", f"srch:{page + 1}"))
+        nav.append(primary("➡️", f"srch:{page + 1}"))
     if nav:
         rows.append(nav)
-    rows.append([_green("🔍 Cari Lagi", "m:search"), _green("🏠 Menu", "m:home")])
+    rows.append([primary("🔍 Cari Lagi", "m:search"), neutral("🏠 Menu", "m:home")])
     return kb(rows)
 
 
@@ -321,14 +353,14 @@ def platform_menu(
     """Sub-kategori satu platform + akses ke seluruh layanan platform itu."""
 
     rows = [
-        [_green(f"📁 {row['name']} ({row['total']})", f"c:{row['id']}:0")]
+        [primary(f"📁 {row['name']} ({row['total']})", f"c:{row['id']}:0")]
         for row in categories_list
     ]
-    rows.append([_green(f"🗂️ Semua Layanan {label}", f"pf:{slug}:0")])
+    rows.append([success(f"🗂️ Semua Layanan {label}", f"pf:{slug}:0")])
     rows.append(
         [
-            _green("📂 Kategori", "m:cats"),
-            _green("🏠 Menu", "m:home"),
+            primary("📂 Kategori", "m:cats"),
+            neutral("🏠 Menu", "m:home"),
         ]
     )
     return kb(rows)
@@ -342,25 +374,20 @@ def platform_services(
     label: str,
 ) -> InlineKeyboardMarkup:
     rows = [
-        [
-            _green(
-                f"{row['name']} — {format_price(row['sell_price'])}/1K",
-                f"d:{row['id']}",
-            )
-        ]
+        [primary(f"{row['name']} — {format_price(row['sell_price'])}/1K", f"d:{row['id']}")]
         for row in services_list
     ]
     nav: list[InlineKeyboardButton] = []
     if page > 0:
-        nav.append(_green("⬅️", f"pf:{slug}:{page - 1}"))
+        nav.append(primary("⬅️", f"pf:{slug}:{page - 1}"))
     if page < pages - 1:
-        nav.append(_green("➡️", f"pf:{slug}:{page + 1}"))
+        nav.append(primary("➡️", f"pf:{slug}:{page + 1}"))
     if nav:
         rows.append(nav)
     rows.append(
         [
-            _green(f"📂 {label}", PLATFORM_HOME.get(slug, "m:cats")),
-            _green("🏠 Menu", "m:home"),
+            primary(f"📂 {label}", PLATFORM_HOME.get(slug, "m:cats")),
+            neutral("🏠 Menu", "m:home"),
         ]
     )
     return kb(rows)
@@ -370,6 +397,6 @@ def contact_admin(url: str) -> InlineKeyboardMarkup:
     return kb(
         [
             [InlineKeyboardButton("💬 Chat Admin", url=url)],
-            [_green("🏠 Menu Utama", "m:home")],
+            [neutral("🏠 Menu Utama", "m:home")],
         ]
     )
