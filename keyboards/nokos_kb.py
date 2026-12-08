@@ -75,13 +75,13 @@ def summary() -> InlineKeyboardMarkup:
     )
 
 
-def payment_card(order_id: int, qris: bool = False) -> InlineKeyboardMarkup:
-    """Tombol kartu pembayaran untuk pesanan nokos."""
+def payment_card(order_id: int) -> InlineKeyboardMarkup:
+    """Tombol kartu pembayaran nokos: hubungi admin, tandai bayar, atau batal."""
 
-    done_label = "✅ Saya sudah bayar" if qris else "✅ Saya sudah transfer"
     return kb(
         [
-            [btn(done_label, f"nks:paydone:{order_id}", style="success")],
+            [btn("📞 Hubungi Admin", "m:contact", style="success")],
+            [btn("✅ Saya sudah bayar", f"nks:paydone:{order_id}", style="success")],
             [btn("❌ Batalkan order", f"nks:paycancel:{order_id}", style="danger")],
             [
                 btn("🔎 Detail", f"nks:od:{order_id}", style="primary"),
@@ -89,90 +89,6 @@ def payment_card(order_id: int, qris: bool = False) -> InlineKeyboardMarkup:
             ],
         ]
     )
-
-
-def payment_choice(
-    order_id: int,
-    *,
-    qris: bool,
-    bank: bool,
-    methods: Sequence[Mapping[str, Any]],
-) -> InlineKeyboardMarkup:
-    """Daftar metode pembayaran nokos yang bisa dipilih pembeli."""
-
-    rows: "list[list[InlineKeyboardButton]]" = []
-    if qris:
-        rows.append(
-            [btn("📱 QRIS — nominal otomatis", f"nks:payqris:{order_id}", style="success")]
-        )
-    if bank:
-        rows.append(
-            [
-                btn(
-                    "🏦 Transfer Bank — nominal unik",
-                    f"nks:paybank:{order_id}",
-                    style="success",
-                )
-            ]
-        )
-    rows.extend(
-        [
-            [
-                btn(
-                    f"💳 {row['label']}",
-                    f"nks:pm:{order_id}:{row['id']}",
-                    style="success",
-                )
-            ]
-            for row in methods
-        ]
-    )
-    if not rows:
-        rows.append([btn("📞 Hubungi Admin", "m:contact", style="danger")])
-    rows.append(
-        [
-            btn("🔎 Detail Pesanan", f"nks:od:{order_id}", style="success"),
-            btn("🏠 Menu", "m:home", style="success"),
-        ]
-    )
-    return kb(rows)
-
-
-def payment_methods(
-    order_id: int, methods: Sequence[Mapping[str, Any]], online: bool = False
-) -> InlineKeyboardMarkup:
-    rows: "list[list[InlineKeyboardButton]]" = []
-    if online:
-        rows.append(
-            [
-                btn(
-                    "💳 Pembayaran Transfer",
-                    f"nks:pay:{order_id}",
-                    style="success",
-                )
-            ]
-        )
-    rows.extend(
-        [
-            [
-                btn(
-                    f"💳 {row['label']}",
-                    f"nks:pm:{order_id}:{row['id']}",
-                    style="success",
-                )
-            ]
-            for row in methods
-        ]
-    )
-    if not methods:
-        rows.append([btn("📞 Hubungi Admin", "m:contact", style="danger")])
-    rows.append(
-        [
-            btn("🔎 Detail Pesanan", f"nks:od:{order_id}", style="success"),
-            btn("🏠 Menu", "m:home", style="success"),
-        ]
-    )
-    return kb(rows)
 
 
 def order_actions(

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 from datetime import timedelta
-from pathlib import Path
 from typing import Any, Mapping
 
 from telegram import Update
@@ -494,6 +493,9 @@ async def _create_order(
         )
         return
 
+    # QRIS tidak lagi ditampilkan ke pembeli, jadi QR tidak perlu dibuat.
+    order_settings = dict(settings)
+    order_settings["qris_static_payload"] = ""
     try:
         order = await nokos_service.create_order(
             db,
@@ -504,7 +506,7 @@ async def _create_order(
             product=str(draft["product"]),
             product_text=str(draft["product_text"]),
             cost_usd=draft.get("cost"),
-            settings=settings,
+            settings=order_settings,
         )
     except qris_dynamic.QRISError as exc:
         logger.warning("QRIS nokos gagal dibuat untuk user %s: %s", user["telegram_id"], exc)
@@ -530,7 +532,7 @@ async def _create_order(
     context.user_data["nokos_proof_order_id"] = int(order["id"])
     context.user_data["state"] = "nokos_await_proof"
     data["draft"] = None
-    await _show_payment_methods(update, context, order)
+    await _show_payment_card(update, context, order)
     await notify.notify_admins(
         context.bot,
         "🆕 <b>Pesanan Nokos Baru</b>\n\n"
@@ -544,161 +546,23 @@ async def _create_order(
     )
 
 
-async def _send_qris_card(
-    update: Update, context: ContextTypes.DEFAULT_TYPE, order: Mapping[str, Any], kb
-) -> None:
-    """Kirim foto QRIS nokos; gagal kirim gambar → fallback payload teks."""
-
-    chat_id = update.effective_chat.id
-    image = order.get("qris_image")
-    if image and Path(str(image)).exists():
-        try:
-            await context.bot.send_photo(
-                chat_id=chat_id,
-                photo=str(image),
-                caption=helpers.clip_html_text(
-                    qris_dynamic.qris_card_text(order, kind="nokos"),
-                    helpers.MAX_CAPTION,
-                ),
-                reply_markup=kb,
-                parse_mode=ParseMode.HTML,
-            )
-            return
-        except Exception:  # noqa: BLE001 - fallback ke teks
-            logger.exception(
-                "Gagal mengirim gambar QR nokos %s", order.get("invoice")
-            )
-    await context.bot.send_message(
-        chat_id=chat_id,
-        text=helpers.clip_html_text(
-            qris_dynamic.qris_payload_fallback_text(order), helpers.MAX_MESSAGE
-        ),
-        reply_markup=kb,
-        parse_mode=ParseMode.HTML,
-        disable_web_page_preview=True,
-    )
-
-
-async def _show_bank_card(
-    update: Update, context: ContextTypes.DEFAULT_TYPE, order: Mapping[str, Any]
-) -> None:
-    """Kartu transfer bank nokos dengan nominal berkode unik."""
-
-    db = get_db(context)
-    settings = await db.get_settings()
-    cfg = mutations.bank_config(settings)
-    text = mutations.payment_card_text(order, settings, kind="nokos")
-    if not cfg["account_number"] or not cfg["account_holder"]:
-        text += (
-            "\n\n⚠️ <b>Rekening tujuan belum diisi admin.</b> Jangan transfer "
-            "dulu; hubungi admin agar rekening diisi di Panel Admin."
-        )
-    await _render(update, text, nokos_kb.payment_card(int(order["id"])))
-
-
 async def _show_payment_card(
     update: Update, context: ContextTypes.DEFAULT_TYPE, order: Mapping[str, Any]
 ) -> None:
-    """Kartu QRIS dinamis, atau transfer bank cadangan."""
+    """Kartu pembayaran nokos: seluruh pembayaran diatur langsung oleh admin."""
 
-    if order.get("qris_payload"):
-        kb = nokos_kb.payment_card(int(order["id"]), qris=True)
-        await _send_qris_card(update, context, order, kb)
-        return
-    await _show_bank_card(update, context, order)
-
-
-async def _show_payment_methods(
-    update: Update, context: ContextTypes.DEFAULT_TYPE, order: Mapping[str, Any]
-) -> None:
-    """Pilih metode pembayaran nokos: QRIS, transfer bank, atau metode manual."""
-
-    db = get_db(context)
-    settings = await db.get_settings()
-    methods = await db.fetchall(
-        "SELECT * FROM payment_methods WHERE is_active = 1 "
-        "ORDER BY sort_order ASC, id ASC"
-    )
-    cfg = mutations.bank_config(settings)
-    has_bank = bool(cfg["account_number"] and cfg["account_holder"])
-    has_qris = bool(order.get("qris_payload"))
-    options = int(has_qris) + int(has_bank) + len(methods)
-    if options <= 1 and not methods:
-        await _show_payment_card(update, context, order)
-        return
-
-    text = "\n".join(
-        [
-            "💳 <b>Pilih Metode Pembayaran</b>",
-            "",
-            f"Invoice: <code>{esc(order['invoice'])}</code>",
-            f"Produk: {esc(order.get('product_text') or '-')} — "
-            f"{esc(order.get('country_text') or '-')}",
-            f"Total Belanja: {format_rupiah(order.get('total_price'))}",
-            f"Kode Unik: <b>+{int(order.get('unique_code') or 0)}</b>",
-            f"<b>Nominal Bayar: {format_rupiah(order.get('pay_amount') or order.get('total_price'))}</b>",
-            f"Batas Bayar: {fmt_dt(order.get('payment_deadline'))}",
-            "",
-            "Pilih metode di bawah ini. Bayar <b>persis</b> sebesar nominal "
-            "bayar (termasuk kode unik) agar pembayaran terverifikasi otomatis.",
-        ]
-    )
-    await _render(
-        update,
-        text,
-        nokos_kb.payment_choice(
-            int(order["id"]), qris=has_qris, bank=has_bank, methods=methods
-        ),
-    )
-
-
-async def _payment_method_detail(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
-    order_id: int,
-    method_id: int,
-) -> None:
-    db = get_db(context)
-    order = await db.fetchone(
-        "SELECT * FROM nokos_orders WHERE id = ? AND user_telegram_id = ?",
-        (order_id, int(update.effective_user.id)),
-    )
-    if not order:
-        await helpers.safe_answer(update.callback_query, "Pesanan tidak ditemukan.", True)
-        return
-    if order["payment_status"] != "pending_payment":
-        await helpers.safe_answer(
-            update.callback_query,
-            f"Status pembayaran: {nokos_service.payment_label(order['payment_status'])}.",
-            True,
-        )
-        return
-    method = await db.fetchone(
-        "SELECT * FROM payment_methods WHERE id = ? AND is_active = 1", (method_id,)
-    )
-    if not method:
-        await helpers.safe_answer(
-            update.callback_query, "Metode pembayaran tidak tersedia.", True
-        )
-        return
-
-    context.user_data["nokos_method_id"] = int(method["id"])
     text = (
-        f"💳 <b>{esc(method['label'])}</b>\n\n"
-        f"{helpers.clip_html(method['details'], 900)}\n\n"
+        "💳 <b>Menunggu Pembayaran</b>\n\n"
         f"Invoice: <code>{esc(order['invoice'])}</code>\n"
-        f"Total Belanja: {format_rupiah(order['total_price'])}\n"
-        f"Kode Unik: <b>+{int(order.get('unique_code') or 0)}</b>\n"
-        f"<b>Nominal Bayar: {format_rupiah(order.get('pay_amount') or order['total_price'])}</b>\n"
+        f"Produk: {esc(order.get('product_text') or '-')} — "
+        f"{esc(order.get('country_text') or '-')}\n"
+        f"Total Belanja: {format_rupiah(order.get('total_price'))}\n"
         f"Batas Bayar: {fmt_dt(order.get('payment_deadline'))}\n\n"
-        "Setelah membayar, kirim <b>FOTO bukti transfer</b> ke chat ini."
+        "Pembayaran diproses langsung oleh admin. Tekan <b>📞 Hubungi Admin</b> "
+        "untuk menyelesaikan pembayaran, lalu <b>✅ Saya sudah bayar</b> setelah "
+        "membayar agar pesanan segera diverifikasi."
     )
-    await helpers.render(
-        update.callback_query,
-        text,
-        nokos_kb.back_home("⬅️ Metode Lain", f"nks:pay:{order_id}"),
-        photo=method.get("image_file_id"),
-    )
+    await _render(update, text, nokos_kb.payment_card(int(order["id"])))
 
 
 async def _mark_transfer_claimed(
@@ -786,7 +650,6 @@ def _detail_text(order: Mapping[str, Any]) -> str:
         f"Operator: {esc(order['operator'])}",
         f"Total Pembayaran: <b>{format_rupiah(order['total_price'])}</b>",
         f"Status Pembayaran: <b>{nokos_service.payment_label(order['payment_status'])}</b>",
-        *( [f"Nominal Transfer: <b>{format_rupiah(order['pay_amount'])}</b>"] if order.get("pay_amount") else [] ),
         f"Tanggal Transaksi: {fmt_dt(order['created_at'])}",
     ]
     if order.get("payment_deadline") and order["payment_status"] == "pending_payment":
@@ -1049,10 +912,8 @@ async def cb_nokos(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await _cancel_order_user(update, context, int(parts[2]))
         return
 
-    if action == "pm" and len(parts) > 3 and parts[2].isdigit() and parts[3].isdigit():
-        await _payment_method_detail(
-            update, context, int(parts[2]), int(parts[3])
-        )
+    if action == "pm" and len(parts) > 2 and parts[2].isdigit():
+        await _show_nokos_pay(update, context, int(parts[2]))
         return
 
     if action == "od" and len(parts) > 2 and parts[2].isdigit():
@@ -1099,7 +960,7 @@ async def cb_nokos(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 async def _show_nokos_card(
     update: Update, context: ContextTypes.DEFAULT_TYPE, order_id: int, mode: str
 ) -> None:
-    """Tampilkan kartu QRIS atau kartu transfer bank untuk satu order nokos."""
+    """Tampilkan kartu Menunggu Pembayaran untuk satu order nokos."""
 
     db = get_db(context)
     order = await db.fetchone(
@@ -1121,10 +982,7 @@ async def _show_nokos_card(
             nokos_kb.back_home("⬅️ Detail", f"nks:od:{order_id}"),
         )
         return
-    if mode == "qris":
-        await _show_payment_card(update, context, order)
-    else:
-        await _show_bank_card(update, context, order)
+    await _show_payment_card(update, context, order)
 
 
 async def _show_nokos_pay(
@@ -1150,7 +1008,7 @@ async def _show_nokos_pay(
             nokos_kb.back_home("⬅️ Detail", f"nks:od:{order_id}"),
         )
         return
-    await _show_payment_methods(update, context, order)
+    await _show_payment_card(update, context, order)
 
 
 async def handle_search_text(

@@ -496,23 +496,15 @@ Catatan:
 
 ## 10. Konfigurasi Metode Pembayaran
 
-Panel Admin → **💳 Metode Pembayaran** → **➕ Tambah Metode**:
+Bot **tidak menampilkan metode pembayaran apa pun** ke pembeli: baik QRIS
+dinamis, transfer bank, maupun metode manual dari panel admin. Setelah invoice
+terbit, pembeli hanya melihat ringkasan tagihan dan tombol **📞 Hubungi Admin**;
+admin mengirim detail pembayaran langsung di chat lalu memverifikasi manual.
 
-```
-jenis|label|detail
-```
+Panel Admin → **💳 Metode Pembayaran** masih tersedia sebagai daftar internal
+(tambah/ubah/hapus, aktif/nonaktif), tetapi tidak dipakai di layar pembeli.
+Pengaturan QRIS statis dan rekening bank juga tidak lagi tampil ke pembeli.
 
-Contoh:
-
-```
-bank|BCA|No. Rek 1234567890 a.n. Nama Pemilik
-qris|QRIS All Payment|Scan QRIS di bawah ini
-ewallet|DANA|08123456789 a.n. Nama Pemilik
-```
-
-- **Ubah nomor rekening/informasi**: buka metode → **✏️ Ubah Label & Detail**.
-- **Ganti gambar QRIS**: buka metode → **🖼️ Ganti Gambar QRIS**, lalu kirim foto. Gambar akan dikirim otomatis saat pelanggan memilih QRIS.
-- **Aktif/nonaktif**: tombol 🟢/🔴 pada detail metode.
 - **Batas waktu pembayaran**: Panel Admin → **⚙️ Pengaturan Bot** → **⏰ Batas Bayar** (5–10080 menit).
 
 Bot **tidak** memakai deposit/saldo dan **tidak** memakai Telegram Payments/Stars: pelanggan membayar langsung per invoice, lalu admin memverifikasi bukti transfer. Ini sesuai ketentuan pembayaran manual.
@@ -528,8 +520,8 @@ Bot **tidak** memakai deposit/saldo dan **tidak** memakai Telegram Payments/Star
 7. Bot menampilkan ringkasan pembelian.
 8. Pelanggan menekan **Konfirmasi Pesanan**.
 9. Bot membuat invoice (`INV-YYYYMMDD-XXXX`) dengan batas waktu.
-10. Pelanggan memilih metode dan melakukan pembayaran.
-11. Pelanggan mengirim **foto bukti transfer** ke bot.
+10. Pelanggan menekan **📞 Hubungi Admin** dan membayar sesuai arahan admin.
+11. Pelanggan menekan **✅ Saya sudah bayar** atau mengirim **foto bukti** ke bot.
 12. Bot meneruskan bukti + ringkasan ke semua admin, dengan tombol Verifikasi/Tolak.
 13. Admin memeriksa mutasi pembayaran.
 14. Admin menekan **Verifikasi** atau **Tolak** (dengan alasan).
