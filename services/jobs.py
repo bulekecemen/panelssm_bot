@@ -6,8 +6,8 @@ import logging
 
 from telegram.ext import ContextTypes
 
-from config import BACKUP_INTERVAL_HOURS
-from services import chatlog, mutations, nokos as nokos_service, orders, receipts
+from config import BACKUP_INTERVAL_HOURS, BUATQRIS_SYNC_INTERVAL
+from services import buatqris, chatlog, mutations, nokos as nokos_service, orders, receipts
 from utils.helpers import utc_iso
 
 logger = logging.getLogger(__name__)
@@ -83,6 +83,22 @@ async def nokos_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
                 logger.exception("Sinkronisasi nokos %s gagal.", row["id"])
     except Exception:  # noqa: BLE001
         logger.exception("Job sinkronisasi nokos gagal.")
+
+
+async def buatqris_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Cek status transaksi QRIS BuatQris yang masih menunggu pembayaran.
+
+    Webhook tetap jalur utama; job ini cadangan untuk hosting tanpa IP publik
+    (Termux/Pterodactyl) dan juga menutup transaksi yang kedaluwarsa.
+    """
+
+    db = context.application.bot_data["db"]
+    try:
+        count = await buatqris.sync_pending(context.bot, db, 6)
+        if count:
+            logger.info("%s transaksi QRIS BuatQris diperbarui.", count)
+    except Exception:  # noqa: BLE001 - job tidak boleh mematikan bot
+        logger.exception("Job sinkronisasi QRIS BuatQris gagal.")
 
 
 async def receipt_retry_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -163,6 +179,12 @@ def setup_jobs(application, sync_interval: int = 300) -> None:
     )
     job_queue.run_repeating(
         receipt_retry_job, interval=120, first=100, name="receipt_retry"
+    )
+    job_queue.run_repeating(
+        buatqris_sync_job,
+        interval=max(30, int(BUATQRIS_SYNC_INTERVAL)),
+        first=35,
+        name="buatqris_sync",
     )
     job_queue.run_repeating(
         cleanup_job, interval=24 * 3600, first=900, name="cleanup_updates"

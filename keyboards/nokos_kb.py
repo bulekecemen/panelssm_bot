@@ -95,11 +95,15 @@ def payment_methods(
     return kb(rows)
 
 
-def payment_card(order_id: int, method_id: int = 0) -> InlineKeyboardMarkup:
+def payment_card(
+    order_id: int, method_id: int = 0, qris_check: bool = False
+) -> InlineKeyboardMarkup:
     """Tombol kartu pembayaran nokos setelah metode dipilih."""
 
-    return kb(
-        [
+    rows: "list[list[InlineKeyboardButton]]" = []
+    if qris_check:
+        rows.append([btn("🔄 Cek Status QRIS", f"nks:paycheck:{order_id}", style="success")])
+    rows += [
             [btn("📤 Kirim Bukti Transfer", f"nks:payproof:{order_id}:{method_id}", style="success")],
             [btn("✅ Saya sudah bayar", f"nks:paydone:{order_id}", style="success")],
             [btn("📞 Hubungi Admin", "m:contact", style="success")],
@@ -109,7 +113,7 @@ def payment_card(order_id: int, method_id: int = 0) -> InlineKeyboardMarkup:
                 btn("🔎 Detail", f"nks:od:{order_id}", style="primary"),
             ],
         ]
-    )
+    return kb(rows)
 
 
 def proof_resend(order_id: int) -> InlineKeyboardMarkup:

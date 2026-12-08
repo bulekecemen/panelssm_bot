@@ -14,6 +14,7 @@ from config import ADMIN_IDS
 from handlers.user import get_db, upsert_user
 from keyboards import admin_kb, nokos_kb
 from services import (
+    buatqris,
     channel,
     mutations,
     nokos as nokos_service,
@@ -590,6 +591,102 @@ async def _show_payment_card(
     await _render(update, "\n".join(lines), nokos_kb.payment_methods(int(order["id"]), methods))
 
 
+async def _show_qris_auto_card(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    order: Mapping[str, Any],
+    method: Mapping[str, Any],
+) -> bool:
+    """QRIS dinamis BuatQris untuk pesanan nokos (False = kartu manual)."""
+
+    db = get_db(context)
+    settings = await db.get_settings()
+    cfg = buatqris.buatqris_config(settings)
+    if not cfg["enabled"]:
+        return False
+    query = update.callback_query
+    order_id = int(order["id"])
+    tx = await buatqris.status_for_order(db, "nokos", order_id)
+    if tx is None or str(tx.get("status")) in ("expired", "failed"):
+        await helpers.safe_answer(query, "Menyiapkan QRIS…")
+        try:
+            await buatqris.create_for_order(db, "nokos", order, _pay_amount(order))
+        except buatqris.BuatQrisError as exc:
+            logger.warning(
+                "QRIS otomatis nokos gagal untuk %s: %s", order.get("invoice"), exc
+            )
+            await notify.notify_admins(
+                context.bot,
+                "⚠️ <b>QRIS Otomatis Gagal (Nokos)</b>\n\n"
+                f"Invoice: <code>{esc(order.get('invoice'))}</code>\n"
+                f"Alasan: {esc(str(exc))}\n\n"
+                "Pembeli diarahkan ke kartu pembayaran manual.",
+            )
+            return False
+        fresh = await db.fetchone(
+            "SELECT * FROM nokos_orders WHERE id = ?", (order_id,)
+        )
+        if fresh:
+            order = fresh
+        tx = await buatqris.status_for_order(db, "nokos", order_id)
+    if tx is None:
+        return False
+
+    total = _pay_amount(order)
+    details = str(method.get("details") or "").strip()
+    lines = [f"💳 <b>{esc(method.get('label') or 'QRIS')}</b>", ""]
+    if details:
+        lines += ["<blockquote>" + esc(details) + "</blockquote>", ""]
+    lines += [
+        f"Invoice: <code>{esc(order['invoice'])}</code>",
+        f"Total Belanja: {format_rupiah(order.get('total_price'))}",
+        f"<b>Nominal Bayar: {format_rupiah(total)}</b>",
+        f"Batas Bayar: {fmt_dt(order.get('payment_deadline'))}",
+    ]
+    if str(tx.get("expired_at") or "").strip():
+        lines.append(f"QR Berlaku Sampai: {fmt_dt(tx.get('expired_at'))}")
+    lines += [
+        "",
+        "Scan QR di atas dengan aplikasi bank atau e-wallet. Nominal sudah "
+        "terisi otomatis — jangan diubah.",
+        "",
+        "✅ Pembayaran diverifikasi otomatis. Bukti transfer tidak wajib "
+        "dikirim, tetapi tetap bisa dikirim lewat tombol di bawah.",
+    ]
+    if int(tx.get("is_test") or 0):
+        lines += ["", "🧪 <b>MODE UJI</b> — transaksi sandbox, tanpa uang asli."]
+    photo = order.get("qris_image") or str(tx.get("qr_url") or "") or None
+    await _render(
+        update,
+        "\n".join(lines),
+        nokos_kb.payment_card(order_id, int(method.get("id") or 0), qris_check=True),
+        photo=photo,
+    )
+    return True
+
+
+async def _check_qris_status(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, order_id: int
+) -> None:
+    """Tombol "Cek Status QRIS" untuk pesanan nokos."""
+
+    db = get_db(context)
+    query = update.callback_query
+    order = await db.fetchone(
+        "SELECT * FROM nokos_orders WHERE id = ? AND user_telegram_id = ?",
+        (order_id, int(update.effective_user.id)),
+    )
+    if not order:
+        await helpers.safe_answer(query, "Pesanan nokos tidak ditemukan.", True)
+        return
+    ok, message = await buatqris.refresh_order(
+        context.bot, db, "nokos", order_id
+    )
+    await helpers.safe_answer(query, message, show_alert=not ok)
+    method_id = int(order.get("method_id") or 0)
+    await _show_nokos_pay(update, context, order_id, method_id)
+
+
 async def _show_payment_card_method(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -597,6 +694,11 @@ async def _show_payment_card_method(
     method: Mapping[str, Any],
 ) -> None:
     """Kartu detail satu metode pembayaran nokos."""
+
+    if str(method.get("kind") or "") == "qris" and await _show_qris_auto_card(
+        update, context, order, method
+    ):
+        return
 
     code = int(order.get("unique_code") or 0)
     details = str(method.get("details") or "-").strip()
@@ -1006,6 +1108,10 @@ async def cb_nokos(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     if action == "paydone" and len(parts) > 2 and parts[2].isdigit():
         await _mark_transfer_claimed(update, context, int(parts[2]))
+        return
+
+    if action == "paycheck" and len(parts) > 2 and parts[2].isdigit():
+        await _check_qris_status(update, context, int(parts[2]))
         return
 
     if action == "paycancel" and len(parts) > 2 and parts[2].isdigit():

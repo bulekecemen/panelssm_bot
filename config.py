@@ -127,6 +127,20 @@ QR_EXPIRE_MINUTES: int = _env_int("QR_EXPIRE_MINUTES", 30)
 QR_LOGO_PATH: str = _clean(os.getenv("QR_LOGO_PATH"), "assets/logo_small.png")
 QR_PIXEL_BOX: int = _env_int("QR_PIXEL_BOX", 10)
 
+# ------------------------------------------- QRIS otomatis (Open API BuatQris)
+# Integrasi opsional: QR dinamis bernominal + status lunas otomatis dari
+# webhook/pengecekan berkala. Kredensial tidak pernah ditulis di kode; isi di
+# .env atau dari Panel Admin → QRIS Otomatis. Nilai kosong = fitur nonaktif.
+BUATQRIS_ENABLED: str = _clean(os.getenv("BUATQRIS_ENABLED"), "0")
+BUATQRIS_BASE_URL: str = _clean(os.getenv("BUATQRIS_BASE_URL"), "https://api.buatqris.site")
+BUATQRIS_ACCOUNT_ID: str = _clean(os.getenv("BUATQRIS_ACCOUNT_ID"))
+BUATQRIS_SECRET_TOKEN: str = _clean(os.getenv("BUATQRIS_SECRET_TOKEN"))
+BUATQRIS_SIGNING_SECRET: str = _clean(os.getenv("BUATQRIS_SIGNING_SECRET"))
+BUATQRIS_QRIS_METHOD: str = _clean(os.getenv("BUATQRIS_QRIS_METHOD"))
+BUATQRIS_FEE_BY: str = _clean(os.getenv("BUATQRIS_FEE_BY"), "user")
+# Interval pengecekan status transaksi pending (detik). Minimum 30.
+BUATQRIS_SYNC_INTERVAL: int = _env_int("BUATQRIS_SYNC_INTERVAL", 60)
+
 # Sumber data mutasi rekening: csv_import | webhook_aggregator | sms_forwarder.
 MUTATION_PROVIDER: str = _clean(os.getenv("MUTATION_PROVIDER"), "csv_import").lower()
 # Token wajib untuk endpoint webhook/SMS (samakan dengan aggregator/Tasker).

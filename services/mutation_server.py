@@ -34,22 +34,32 @@ logger = logging.getLogger(__name__)
 class MutationServer:
     """Server HTTP daemon yang menjembatani request ke event loop bot."""
 
-    def __init__(self, db, bot, loop: asyncio.AbstractEventLoop, token: str, port: int, host: str = "0.0.0.0") -> None:
+    def __init__(
+        self,
+        db,
+        bot,
+        loop: asyncio.AbstractEventLoop,
+        token: str,
+        port: int,
+        host: str = "0.0.0.0",
+        buatqris_enabled: bool = False,
+    ) -> None:
         self.db = db
         self.bot = bot
         self.loop = loop
         self.token = token
         self.port = int(port)
         self.host = host
+        self.buatqris_enabled = bool(buatqris_enabled)
         self._httpd: "ThreadingHTTPServer | None" = None
         self._thread: "threading.Thread | None" = None
 
     # --------------------------------------------------------------- lifecycle
     def start(self) -> bool:
-        if not self.token:
+        if not self.token and not self.buatqris_enabled:
             logger.error(
-                "MUTATION_PROVIDER butuh WEBHOOK_TOKEN. Endpoint mutasi tidak "
-                "dijalankan sampai token diisi di .env."
+                "Endpoint HTTP butuh WEBHOOK_TOKEN atau integrasi BuatQris aktif. "
+                "Server tidak dijalankan."
             )
             return False
         if self._thread is not None:
@@ -95,14 +105,22 @@ class MutationServer:
 
             def do_POST(self) -> None:  # noqa: N802
                 parts = urlsplit(self.path)
+                path = parts.path.rstrip("/") or "/"
+                length = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(min(length, 1_000_000)) if length else b""
+                text = raw.decode("utf-8", errors="replace")
+                if path == "/buatqris":
+                    # Webhook BuatQris diautentikasi HMAC (bukan token URL).
+                    self._handle_buatqris(
+                        raw,
+                        self.headers.get("X-BuatQris-Signature", ""),
+                        self.headers.get("X-BuatQris-Event", ""),
+                    )
+                    return
                 query = parse_qs(parts.query)
                 if not self._authorized(query):
                     self._answer(403, {"ok": False, "error": "token tidak valid"})
                     return
-                length = int(self.headers.get("Content-Length") or 0)
-                raw = self.rfile.read(min(length, 1_000_000)) if length else b""
-                text = raw.decode("utf-8", errors="replace")
-                path = parts.path.rstrip("/")
                 if path not in ("/sms", "/mutasi", "/webhook"):
                     self._answer(404, {"ok": False, "error": "endpoint tidak dikenal"})
                     return
@@ -133,6 +151,22 @@ class MutationServer:
                     future.result(timeout=60)
                 except Exception:  # noqa: BLE001 - jangan hentikan server
                     logger.exception("Gagal memproses mutasi dari endpoint HTTP.")
+
+            def _handle_buatqris(
+                self, raw: bytes, signature: str, event_header: str
+            ) -> None:
+                """Verifikasi tanda tangan lalu proses event pembayaran QRIS."""
+
+                future = asyncio.run_coroutine_threadsafe(
+                    server.process_buatqris(raw, signature, event_header),
+                    server.loop,
+                )
+                try:
+                    ok, code = future.result(timeout=5)
+                except Exception:  # noqa: BLE001 - server tidak boleh mati
+                    logger.exception("Gagal memproses webhook BuatQris.")
+                    ok, code = False, 500
+                self._answer(int(code), {"ok": bool(ok)})
 
             def _handle_sms(self, text: str) -> None:
                 items = mutations.parse_mutation_sms(text)
@@ -168,6 +202,47 @@ class MutationServer:
             self.port,
         )
         return True
+
+    async def process_buatqris(
+        self, raw: bytes, signature: str, event_header: str = ""
+    ) -> "tuple[bool, int]":
+        """Verifikasi HMAC body mentah lalu terapkan status transaksi."""
+
+        from services import buatqris
+
+        settings = await self.db.get_settings()
+        cfg = buatqris.buatqris_config(settings)
+        if not cfg["signing_secret"]:
+            logger.error(
+                "Webhook BuatQris ditolak: signing secret belum diisi di panel."
+            )
+            return False, 503
+        if not buatqris.verify_signature(cfg["signing_secret"], raw, signature):
+            logger.warning("Webhook BuatQris dengan tanda tangan tidak valid ditolak.")
+            return False, 401
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return False, 400
+        event, transaction_id, status = buatqris.parse_event(payload)
+        if event.startswith("withdrawal") or not transaction_id:
+            # Penarikan saldo bukan bagian dari alur pesanan; balas 2xx saja.
+            return True, 200
+        try:
+            ok, message = await buatqris.apply_status(
+                self.bot, self.db, transaction_id, status
+            )
+        except Exception:  # noqa: BLE001 - log lalu minta retry
+            logger.exception("Gagal menerapkan status QRIS %s.", transaction_id)
+            return False, 500
+        logger.info(
+            "Webhook BuatQris %s (%s) → %s: %s",
+            transaction_id,
+            event_header or event or status,
+            ok,
+            message,
+        )
+        return True, 200
 
     def stop(self) -> None:
         if self._httpd is not None:

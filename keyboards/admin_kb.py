@@ -593,6 +593,17 @@ def bank_menu() -> InlineKeyboardMarkup:
             ],
             [btn("🔵 Sumber Mutasi", "adm:set:k:mutation_provider", style="primary")],
             [btn("📱 String QRIS Statis", "adm:set:k:qris_static_payload", style="primary")],
+            [btn("🤖 QRIS Otomatis Aktif (1/0)", "adm:set:k:buatqris_enabled", style="primary")],
+            [btn("🔵 Account ID", "adm:set:k:buatqris_account_id", style="primary")],
+            [btn("🔵 Secret Token", "adm:set:k:buatqris_secret_token", style="primary")],
+            [btn("🔵 Signing Secret", "adm:set:k:buatqris_signing_secret", style="primary")],
+            [
+                btn("🔵 Metode QRIS", "adm:set:k:buatqris_qris_method", style="primary"),
+                btn("🔵 Fee By", "adm:set:k:buatqris_fee_by", style="primary"),
+            ],
+            [btn("🔵 Mode Test (1/0)", "adm:set:k:buatqris_test", style="primary")],
+            [btn("🔵 Callback URL", "adm:set:k:buatqris_callback_url", style="primary")],
+            [btn("🔵 Base URL", "adm:set:k:buatqris_base_url", style="primary")],
             [btn("🧾 Mutasi Belum Cocok", "adm:mut:list", style="success")],
             [btn("⚙️ Pengaturan Bot", "adm:set", style="primary")],
         ]

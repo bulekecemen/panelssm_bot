@@ -208,10 +208,15 @@ def payment_methods(
     return kb(rows)
 
 
-def payment_card(order_id: int, method_id: int = 0) -> InlineKeyboardMarkup:
+def payment_card(
+    order_id: int, method_id: int = 0, qris_check: bool = False
+) -> InlineKeyboardMarkup:
     """Tombol kartu pembayaran setelah metode dipilih."""
 
-    rows: list[list[InlineKeyboardButton]] = [
+    rows: list[list[InlineKeyboardButton]] = []
+    if qris_check:
+        rows.append([_green("🔄 Cek Status QRIS", f"paycheck:{order_id}")])
+    rows += [
         [_green("📤 Kirim Bukti Transfer", f"payproof:{order_id}:{method_id}")],
         [_green("✅ Saya sudah bayar", f"paydone:{order_id}")],
         [_green("📞 Hubungi Admin", "m:contact")],
