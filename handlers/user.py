@@ -673,19 +673,13 @@ async def _send_qris_card(
     )
 
 
-async def _show_payment_methods(
+async def _show_bank_card(
     update: Update, context: ContextTypes.DEFAULT_TYPE, order: Mapping[str, Any]
 ) -> None:
-    """Kartu pembayaran: QRIS dinamis per order, atau transfer bank cadangan."""
+    """Kartu transfer bank dengan nominal berkode unik."""
 
     db = get_db(context)
     settings = await db.get_settings()
-    kb = menus.payment_card(
-        int(order["id"]), qris=bool(order.get("qris_payload"))
-    )
-    if order.get("qris_payload"):
-        await _send_qris_card(update, context, order, kb)
-        return
     cfg = mutations.bank_config(settings)
     text = mutations.payment_card_text(order, settings)
     if not cfg["account_number"] or not cfg["account_holder"]:
@@ -693,6 +687,65 @@ async def _show_payment_methods(
             "\n\n⚠️ <b>Rekening tujuan belum diisi admin.</b> Jangan transfer "
             "dulu; hubungi admin agar rekening diisi di Panel Admin."
         )
+    kb = menus.payment_card(int(order["id"]))
+    if update.callback_query:
+        await helpers.render(update.callback_query, text, kb)
+    else:
+        await update.effective_message.reply_text(
+            text, reply_markup=kb, parse_mode=ParseMode.HTML
+        )
+
+
+async def _show_payment_card(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, order: Mapping[str, Any]
+) -> None:
+    """Kartu QRIS dinamis per order, atau transfer bank cadangan."""
+
+    if order.get("qris_payload"):
+        kb = menus.payment_card(int(order["id"]), qris=True)
+        await _send_qris_card(update, context, order, kb)
+        return
+    await _show_bank_card(update, context, order)
+
+
+async def _show_payment_methods(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, order: Mapping[str, Any]
+) -> None:
+    """Pilih metode pembayaran: QRIS, transfer bank, atau metode manual admin."""
+
+    db = get_db(context)
+    settings = await db.get_settings()
+    methods = await db.fetchall(
+        "SELECT * FROM payment_methods WHERE is_active = 1 "
+        "ORDER BY sort_order ASC, id ASC"
+    )
+    cfg = mutations.bank_config(settings)
+    has_bank = bool(cfg["account_number"] and cfg["account_holder"])
+    has_qris = bool(order.get("qris_payload"))
+    options = int(has_qris) + int(has_bank) + len(methods)
+    if options <= 1 and not methods:
+        # Hanya satu cara bayar (atau belum ada rekening): langsung kartunya.
+        await _show_payment_card(update, context, order)
+        return
+
+    text = "\n".join(
+        [
+            "💳 <b>Pilih Metode Pembayaran</b>",
+            "",
+            f"Invoice: <code>{esc(order['invoice'])}</code>",
+            f"Layanan: {esc(order.get('service_name') or '-')}",
+            f"Total Belanja: {format_rupiah(order.get('total_price'))}",
+            f"Kode Unik: <b>+{int(order.get('unique_code') or 0)}</b>",
+            f"<b>Nominal Bayar: {format_rupiah(order.get('pay_amount') or order.get('total_price'))}</b>",
+            f"Batas Bayar: {fmt_dt(order.get('payment_deadline'))}",
+            "",
+            "Pilih metode di bawah ini. Bayar <b>persis</b> sebesar nominal "
+            "bayar (termasuk kode unik) agar pembayaran terverifikasi otomatis.",
+        ]
+    )
+    kb = menus.payment_choice(
+        int(order["id"]), qris=has_qris, bank=has_bank, methods=methods
+    )
     if update.callback_query:
         await helpers.render(update.callback_query, text, kb)
     else:
@@ -827,7 +880,9 @@ async def _payment_method_detail(
         f"💳 <b>{esc(method['label'])}</b>\n\n"
         f"{helpers.clip_html(method['details'], 900)}\n\n"
         f"Invoice: <code>{esc(order['invoice'])}</code>\n"
-        f"Total: <b>{format_rupiah(order['total_price'])}</b>\n"
+        f"Total Belanja: {format_rupiah(order['total_price'])}\n"
+        f"Kode Unik: <b>+{int(order.get('unique_code') or 0)}</b>\n"
+        f"<b>Nominal Bayar: {format_rupiah(order.get('pay_amount') or order['total_price'])}</b>\n"
         f"Batas Bayar: {fmt_dt(order.get('payment_deadline'))}\n\n"
         "Setelah membayar, kirim <b>FOTO bukti transfer</b> ke chat ini."
     )
@@ -1455,11 +1510,16 @@ async def cb_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     if action == "pm" and len(parts) >= 3 and parts[1].isdigit() and parts[2].isdigit():
         await _payment_method_detail(update, context, int(parts[1]), int(parts[2]))
-    elif action == "pay" and len(parts) >= 2 and parts[1].isdigit():
+    elif action == "pay" and len(parts) >= 2:
+        sub = parts[1]
+        raw_id = parts[2] if sub in ("qris", "bank") and len(parts) > 2 else sub
+        if not raw_id.isdigit():
+            await helpers.safe_answer(query, "Tujuan pembayaran tidak dikenal.", True)
+            return
         db = get_db(context)
         order = await db.fetchone(
             "SELECT * FROM orders WHERE id = ? AND user_telegram_id = ?",
-            (int(parts[1]), int(update.effective_user.id)),
+            (int(raw_id), int(update.effective_user.id)),
         )
         if not order:
             await helpers.render(query, "Pesanan tidak ditemukan.", menus.back_menu())
@@ -1471,7 +1531,12 @@ async def cb_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 menus.back_menu("⬅️ Detail Pesanan", f"od:{order['id']}"),
             )
             return
-        await _show_payment_methods(update, context, order)
+        if sub == "qris":
+            await _show_payment_card(update, context, order)
+        elif sub == "bank":
+            await _show_bank_card(update, context, order)
+        else:
+            await _show_payment_methods(update, context, order)
     elif action == "ck" and len(parts) >= 2 and parts[1].isdigit():
         db = get_db(context)
         order_id = int(parts[1])

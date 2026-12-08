@@ -187,9 +187,19 @@ async def create_order(
             unique_code, pay_amount = await mutations.allocate_unique_code(
                 conn, sell, bank["code_min"], bank["code_max"]
             )
-            qr_payload, qr_temp = qris_dynamic.prepare_order_qr(
-                settings, pay_amount, "nokos"
-            )
+            try:
+                qr_payload, qr_temp = qris_dynamic.prepare_order_qr(
+                    settings, pay_amount, "nokos"
+                )
+            except qris_dynamic.QRISError as exc:
+                # QR gagal dibuat (mis. Pillow belum terpasang): invoice tetap
+                # dibuat dengan transfer bank, jangan hilangkan pesanan.
+                logger.warning(
+                    "QRIS nokos gagal dibuat untuk %s (%s); memakai transfer bank.",
+                    invoice,
+                    exc,
+                )
+                qr_payload, qr_temp = None, None
             payment_method = "qris" if qr_payload else "transfer_bank"
             try:
                 cursor = await conn.execute(

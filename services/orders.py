@@ -190,9 +190,19 @@ async def create_order(
             )
             # QR dinamis dibuat dari nominal final. Bila QRIS belum/tidak sah
             # dikonfigurasi, order tetap memakai kartu transfer bank.
-            qr_payload, qr_temp = qris_dynamic.prepare_order_qr(
-                settings, pay_amount, "smm"
-            )
+            try:
+                qr_payload, qr_temp = qris_dynamic.prepare_order_qr(
+                    settings, pay_amount, "smm"
+                )
+            except qris_dynamic.QRISError as exc:
+                # QR gagal dibuat (mis. Pillow belum terpasang): invoice tetap
+                # dibuat dengan transfer bank, jangan hilangkan pesanan.
+                logger.warning(
+                    "QRIS gagal dibuat untuk %s (%s); memakai transfer bank.",
+                    invoice,
+                    exc,
+                )
+                qr_payload, qr_temp = None, None
             payment_method = "qris" if qr_payload else "transfer_bank"
             try:
                 cursor = await conn.execute(

@@ -211,6 +211,37 @@ def payment_methods(
     return kb(rows)
 
 
+def payment_choice(
+    order_id: int,
+    *,
+    qris: bool,
+    bank: bool,
+    methods: Sequence[Mapping[str, Any]],
+) -> InlineKeyboardMarkup:
+    """Daftar metode pembayaran yang bisa dipilih pembeli."""
+
+    rows: list[list[InlineKeyboardButton]] = []
+    if qris:
+        rows.append([_green("📱 QRIS — nominal otomatis", f"pay:qris:{order_id}")])
+    if bank:
+        rows.append([_green("🏦 Transfer Bank — nominal unik", f"pay:bank:{order_id}")])
+    rows.extend(
+        [
+            [_green(f"💳 {row['label']}", f"pm:{order_id}:{row['id']}")]
+            for row in methods
+        ]
+    )
+    if not rows:
+        rows.append([_green("📞 Hubungi Admin", "m:contact")])
+    rows.append(
+        [
+            _green("🔎 Cek Pesanan", f"od:{order_id}"),
+            _green("🏠 Menu", "m:home"),
+        ]
+    )
+    return kb(rows)
+
+
 def payment_card(order_id: int, qris: bool = False) -> InlineKeyboardMarkup:
     """Tombol kartu pembayaran: tandai sudah bayar atau batalkan order."""
 
