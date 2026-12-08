@@ -21,7 +21,7 @@ from telegram import Bot
 
 from config import FIVESIM_API_KEY
 from database import Database
-from services import channel, mutations, notify, qris_dynamic, receipts, recovery
+from services import channel, history, mutations, notify, qris_dynamic, receipts, recovery
 from services.nokos_api import NokosError, NokosProviderClient
 from services.orders import payment_label
 from utils.helpers import (
@@ -39,6 +39,7 @@ logger = logging.getLogger(__name__)
 NOKOS_ORDER_LABELS = {
     "waiting_payment": "Menunggu Pembayaran",
     "waiting_verification": "Menunggu Verifikasi Admin",
+    "waiting_resend": "Menunggu Pengiriman Ulang Bukti",
     "payment_rejected": "Pembayaran Ditolak",
     "payment_expired": "Kedaluwarsa",
     "manual_review": "Manual Review Admin",
@@ -82,6 +83,17 @@ STUCK_PURCHASE_GRACE_MINUTES = 15
 
 def order_label(value: Any) -> str:
     return NOKOS_ORDER_LABELS.get(str(value or ""), str(value or "-"))
+
+
+async def _scalar_conn(
+    conn: aiosqlite.Connection, sql: str, params: "tuple[Any, ...]" = ()
+) -> Any:
+    """Ambil satu nilai di dalam transaksi yang sedang berjalan."""
+
+    cursor = await conn.execute(sql, params)
+    row = await cursor.fetchone()
+    await cursor.close()
+    return row[0] if row is not None else 0
 
 
 def is_final_status(value: Any) -> bool:
@@ -297,37 +309,44 @@ async def attach_proof(
 
         status = order["payment_status"]
         if status == "awaiting_verification":
-            return False, "Bukti pembayaran untuk invoice ini sudah dikirim. Mohon tunggu verifikasi admin.", order
+            return False, (
+                "Bukti pembayaran untuk invoice ini sudah dikirim. "
+                "Mohon tunggu verifikasi admin."
+            ), order
         if status == "paid":
             return False, "Pembayaran invoice ini sudah diverifikasi admin.", order
-        if status in ("rejected", "expired"):
-            return (
-                False,
-                f"Invoice ini sudah {payment_label(status).lower()} dan tidak bisa dibayar lagi.",
-                order,
-            )
-        if status != "pending_payment":
+        if status in ("expired", "canceled"):
+            return False, f"Invoice ini sudah {payment_label(status).lower()} dan tidak bisa dibayar lagi.", order
+        resubmit = status in ("rejected", "resend_requested")
+        if not resubmit and status != "pending_payment":
             return False, "Status pesanan tidak valid untuk mengirim bukti pembayaran.", order
 
-        deadline = parse_dt(order.get("payment_deadline"))
-        if deadline is not None and deadline < now_utc():
-            await conn.execute(
-                "UPDATE nokos_orders SET payment_status = 'expired', "
-                "order_status = 'payment_expired', updated_at = ? "
-                "WHERE id = ? AND payment_status = 'pending_payment'",
-                (now, order_id),
-            )
-            return False, "Batas waktu pembayaran sudah lewat. Silakan buat pesanan baru.", order
+        if not resubmit:
+            deadline = parse_dt(order.get("payment_deadline"))
+            if deadline is not None and deadline < now_utc():
+                await conn.execute(
+                    "UPDATE nokos_orders SET payment_status = 'expired', "
+                    "order_status = 'payment_expired', updated_at = ? "
+                    "WHERE id = ? AND payment_status = 'pending_payment'",
+                    (now, order_id),
+                )
+                return False, "Batas waktu pembayaran sudah lewat. Silakan buat pesanan baru.", order
 
+        method_id = int(method["id"]) if method and method.get("id") else None
+        method_label = (
+            str(method["label"]) if method and method.get("label") else "Transfer Manual"
+        )
         cursor = await conn.execute(
             "UPDATE nokos_orders SET payment_status = 'awaiting_verification', "
-            "order_status = 'waiting_verification', method_id = ?, method_label = ?, "
+            "order_status = 'waiting_verification', admin_note = NULL, "
+            "method_id = ?, method_label = ?, "
             "proof_file_id = ?, proof_chat_id = ?, proof_message_id = ?, "
             "proof_type = ?, updated_at = ? "
-            "WHERE id = ? AND payment_status = 'pending_payment'",
+            "WHERE id = ? AND payment_status IN "
+            "('pending_payment', 'rejected', 'resend_requested')",
             (
-                int(method["id"]) if method and method.get("id") else None,
-                str(method["label"]) if method and method.get("label") else "Transfer Manual",
+                method_id,
+                method_label,
                 file_id,
                 chat_id,
                 message_id,
@@ -340,19 +359,60 @@ async def attach_proof(
             await cursor.close()
             return False, "Status pesanan sudah berubah. Silakan cek menu Nokos.", order
         await cursor.close()
+
+        attempt = int(
+            await _scalar_conn(
+                conn,
+                "SELECT COUNT(*) FROM nokos_payments WHERE order_id = ?",
+                (order_id,),
+            )
+        ) + 1
+        await conn.execute(
+            """
+            INSERT INTO nokos_payments(
+                order_id, method_id, method_label, amount, proof_file_id,
+                proof_chat_id, proof_message_id, proof_type, attempt, status,
+                submitted_at
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?)
+            """,
+            (
+                order_id,
+                method_id,
+                method_label,
+                int(order["total_price"]),
+                file_id,
+                chat_id,
+                message_id,
+                proof_type,
+                attempt,
+                now,
+            ),
+        )
         await conn.execute(
             "INSERT INTO audit_log(actor_id, action, detail, created_at) VALUES(?, ?, ?, ?)",
             (
                 order["user_telegram_id"],
-                "nokos_proof_submitted",
-                f"{order['invoice']} via {order.get('method_label') or 'Transfer Manual'}",
+                "nokos_proof_resubmitted" if resubmit else "nokos_proof_submitted",
+                f"{order['invoice']} via {method_label} (bukti ke-{attempt})",
                 now,
             ),
         )
+        await history.record(
+            conn,
+            "nokos",
+            order,
+            "awaiting_verification",
+            "waiting_verification",
+            actor_id=order["user_telegram_id"],
+            note=f"Bukti pembayaran ke-{attempt}",
+        )
         order["payment_status"] = "awaiting_verification"
         order["order_status"] = "waiting_verification"
+        order["admin_note"] = None
         order["updated_at"] = now
 
+    if resubmit:
+        return True, f"Bukti pembayaran ulang (ke-{attempt}) diterima.", order
     return True, "Bukti pembayaran diterima.", order
 
 
@@ -408,6 +468,15 @@ async def approve_payment(
                 f"{order['invoice']} total={order['total_price']}",
                 now,
             ),
+        )
+        await history.record(
+            conn,
+            "nokos",
+            order,
+            "paid",
+            "queued",
+            actor_id=admin_id,
+            note="Pembayaran diverifikasi admin",
         )
 
     await notify.notify_user(
@@ -583,6 +652,22 @@ async def reject_payment(
             "INSERT INTO audit_log(actor_id, action, detail, created_at) VALUES(?, ?, ?, ?)",
             (admin_id, "nokos_payment_rejected", f"{order['invoice']}: {note}", now),
         )
+        await conn.execute(
+            "UPDATE nokos_payments SET status = 'rejected', reviewed_at = ?, "
+            "reviewed_by = ?, note = ? WHERE order_id = ? AND status = 'waiting'",
+            (now, admin_id, note, order_id),
+        )
+        await history.record(
+            conn,
+            "nokos",
+            order,
+            "rejected",
+            "payment_rejected",
+            actor_id=admin_id,
+            note=note,
+        )
+
+    from keyboards import nokos_kb  # impor lokal agar tidak ada import melingkar
 
     await notify.notify_user(
         bot,
@@ -593,9 +678,10 @@ async def reject_payment(
             f"Layanan: {esc(order['product_text'])}\n"
             f"Total: {format_rupiah(order['total_price'])}\n\n"
             f"Alasan: {esc(note)}\n\n"
-            "Nomor tidak dibeli. Silakan hubungi admin bila kamu merasa "
-            "pembayaran sudah benar."
+            "Nomor tidak dibeli. Kamu tetap bisa mengirim bukti pembayaran yang "
+            "benar memakai invoice yang sama."
         ),
+        kb=nokos_kb.proof_resend(int(order["id"])),
     )
     await channel.notify(
         bot,
@@ -610,6 +696,73 @@ async def reject_payment(
 
 
 # ------------------------------------------------------------- beli nomor
+async def request_resend(
+    bot: Bot, db: Database, order_id: int, admin_id: int, reason: str = ""
+) -> "tuple[bool, str]":
+    """Minta pelanggan nokos mengirim ulang bukti pada invoice yang sama."""
+
+    now = utc_iso()
+    note = reason.strip()[:400] or "Bukti pembayaran kurang jelas, mohon kirim ulang."
+    async with db.transaction() as conn:
+        cursor = await conn.execute(
+            "SELECT * FROM nokos_orders WHERE id = ?", (order_id,)
+        )
+        row = await cursor.fetchone()
+        await cursor.close()
+        if row is None:
+            return False, "Pesanan nokos tidak ditemukan."
+        order = dict(row)
+        if order["payment_status"] != "awaiting_verification":
+            return False, f"Status pembayaran: {payment_label(order['payment_status'])}."
+
+        cursor = await conn.execute(
+            "UPDATE nokos_orders SET payment_status = 'resend_requested', "
+            "order_status = 'waiting_resend', admin_note = ?, updated_at = ? "
+            "WHERE id = ? AND payment_status = 'awaiting_verification'",
+            (note, now, order_id),
+        )
+        if cursor.rowcount != 1:
+            await cursor.close()
+            return False, "Pesanan sudah diproses admin lain."
+        await cursor.close()
+        await conn.execute(
+            "UPDATE nokos_payments SET status = 'resend_requested', reviewed_at = ?, "
+            "reviewed_by = ?, note = ? WHERE order_id = ? AND status = 'waiting'",
+            (now, admin_id, note, order_id),
+        )
+        await conn.execute(
+            "INSERT INTO audit_log(actor_id, action, detail, created_at) VALUES(?, ?, ?, ?)",
+            (admin_id, "nokos_resend_requested", f"{order['invoice']}: {note}", now),
+        )
+        await history.record(
+            conn,
+            "nokos",
+            order,
+            "resend_requested",
+            "waiting_resend",
+            actor_id=admin_id,
+            note=note,
+        )
+
+    from keyboards import nokos_kb  # impor lokal agar tidak ada import melingkar
+
+    await notify.notify_user(
+        bot,
+        order["user_telegram_id"],
+        (
+            "🔁 <b>Kirim Ulang Bukti Pembayaran</b>\n\n"
+            f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+            f"Layanan: {esc(order['product_text'])} — {esc(order['country_text'])}\n"
+            f"Total: {format_rupiah(order['total_price'])}\n\n"
+            f"Catatan admin: {esc(note)}\n\n"
+            "Nomor belum dibeli. Kirim foto bukti terbaru memakai invoice yang "
+            "sama; bukti sebelumnya tetap tersimpan."
+        ),
+        kb=nokos_kb.proof_resend(int(order["id"])),
+    )
+    return True, "Pelanggan diminta mengirim ulang bukti pembayaran."
+
+
 async def _mark_failed(
     bot: Bot, db: Database, order: Mapping[str, Any], reason: str
 ) -> "tuple[bool, str]":

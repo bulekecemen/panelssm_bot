@@ -20,6 +20,7 @@ from database import Database
 from keyboards import admin_kb
 from services import (
     catalog,
+    history as history_service,
     jobs as jobs_service,
     mutations as mutations_service,
     notify,
@@ -492,14 +493,32 @@ async def _show_order(
     if payments:
         latest = payments[0]
         lines.append("")
+        lines.append(f"💳 Riwayat bukti: <b>{len(payments)}</b> pengiriman")
+        for payment in reversed(payments):
+            lines.append(
+                f"  • ke-{int(payment.get('attempt') or 1)} "
+                f"{fmt_dt(payment.get('submitted_at'))} "
+                f"{esc(payment.get('status') or '-')}"
+            )
         lines.append(
-            f"💳 Bukti: {esc(latest.get('method_label') or '-')} • "
+            f"💳 Bukti terakhir: {esc(latest.get('method_label') or '-')} • "
             f"{fmt_dt(latest.get('submitted_at'))} • {esc(latest.get('status'))}"
         )
         lines.append(
             f"👤 Pengirim bukti: <code>{esc(latest.get('sender_id') or latest.get('proof_chat_id') or '-')}</code> • "
             f"Nominal: {format_rupiah(latest.get('amount'))}"
         )
+
+    status_rows = await history_service.recent(db, "smm", order_id, 6)
+    if status_rows:
+        lines.append("")
+        lines.append("🕘 Riwayat status:")
+        for row in status_rows:
+            lines.append(
+                f"  • {fmt_dt(row.get('created_at'))} "
+                f"{esc(row.get('old_payment') or '-')} → "
+                f"{esc(row.get('new_payment') or '-')}"
+            )
 
     if note:
         lines.insert(0, esc(note) + "\n")
@@ -960,6 +979,69 @@ async def _provider_balance(
     )
 
 
+async def _show_proof_history(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, order_id: int
+) -> None:
+    """Tampilkan seluruh riwayat bukti pembayaran satu pesanan SMM."""
+
+    db = get_db(context)
+    order = await db.fetchone("SELECT * FROM orders WHERE id = ?", (order_id,))
+    rows = await history_service.proofs(db, "smm", order_id)
+    back = admin_kb.back_admin(f"adm:order:{order_id}", "⬅️ Detail Pesanan")
+    if not rows:
+        await helpers.render(
+            update.callback_query,
+            "🖼️ <b>Riwayat Bukti</b>\n\nBelum ada bukti pembayaran untuk pesanan ini.",
+            back,
+        )
+        return
+
+    lines = [
+        "🖼️ <b>Riwayat Bukti Pembayaran</b>",
+        "",
+        f"Invoice: <code>{esc((order or {}).get('invoice') or '-')}</code>",
+        f"Jumlah pengiriman: <b>{len(rows)}</b>",
+        "",
+    ]
+    for row in rows:
+        lines.append(
+            f"Bukti ke-{int(row.get('attempt') or 1)} • "
+            f"{fmt_dt(row.get('submitted_at'))} • "
+            f"{esc(row.get('status') or '-')} • "
+            f"{format_rupiah(row.get('amount'))} • "
+            f"{esc(row.get('method_label') or '-')}"
+        )
+    lines.append("")
+    lines.append("Setiap foto dikirim terpisah di bawah ini.")
+    await helpers.render(update.callback_query, "\n".join(lines), back)
+
+    for row in rows:
+        caption = (
+            f"Bukti ke-{int(row.get('attempt') or 1)} • "
+            f"{esc(row.get('status') or '-')}\n"
+            f"Metode: {esc(row.get('method_label') or '-')}\n"
+            f"Nominal: {format_rupiah(row.get('amount'))}\n"
+            f"Dikirim: {fmt_dt(row.get('submitted_at'))}"
+        )
+        if not row.get("proof_file_id"):
+            await notify.send(
+                context.bot,
+                update.effective_chat.id,
+                f"📝 <b>Bukti tanpa foto</b>\n\n{caption}",
+                None,
+            )
+            continue
+        try:
+            await context.bot.send_photo(
+                chat_id=update.effective_chat.id,
+                photo=str(row["proof_file_id"]),
+                caption=helpers.clip_html_text(caption, 1000),
+                parse_mode=ParseMode.HTML,
+            )
+        except Exception:  # noqa: BLE001 - file lama bisa tidak tersedia
+            logger.info("Bukti %s/%s tidak dapat dikirim.", order_id, row.get("id"))
+
+
 # -------------------------------------------------------- metode pembayaran
 async def _show_methods(
     update: Update, context: ContextTypes.DEFAULT_TYPE, page: int = 0
@@ -1006,11 +1088,13 @@ async def _show_method(
             update.callback_query, "Metode tidak ditemukan.", admin_kb.back_admin("adm:pm")
         )
         return
+    instructions = str(method.get("instructions") or "").strip()
     text = (
         "💳 <b>Detail Metode Pembayaran</b>\n\n"
         f"Jenis: {KIND_LABELS.get(method['kind'], esc(method['kind']))}\n"
         f"Label: <b>{esc(method['label'])}</b>\n"
         f"Detail:\n<pre>{esc(helpers.clip(method['details'], 900))}</pre>\n"
+        f"Instruksi:\n<pre>{esc(helpers.clip(instructions or '-', 500))}</pre>\n"
         f"Gambar QRIS: {'Ada ✅' if method.get('image_file_id') else 'Tidak ada'}\n"
         f"Status: <b>{'Aktif' if method['is_active'] else 'Nonaktif'}</b>\n"
         f"Urutan: {method['sort_order']}"
@@ -1483,9 +1567,29 @@ async def _route(
         return
 
     if section == "pay":
-        if len(args) >= 2 and args[0] in ("ok", "no") and args[1].isdigit():
+        if len(args) >= 2 and args[0] in ("ok", "no", "rs", "hist") and args[1].isdigit():
             action = args[0]
             order_id = int(args[1])
+            if action == "hist":
+                await _show_proof_history(update, context, order_id)
+                return
+            if action == "rs":
+                context.user_data["admin_input"] = {
+                    "kind": "resend_reason",
+                    "order_id": order_id,
+                }
+                context.user_data["state"] = "admin_input"
+                await helpers.render(
+                    update.callback_query,
+                    "🔁 <b>Minta Kirim Ulang Bukti</b>\n\n"
+                    "Kirim catatan untuk pelanggan (contoh: <i>Foto bukti buram / "
+                    "nominal tidak terbaca</i>).\n"
+                    "Kirim <b>-</b> untuk catatan bawaan.\n\n"
+                    "Pesanan tetap menunggu bukti baru pada invoice yang sama; "
+                    "tidak ada pesanan atau struk baru.",
+                    admin_kb.back_admin(f"adm:order:{order_id}", "⬅️ Detail Pesanan"),
+                )
+                return
             if action == "ok":
                 ok, message = await order_service.approve_payment(
                     context.bot, db, order_id, uid
@@ -1977,10 +2081,11 @@ async def _route_methods(
         await helpers.render(
             update.callback_query,
             "➕ <b>Tambah Metode Pembayaran</b>\n\n"
-            "Format: <code>jenis|label|detail</code>\n"
-            "Jenis: <code>bank</code>, <code>qris</code>, <code>ewallet</code>, <code>other</code>\n\n"
+            "Format: <code>jenis|label|detail|instruksi</code>\n"
+            "Jenis: <code>bank</code>, <code>qris</code>, <code>ewallet</code>, <code>other</code>\n"
+            "Instruksi opsional (dipakai bila diisi).\n\n"
             "Contoh:\n"
-            "<code>bank|BCA|No. Rek 1234567890 a.n. Nama Pemilik</code>\n"
+            "<code>bank|BCA 1234567890|a.n. Nama Pemilik|Transfer sesuai nominal lalu kirim bukti</code>\n"
             "<code>qris|QRIS All Payment|Scan QRIS di bawah ini</code>",
             admin_kb.back_admin("adm:pm"),
         )
@@ -2018,6 +2123,17 @@ async def _route_methods(
             "✏️ <b>Ubah Metode</b>\n\n"
             "Kirim <code>label|detail</code>.\n"
             "Contoh: <code>BCA|No. Rek 9876543210 a.n. Nama Pemilik</code>",
+            admin_kb.back_admin(f"adm:pm:d:{method_id}", "⬅️ Detail Metode"),
+        )
+        return
+    if action == "instr":
+        context.user_data["admin_input"] = {"kind": "pm_instructions", "id": method_id}
+        context.user_data["state"] = "admin_input"
+        await helpers.render(
+            update.callback_query,
+            "📝 <b>Instruksi Pembayaran</b>\n\n"
+            "Kirim instruksi yang akan ditampilkan ke pembeli untuk metode ini.\n"
+            "Kirim <b>-</b> untuk mengosongkan (memakai instruksi bawaan).",
             admin_kb.back_admin(f"adm:pm:d:{method_id}", "⬅️ Detail Metode"),
         )
         return
@@ -2305,14 +2421,15 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
     # ------------------------------------------------------ payment methods
     if kind == "pm_add":
-        parts = text.split("|", 2)
+        parts = text.split("|", 3)
         if len(parts) < 3:
             await fail(
-                "Format salah. Gunakan: jenis|label|detail",
+                "Format salah. Gunakan: jenis|label|detail|instruksi",
                 admin_kb.back_admin("adm:pm"),
             )
             return True
-        method_kind, label, details = (part.strip() for part in parts)
+        instructions = parts[3].strip() if len(parts) > 3 else ""
+        method_kind, label, details = (part.strip() for part in parts[:3])
         if method_kind not in ("bank", "qris", "ewallet", "other"):
             await fail("Jenis harus bank / qris / ewallet / other.")
             return True
@@ -2321,9 +2438,16 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             return True
         order = int(await db.scalar("SELECT COUNT(*) FROM payment_methods", default=0))
         await db.execute(
-            "INSERT INTO payment_methods(kind, label, details, is_active, sort_order, created_at) "
-            "VALUES(?, ?, ?, 1, ?, ?)",
-            (method_kind, label[:80], details[:1000], order, utc_iso()),
+            "INSERT INTO payment_methods(kind, label, details, instructions, is_active, "
+            "sort_order, created_at) VALUES(?, ?, ?, ?, 1, ?, ?)",
+            (
+                method_kind,
+                label[:80],
+                details[:1000],
+                instructions[:1000],
+                order,
+                utc_iso(),
+            ),
         )
         await done(
             "Metode pembayaran ditambahkan.",
@@ -2347,6 +2471,20 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         )
         await done(
             "Metode pembayaran diperbarui.",
+            admin_kb.back_admin(f"adm:pm:d:{method_id}", "⬅️ Detail Metode"),
+        )
+        return True
+
+    if kind == "pm_instructions":
+        method_id = int(pending.get("id") or 0)
+        value = "" if text.strip() == "-" else text
+        await db.execute(
+            "UPDATE payment_methods SET instructions = ? WHERE id = ?",
+            (value[:1000], method_id),
+        )
+        await db.audit(uid, "payment_method_instructions", str(method_id))
+        await done(
+            "Instruksi pembayaran diperbarui.",
             admin_kb.back_admin(f"adm:pm:d:{method_id}", "⬅️ Detail Metode"),
         )
         return True
@@ -2437,12 +2575,17 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         return True
 
     # --------------------------------------------------------------- alasan
-    if kind == "reject_reason":
+    if kind in ("reject_reason", "resend_reason"):
         order_id = int(pending.get("order_id") or 0)
         reason = "" if text.strip() == "-" else text
-        ok, message = await order_service.reject_payment(
-            context.bot, db, order_id, uid, reason
-        )
+        if kind == "resend_reason":
+            ok, message = await order_service.request_resend(
+                context.bot, db, order_id, uid, reason
+            )
+        else:
+            ok, message = await order_service.reject_payment(
+                context.bot, db, order_id, uid, reason
+            )
         context.user_data.pop("admin_input", None)
         context.user_data.pop("state", None)
         await _reply(

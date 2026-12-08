@@ -109,6 +109,7 @@ CREATE TABLE IF NOT EXISTS payment_methods (
     kind               TEXT NOT NULL DEFAULT 'bank',
     label              TEXT NOT NULL,
     details            TEXT NOT NULL,
+    instructions       TEXT NOT NULL DEFAULT '',
     image_file_id      TEXT,
     is_active          INTEGER NOT NULL DEFAULT 1,
     sort_order         INTEGER NOT NULL DEFAULT 0,
@@ -165,12 +166,49 @@ CREATE TABLE IF NOT EXISTS payments (
     proof_chat_id      INTEGER,
     proof_message_id   INTEGER,
     proof_type         TEXT,
+    attempt            INTEGER NOT NULL DEFAULT 1,
     status             TEXT NOT NULL DEFAULT 'waiting',
     submitted_at       TEXT NOT NULL,
     reviewed_at        TEXT,
     reviewed_by        INTEGER,
     note               TEXT,
     FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
+);
+
+-- Riwayat bukti pembayaran nokos. Satu baris per pengiriman sehingga admin
+-- dapat membandingkan bukti pertama, kedua, dan seterusnya.
+CREATE TABLE IF NOT EXISTS nokos_payments (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id           INTEGER NOT NULL,
+    method_id          INTEGER,
+    method_label       TEXT,
+    amount             INTEGER NOT NULL,
+    proof_file_id      TEXT,
+    proof_chat_id      INTEGER,
+    proof_message_id   INTEGER,
+    proof_type         TEXT,
+    attempt            INTEGER NOT NULL DEFAULT 1,
+    status             TEXT NOT NULL DEFAULT 'waiting',
+    submitted_at       TEXT NOT NULL,
+    reviewed_at        TEXT,
+    reviewed_by        INTEGER,
+    note               TEXT,
+    FOREIGN KEY (order_id) REFERENCES nokos_orders(id) ON DELETE CASCADE
+);
+
+-- Riwayat perubahan status pesanan (SMM & nokos) untuk audit panel admin.
+CREATE TABLE IF NOT EXISTS order_status_history (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_kind         TEXT NOT NULL,
+    order_id           INTEGER NOT NULL,
+    invoice            TEXT,
+    old_payment        TEXT,
+    new_payment        TEXT,
+    old_order          TEXT,
+    new_order          TEXT,
+    actor_id           INTEGER,
+    note               TEXT,
+    created_at         TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS nokos_orders (
@@ -322,6 +360,8 @@ CREATE INDEX IF NOT EXISTS idx_orders_created     ON orders(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_services_category  ON services(category_id, is_active);
 CREATE INDEX IF NOT EXISTS idx_services_active    ON services(is_active);
 CREATE INDEX IF NOT EXISTS idx_payments_order     ON payments(order_id);
+CREATE INDEX IF NOT EXISTS idx_nokos_payments_order ON nokos_payments(order_id);
+CREATE INDEX IF NOT EXISTS idx_status_history_order ON order_status_history(order_kind, order_id);
 CREATE INDEX IF NOT EXISTS idx_users_telegram     ON users(telegram_id);
 CREATE INDEX IF NOT EXISTS idx_nokos_user         ON nokos_orders(user_telegram_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_nokos_payment      ON nokos_orders(payment_status);
@@ -531,6 +571,31 @@ class Database:
             await self.conn.execute("ALTER TABLE payments ADD COLUMN sender_id INTEGER")
             await self.conn.commit()
             logger.info("Migrasi database: kolom payments.sender_id ditambahkan.")
+
+        # Nomor pengiriman bukti (1, 2, 3, ...) untuk riwayat kirim ulang.
+        for table in ("payments", "nokos_payments"):
+            cursor = await self.conn.execute(f"PRAGMA table_info({table})")
+            columns = {row["name"] for row in await cursor.fetchall()}
+            await cursor.close()
+            if "attempt" not in columns:
+                await self.conn.execute(
+                    f"ALTER TABLE {table} ADD COLUMN attempt INTEGER NOT NULL DEFAULT 1"
+                )
+                await self.conn.commit()
+                logger.info("Migrasi database: kolom %s.attempt ditambahkan.", table)
+
+        # Instruksi pembayaran per metode (ditampilkan ke pembeli).
+        cursor = await self.conn.execute("PRAGMA table_info(payment_methods)")
+        columns = {row["name"] for row in await cursor.fetchall()}
+        await cursor.close()
+        if "instructions" not in columns:
+            await self.conn.execute(
+                "ALTER TABLE payment_methods ADD COLUMN instructions TEXT NOT NULL DEFAULT ''"
+            )
+            await self.conn.commit()
+            logger.info(
+                "Migrasi database: kolom payment_methods.instructions ditambahkan."
+            )
 
         # ID pesan bot pada riwayat chat, agar pesan yang masih dalam batas
         # waktu Telegram bisa dihapus saat admin membersihkan riwayat.

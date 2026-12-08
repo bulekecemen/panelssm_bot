@@ -151,6 +151,9 @@ def order_actions(
         rows.append(
             [btn("🖼️ Lihat Bukti Pembayaran", f"adm:proof:{order_id}", style="primary")]
         )
+        rows.append(
+            [btn("🕘 Riwayat Bukti", f"adm:pay:hist:{order_id}", style="primary")]
+        )
     if order["payment_status"] == "awaiting_verification":
         rows.append(
             [
@@ -199,6 +202,8 @@ def payment_review(order_id: int) -> InlineKeyboardMarkup:
                 btn("🟢 Verifikasi", f"adm:pay:ok:{order_id}", style="success"),
                 btn("🔴 Tolak", f"adm:pay:no:{order_id}", style="danger"),
             ],
+            [btn("🔁 Minta Kirim Ulang", f"adm:pay:rs:{order_id}", style="primary")],
+            [btn("🖼️ Riwayat Bukti", f"adm:pay:hist:{order_id}", style="primary")],
             [btn("🔵 Detail Pesanan", f"adm:order:{order_id}", style="primary")],
         ]
     )
@@ -469,6 +474,7 @@ def payment_method_actions(method: Mapping[str, Any]) -> InlineKeyboardMarkup:
                     style="primary",
                 )
             ],
+            [btn("📝 Ubah Instruksi", f"adm:pm:instr:{method_id}", style="primary")],
             [btn("🔵 Ganti Gambar QRIS", f"adm:pm:img:{method_id}", style="primary")],
             [btn("🔴 Hapus Metode", f"adm:pm:del:{method_id}", style="danger")],
             [btn("⬅️ Daftar Metode", "adm:pm:0", style="primary")],
@@ -642,6 +648,10 @@ def nokos_actions(order: Mapping[str, Any]) -> InlineKeyboardMarkup:
                 btn("🔴 Tolak", f"adm:nks:no:{order_id}", style="danger"),
             ]
         )
+    if order.get("proof_file_id"):
+        rows.append(
+            [btn("🕘 Riwayat Bukti", f"adm:nks:hist:{order_id}", style="primary")]
+        )
     if order["payment_status"] == "paid" and order["order_status"] in (
         "queued",
         "submission_failed",
@@ -674,6 +684,8 @@ def nokos_payment_review(order_id: int) -> InlineKeyboardMarkup:
                 btn("🟢 Verifikasi", f"adm:nks:ok:{order_id}", style="success"),
                 btn("🔴 Tolak", f"adm:nks:no:{order_id}", style="danger"),
             ],
+            [btn("🔁 Minta Kirim Ulang", f"adm:nks:rs:{order_id}", style="primary")],
+            [btn("🖼️ Riwayat Bukti", f"adm:nks:hist:{order_id}", style="primary")],
             [btn("🔵 Detail Pesanan", f"adm:nks:d:{order_id}", style="primary")],
         ]
     )

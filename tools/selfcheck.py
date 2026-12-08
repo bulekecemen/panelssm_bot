@@ -177,6 +177,7 @@ def _unrouted_callbacks(root: Path = ROOT) -> "list[tuple[str, str]]":
     order_prefixes = {
         "co",
         "pm",
+        "payproof",
         "ck",
         "od",
         "h",
@@ -527,6 +528,61 @@ async def run() -> None:
         )
         check(not ok, "pesanan ditolak tidak bisa dikirim ke provider")
         check(len(FakeProviderAdapter.calls) == 0, "provider tidak dipanggil untuk pesanan ditolak")
+
+        print("\n[5b] Kirim ulang bukti pada invoice yang sama")
+        ok, message, _ = await order_service.attach_proof(
+            db, int(rejected_order["id"]), method, "file-reject-2", 555001, 51, "photo"
+        )
+        check(ok, f"bukti bisa dikirim ulang setelah ditolak: {message}")
+        proof_rows = await db.fetchall(
+            "SELECT * FROM payments WHERE order_id = ? ORDER BY id",
+            (int(rejected_order["id"]),),
+        )
+        check(
+            len(proof_rows) == 2
+            and int(proof_rows[0]["attempt"]) == 1
+            and int(proof_rows[1]["attempt"]) == 2,
+            "bukti lama tetap tersimpan & bukti baru bernomor ke-2",
+        )
+        refreshed = await db.fetchone(
+            "SELECT * FROM orders WHERE id = ?", (rejected_order["id"],)
+        )
+        check(
+            refreshed["payment_status"] == "awaiting_verification",
+            "kirim ulang mengembalikan status ke menunggu verifikasi",
+        )
+
+        print("\n[5c] Admin minta kirim ulang bukti")
+        ok, message = await order_service.request_resend(
+            bot, db, int(rejected_order["id"]), 999, "Foto buram, mohon kirim ulang"
+        )
+        check(ok, f"permintaan kirim ulang tercatat: {message}")
+        refreshed = await db.fetchone(
+            "SELECT * FROM orders WHERE id = ?", (rejected_order["id"],)
+        )
+        check(
+            refreshed["payment_status"] == "resend_requested"
+            and refreshed["order_status"] == "waiting_resend",
+            "status menjadi menunggu pengiriman ulang",
+        )
+        ok, message, _ = await order_service.attach_proof(
+            db, int(rejected_order["id"]), method, "file-reject-3", 555001, 52, "photo"
+        )
+        check(ok, f"bukti ketiga diterima setelah permintaan admin: {message}")
+        status_rows = await db.fetchall(
+            "SELECT * FROM order_status_history WHERE order_kind = 'smm' "
+            "AND order_id = ? ORDER BY id",
+            (int(rejected_order["id"]),),
+        )
+        check(
+            any(row["new_payment"] == "resend_requested" for row in status_rows)
+            and any(row["new_payment"] == "awaiting_verification" for row in status_rows),
+            "riwayat status mencatat permintaan kirim ulang & bukti baru",
+        )
+        check(
+            "instructions" in method,
+            "metode pembayaran punya kolom instruksi",
+        )
 
         print("\n[6] Invoice kedaluwarsa")
         expired_order = await order_service.create_order(

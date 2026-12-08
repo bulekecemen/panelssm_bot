@@ -87,6 +87,7 @@ PENELSSMSTORE/
 │   ├── catalog.py           # Sinkronisasi & query layanan
 │   ├── pricing.py           # Markup, harga jual, modal, keuntungan
 │   ├── orders.py            # State machine pesanan & pembayaran
+│   ├── history.py           # Riwayat status & riwayat bukti pembayaran
 │   ├── notify.py            # Notifikasi & broadcast
 │   └── jobs.py              # Expiry invoice, sinkron status, backup
 ├── keyboards/
@@ -496,18 +497,28 @@ Catatan:
 
 ## 10. Konfigurasi Metode Pembayaran
 
-Bot **tidak menampilkan metode pembayaran apa pun** ke pembeli: baik QRIS
-dinamis, transfer bank, maupun metode manual dari panel admin. Setelah invoice
-terbit, pembeli hanya melihat ringkasan tagihan dan tombol **📞 Hubungi Admin**;
-admin mengirim detail pembayaran langsung di chat lalu memverifikasi manual.
+Seluruh pembayaran bersifat **manual**: tidak ada payment gateway, deposit,
+saldo, Telegram Payments, maupun QRIS dinamis. Setelah invoice terbit, pembeli
+memilih salah satu metode aktif yang dikelola admin, melihat rekening/QRIS,
+mentransfer sendiri, lalu mengirim foto bukti ke bot.
 
-Panel Admin → **💳 Metode Pembayaran** masih tersedia sebagai daftar internal
-(tambah/ubah/hapus, aktif/nonaktif), tetapi tidak dipakai di layar pembeli.
-Pengaturan QRIS statis dan rekening bank juga tidak lagi tampil ke pembeli.
+Panel Admin → **💳 Metode Pembayaran**:
+
+- **➕ Tambah Metode** — format `jenis|label|detail|instruksi`
+  (`bank`, `qris`, `ewallet`, `other`). Contoh:
+  `bank|BCA 1234567890|a.n. NAMA PEMILIK|Transfer sesuai nominal lalu kirim bukti`.
+- **Aktif/Nonaktif** — metode nonaktif langsung hilang dari layar pembeli.
+- **✏️ Ubah Label & Detail** — nama metode, nama bank, nomor rekening, nama pemilik.
+- **📝 Ubah Instruksi** — instruksi pembayaran yang tampil di bawah detail metode.
+- **🖼️ Ganti Gambar QRIS** — kirim foto QRIS; gambar ikut terkirim ke pembeli.
+- **🔴 Hapus Metode** — label pada pesanan lama tetap tersimpan.
+
+Semua perubahan langsung dipakai bot tanpa restart karena dibaca dari database.
+Bila belum ada metode aktif, pembeli diarahkan ke **📞 Hubungi Admin**.
 
 - **Batas waktu pembayaran**: Panel Admin → **⚙️ Pengaturan Bot** → **⏰ Batas Bayar** (5–10080 menit).
-
-Bot **tidak** memakai deposit/saldo dan **tidak** memakai Telegram Payments/Stars: pelanggan membayar langsung per invoice, lalu admin memverifikasi bukti transfer. Ini sesuai ketentuan pembayaran manual.
+- Nominal transfer = total belanja + kode unik 3 digit. Kode unik tetap
+  dialokasikan di database walaupun tidak selalu ditampilkan besar-besar.
 
 ## 11. Alur Pembelian & Verifikasi
 
@@ -520,25 +531,31 @@ Bot **tidak** memakai deposit/saldo dan **tidak** memakai Telegram Payments/Star
 7. Bot menampilkan ringkasan pembelian.
 8. Pelanggan menekan **Konfirmasi Pesanan**.
 9. Bot membuat invoice (`INV-YYYYMMDD-XXXX`) dengan batas waktu.
-10. Pelanggan menekan **📞 Hubungi Admin** dan membayar sesuai arahan admin.
-11. Pelanggan menekan **✅ Saya sudah bayar** atau mengirim **foto bukti** ke bot.
-12. Bot meneruskan bukti + ringkasan ke semua admin, dengan tombol Verifikasi/Tolak.
-13. Admin memeriksa mutasi pembayaran.
-14. Admin menekan **Verifikasi** atau **Tolak** (dengan alasan).
-15. Jika **Verifikasi**: status pembayaran menjadi `paid`, pesanan berstatus `queued`.
-16. Bot mengirim pesanan ke API provider secara otomatis.
-17. Bot menyimpan ID pesanan provider.
-18. Bot memberi notifikasi ke pelanggan dan admin.
+10. Pelanggan memilih metode pembayaran (rekening bank atau QRIS tampil di chat).
+11. Pelanggan membayar manual, lalu menekan **📤 Kirim Bukti Transfer** dan mengirim foto.
+12. Bukti disimpan dengan ID pesanan, diteruskan ke semua admin bersama ringkasan
+    (nama pelanggan, invoice, nominal, metode, waktu, dan nomor bukti ke-berapa).
+13. Admin memeriksa mutasi/bukti, lalu memilih **Verifikasi**, **Tolak** (dengan
+    alasan), atau **🔁 Minta Kirim Ulang** (dengan catatan).
+14. Jika **Verifikasi**: status pembayaran menjadi `paid`, pesanan berstatus `queued`.
+15. Bot mengirim pesanan ke API provider secara otomatis dan menyimpan ID-nya.
+16. Bot mengirim struk + notifikasi ke pelanggan, admin, dan channel.
 
 Pengamanan:
 
 - Tombol konfirmasi tidak membawa harga — harga selalu dihitung ulang dari database.
-- Bukti kedua untuk invoice yang sama ditolak.
+- Bukti kedua saat status masih `awaiting_verification` ditolak (klik berulang aman).
+- Bukti boleh dikirim ulang **hanya** setelah ditolak atau diminta admin, tetap
+  memakai invoice yang sama; tidak ada pesanan/struk baru.
+- Semua bukti lama tersimpan dan diberi nomor (bukti ke-1, ke-2, ...). Admin dapat
+  membuka **🖼️ Riwayat Bukti** dan membandingkannya.
 - Invoice kedaluwarsa tidak bisa dibayar dan tidak diproses.
 - Pembayaran ditolak → tidak ada pengiriman ke provider.
 - Verifikasi memakai klaim atomik (`UPDATE ... WHERE payment_status = 'awaiting_verification'`), jadi klik ganda atau dua admin bersamaan hanya menghasilkan satu pengiriman.
 - Pengiriman provider memakai klaim atomik kedua (`order_status IN ('queued','submission_failed')`).
 - Jika API provider gagal, status menjadi `submission_failed`; admin bisa **🚀 Kirim ke Provider** untuk mencoba lagi (tetap satu kali per percobaan sukses).
+- Setiap transisi status dicatat di `order_status_history` (pelaku, status lama/baru,
+  catatan, waktu) sehingga bot dan panel admin selalu sinkron.
 
 ## 12. Sistem Harga & Markup
 
@@ -576,6 +593,7 @@ Pengaturan tersedia di Panel Admin → **🏷️ Harga & Markup** (global), **�
 |---|---|
 | `pending_payment` | Menunggu Pembayaran |
 | `awaiting_verification` | Menunggu Verifikasi Admin |
+| `resend_requested` | Menunggu Pengiriman Ulang Bukti |
 | `paid` | Pembayaran Diterima |
 | `rejected` | Pembayaran Ditolak |
 | `expired` | Kedaluwarsa |
@@ -586,6 +604,7 @@ Pengaturan tersedia di Panel Admin → **🏷️ Harga & Markup** (global), **�
 |---|---|
 | `waiting_payment` | Menunggu Pembayaran |
 | `waiting_verification` | Menunggu Verifikasi Admin |
+| `waiting_resend` | Menunggu Pengiriman Ulang Bukti |
 | `payment_rejected` | Pembayaran Ditolak |
 | `payment_expired` | Kedaluwarsa |
 | `queued` / `submitting` | Sedang Diproses |
@@ -611,7 +630,10 @@ Buka dengan `/admin`. Menu:
 - **📂 Kelola Kategori** — aktif/nonaktif, markup per kategori.
 - **🏷️ Harga & Markup** — markup global dan penjelasan prioritas.
 - **🔌 API Provider** — tambah/ubah URL/API key/secret key/config, tes koneksi, sinkron layanan, cek saldo, jadikan default, aktif/nonaktif.
-- **💳 Metode Pembayaran** — tambah/ubah/hapus, gambar QRIS, aktif/nonaktif.
+- **💳 Metode Pembayaran** — tambah/ubah/hapus, aktif/nonaktif, label + detail
+  rekening (bank, nomor, nama pemilik), instruksi pembayaran, dan gambar QRIS.
+  Semua perubahan langsung dipakai bot. Antrean bukti punya tombol **Verifikasi**,
+  **Tolak**, **🔁 Minta Kirim Ulang**, dan **🖼️ Riwayat Bukti**.
 - **👥 Kelola Pengguna** — daftar, jumlah pesanan, total pembayaran, blokir/buka blokir.
 - **📢 Broadcast** — kirim pesan ke semua pengguna aktif dengan jeda anti flood. Proses berjalan di latar belakang (bot tetap melayani pengguna lain), progres & ringkasan dikirim ke chat admin, dan pesan yang HTML-nya ditolak Telegram otomatis dikirim ulang sebagai teks biasa.
 - **⚙️ Pengaturan Bot** — nama toko, tagline menu, info toko, banner menu (kirim foto atau URL), kontak admin, panduan, batas bayar, interval sinkron status (langsung diterapkan).
@@ -634,7 +656,16 @@ Semua pengiriman melewati pembatas laju per chat (`utils/throttle.py`): minimal 
 
 SQLite dalam mode **WAL** dengan `foreign_keys` dan `busy_timeout`. Semua penulisan penting dibungkus `BEGIN IMMEDIATE` + commit/rollback.
 
-Tabel: `users`, `providers`, `categories`, `services`, `payment_methods`, `orders`, `payments`, `nokos_orders`, `settings`, `audit_log`, `processed_updates`, `processed_events`, `receipts`, `chat_logs`.
+Tabel: `users`, `providers`, `categories`, `services`, `payment_methods`,
+`orders`, `payments`, `nokos_orders`, `nokos_payments`, `order_status_history`,
+`mutations`, `settings`, `audit_log`, `processed_updates`, `processed_events`,
+`receipts`, `chat_logs`.
+
+- `payments` / `nokos_payments`: satu baris per pengiriman bukti (kolom
+  `attempt` = bukti ke-1, ke-2, ...), jadi riwayat kirim ulang tidak pernah
+  menimpa bukti lama.
+- `order_status_history`: riwayat transisi status pesanan beserta pelaku.
+- `payment_methods.instructions`: instruksi pembayaran per metode.
 
 - Data bertahan setelah restart (file `data/penelssmstore.db`).
 - Bukti transfer disimpan sebagai `file_id` Telegram + referensi pesan, pengirim (`sender_id`), nominal, dan waktu; gambar tetap tersedia di chat dan bisa dibuka kembali dari detail pesanan.
@@ -689,12 +720,15 @@ Tersedia pemeriksaan mandiri tanpa Telegram/internet:
 python tools/selfcheck.py
 ```
 
-Hasil pada build ini: **187 pemeriksaan lulus**, mencakup:
+Hasil pada build ini: **256 pemeriksaan lulus**, mencakup:
 
 - perhitungan markup, prioritas markup, harga manual, pembulatan ke atas;
 - validasi link & jumlah;
 - pesanan **tidak** dikirim ke provider sebelum verifikasi;
-- bukti pembayaran, penolakan bukti ganda;
+- bukti pembayaran, penolakan bukti ganda saat masih menunggu verifikasi;
+- kirim ulang bukti setelah ditolak / diminta admin: invoice tetap sama, bukti
+  lama tersimpan, bukti baru bernomor ke-2 dan ke-3, status kembali ke menunggu
+  verifikasi, serta riwayat status mencatat permintaan kirim ulang;
 - verifikasi mengirim tepat satu kali, verifikasi/pengiriman ulang ditolak;
 - pembayaran ditolak & invoice kedaluwarsa tidak diproses;
 - invoice unik, backup & restore baca ulang;
@@ -955,7 +989,7 @@ diabaikan. Format PDF belum diparse — simpan/ekspor ulang sebagai CSV.
 | 7 | CSV yang sama diunggah dua kali | unggahan kedua dihitung `duplicate`, tidak ada order kedua |
 | 8 | Tombol "Saya sudah transfer" tanpa mutasi | status `awaiting_verification`, **bukan** lunas |
 
-Uji otomatis: `python tools/selfcheck.py` (230 pemeriksaan, termasuk parser,
+Uji otomatis: `python tools/selfcheck.py` (256 pemeriksaan, termasuk parser,
 kode unik, matcher, dan dedupe mutasi).
 
 ### 21.10 Batasan jujur
@@ -974,15 +1008,24 @@ kode unik, matcher, dan dedupe mutasi).
 
 ### 22.1 Bukti pembayaran berupa foto
 
-1. Pelanggan membuat pesanan → bot menampilkan instruksi pembayaran.
-2. Pelanggan transfer, lalu mengirim **foto** bukti ke chat bot.
-3. Bot menyimpan `file_id` foto, `chat_id` pengirim (`payments.sender_id`), ID pesanan, nominal, metode, tanggal, dan waktu.
-4. Bot menampilkan kembali foto itu di chat dengan status “Menunggu Verifikasi Admin”, lalu meneruskan foto + ringkasan ke semua admin.
-5. Admin membuka **Daftar Pesanan → detail → 🖼️ Lihat Bukti Pembayaran** untuk melihat ukuran penuh, lalu memilih **Verifikasi** atau **Tolak**.
+1. Pelanggan membuat pesanan → bot menampilkan daftar metode pembayaran aktif.
+2. Pelanggan memilih metode, melihat rekening/QRIS + nominal berkode, lalu transfer sendiri.
+3. Pelanggan menekan **📤 Kirim Bukti Transfer** dan mengirim **foto** bukti ke chat bot.
+4. Bot menyimpan `file_id` foto, `chat_id` pengirim (`payments.sender_id`), ID pesanan, nominal, metode, tanggal, waktu, dan nomor bukti (`attempt`).
+5. Bot menampilkan kembali foto itu di chat dengan status “Menunggu Verifikasi Admin”, lalu meneruskan foto + ringkasan ke semua admin.
+6. Admin membuka **Daftar Pesanan → detail → 🖼️ Lihat Bukti Pembayaran** atau **🖼️ Riwayat Bukti**, lalu memilih **Verifikasi**, **Tolak**, atau **🔁 Minta Kirim Ulang**.
 
-Mengirim foto **tidak** otomatis melunasi invoice. Status lunas hanya berasal dari mutasi rekening yang nominalnya persis cocok (bagian 21); foto hanya pelengkap dan admin tetap bisa menolak.
+Mengirim foto **tidak** otomatis melunasi invoice. Status lunas berasal dari
+keputusan admin (atau mutasi rekening yang nominalnya persis cocok, bagian 21).
 
-Pelanggan dapat membuka lagi bukti yang pernah dikirim lewat **detail pesanan → 🖼️ Lihat Bukti Transfer**.
+Bila bukti ditolak atau diminta ulang, pelanggan menerima notifikasi berisi
+alasan/catatan admin dan tombol **📤 Kirim Ulang Bukti**. Bukti baru disimpan
+sebagai bukti ke-2, ke-3, dan seterusnya pada invoice yang sama; bukti lama tidak
+dihapus dan tidak bisa ditimpa. Pesanan tidak pernah dibuat ulang dan struk tidak
+diterbitkan ulang hanya karena kirim ulang bukti.
+
+Pelanggan dapat membuka lagi seluruh riwayat bukti lewat **detail pesanan →
+🖼️ Lihat Bukti Transfer**, dan admin lewat **🖼️ Riwayat Bukti**.
 
 ### 22.2 Struk pembelian PNG
 
@@ -1137,7 +1180,7 @@ Yang dicatat adalah pesan masuk pengguna, layar/menu bot (dengan `message_id` bi
 
 ### 22.8 Batasan yang jujur
 
-- Uji langsung ke Telegram/provider nokos membutuhkan token bot, API key provider, rekening nyata, dan channel sungguhan; lingkungan pengembangan ini memverifikasi lewat `python tools/selfcheck.py` (248 pemeriksaan), skrip integrasi DB, dan objek keyboard, bukan aplikasi Telegram asli.
+- Uji langsung ke Telegram/provider nokos membutuhkan token bot, API key provider, rekening nyata, dan channel sungguhan; lingkungan pengembangan ini memverifikasi lewat `python tools/selfcheck.py` (256 pemeriksaan), skrip integrasi DB, dan objek keyboard, bukan aplikasi Telegram asli.
 - Verifikasi otomatis pembayaran bergantung pada sumber mutasi (CSV/webhook/SMS). Tanpa salah satunya, rekening pribadi tidak bisa "mendengar" transfer sendiri dan admin harus memverifikasi manual. Jangan pernah menganggap screenshot sebagai pengganti data mutasi.
 - Telegram membatasi penghapusan pesan bot (48 jam). Pesan yang lebih lama tetap ada di chat pengguna meski baris database-nya sudah dihapus.
 - Perubahan channel hanya berlaku untuk transaksi **berikutnya**; struk lama yang sudah ditandai `skipped` tidak dikirim ulang ke channel baru.
@@ -1311,5 +1354,5 @@ ditolak.
   dikirim ke pembeli.
 - Uji end-to-end ke aplikasi bank, Telegram asli, dan mutasi nyata tidak
   mungkin dilakukan di lingkungan pengembangan; verifikasi di sini berupa
-  `tools/selfcheck.py` (248 pemeriksaan), termasuk CRC vektor uji, decode
+  `tools/selfcheck.py` (256 pemeriksaan), termasuk CRC vektor uji, decode
   ulang, render PNG, dan pembuatan order QRIS.

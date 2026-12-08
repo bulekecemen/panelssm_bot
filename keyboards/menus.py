@@ -189,17 +189,14 @@ def confirm_order(service_id: int) -> InlineKeyboardMarkup:
 
 
 def payment_methods(
-    order_id: int, methods: Sequence[Mapping[str, Any]], online: bool = False
+    order_id: int, methods: Sequence[Mapping[str, Any]]
 ) -> InlineKeyboardMarkup:
-    rows: list[list[InlineKeyboardButton]] = []
-    if online:
-        rows.append([_green("💳 Pembayaran Transfer", f"pay:{order_id}")])
-    rows.extend(
-        [
-            [_green(f"💳 {row['label']}", f"pm:{order_id}:{row['id']}")]
-            for row in methods
-        ]
-    )
+    """Daftar metode pembayaran aktif yang dapat dipilih pembeli."""
+
+    rows: list[list[InlineKeyboardButton]] = [
+        [_green(f"💳 {row['label']}", f"pm:{order_id}:{row['id']}")]
+        for row in methods
+    ]
     if not methods:
         rows.append([_green("📞 Hubungi Admin", "m:contact")])
     rows.append(
@@ -211,20 +208,32 @@ def payment_methods(
     return kb(rows)
 
 
-def payment_card(order_id: int) -> InlineKeyboardMarkup:
-    """Tombol kartu pembayaran: hubungi admin, tandai bayar, atau batalkan."""
+def payment_card(order_id: int, method_id: int = 0) -> InlineKeyboardMarkup:
+    """Tombol kartu pembayaran setelah metode dipilih."""
+
+    rows: list[list[InlineKeyboardButton]] = [
+        [_green("📤 Kirim Bukti Transfer", f"payproof:{order_id}:{method_id}")],
+        [_green("✅ Saya sudah bayar", f"paydone:{order_id}")],
+        [_green("📞 Hubungi Admin", "m:contact")],
+        [btn("❌ Batalkan order", f"paycancel:{order_id}", style="danger")],
+        [
+            _green("⬅️ Ganti Metode", f"pm:{order_id}"),
+            _green("🔎 Cek Pesanan", f"od:{order_id}"),
+        ],
+    ]
+    return kb(rows)
+
+
+def proof_resend(order_id: int) -> InlineKeyboardMarkup:
+    """Tombol untuk pelanggan yang diminta mengirim ulang bukti."""
 
     return kb(
         [
-            [_green("📞 Hubungi Admin", "m:contact")],
-            [_green("✅ Saya sudah bayar", f"paydone:{order_id}")],
-            [_green("❌ Batalkan order", f"paycancel:{order_id}")],
-            [
-                _green("🔎 Cek Pesanan", f"od:{order_id}"),
-                _green("🏠 Menu", "m:home"),
-            ],
+            [_green("📤 Kirim Ulang Bukti", f"pm:{order_id}")],
+            [_green("🔎 Detail Pesanan", f"od:{order_id}")],
         ]
     )
+
 
 
 def order_detail_user(

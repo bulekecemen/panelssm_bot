@@ -123,9 +123,9 @@ def _is_blocked(user: Mapping[str, Any]) -> bool:
     return bool(user.get("is_blocked"))
 
 
-async def _render(update: Update, text: str, kb) -> None:
+async def _render(update: Update, text: str, kb, photo=None) -> None:
     if update.callback_query:
-        await helpers.render(update.callback_query, text, kb)
+        await helpers.render(update.callback_query, text, kb, photo=photo)
         return
     await update.effective_message.reply_text(
         text,
@@ -529,9 +529,9 @@ async def _create_order(
         )
         return
 
-    context.user_data["nokos_proof_order_id"] = int(order["id"])
-    context.user_data["state"] = "nokos_await_proof"
     data["draft"] = None
+
+    # Metode pembayaran dipilih lebih dulu; foto bukti diminta setelahnya.
     await _show_payment_card(update, context, order)
     await notify.notify_admins(
         context.bot,
@@ -546,23 +546,87 @@ async def _create_order(
     )
 
 
+PAYABLE_STATUSES = ("pending_payment", "rejected", "resend_requested")
+
+
+def _pay_amount(order: Mapping[str, Any]) -> int:
+    return int(order.get("pay_amount") or order.get("total_price") or 0)
+
+
+async def _active_methods(db) -> "list[dict[str, Any]]":
+    return await db.fetchall(
+        "SELECT * FROM payment_methods WHERE is_active = 1 ORDER BY sort_order, id"
+    )
+
+
 async def _show_payment_card(
     update: Update, context: ContextTypes.DEFAULT_TYPE, order: Mapping[str, Any]
 ) -> None:
-    """Kartu pembayaran nokos: seluruh pembayaran diatur langsung oleh admin."""
+    """Daftar metode pembayaran aktif untuk invoice nokos."""
 
-    text = (
-        "💳 <b>Menunggu Pembayaran</b>\n\n"
-        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+    db = get_db(context)
+    methods = await _active_methods(db)
+    code = int(order.get("unique_code") or 0)
+    lines = [
+        "💳 <b>Pilih Metode Pembayaran</b>",
+        "",
+        f"Invoice: <code>{esc(order['invoice'])}</code>",
         f"Produk: {esc(order.get('product_text') or '-')} — "
-        f"{esc(order.get('country_text') or '-')}\n"
+        f"{esc(order.get('country_text') or '-')}",
+        f"Total Belanja: {format_rupiah(order.get('total_price'))}",
+    ]
+    if code:
+        lines.append(f"Kode Unik: <b>+{code}</b>")
+        lines.append(f"Nominal Transfer: <b>{format_rupiah(_pay_amount(order))}</b>")
+    lines.append(f"Batas Bayar: {fmt_dt(order.get('payment_deadline'))}")
+    lines.append("")
+    if methods:
+        lines.append("Pilih metode di bawah untuk melihat rekening/QRIS.")
+        lines.append("Setelah membayar, kirim foto bukti transfer ke bot ini.")
+    else:
+        lines.append(
+            "Belum ada metode pembayaran aktif. Tekan <b>📞 Hubungi Admin</b>."
+        )
+    await _render(update, "\n".join(lines), nokos_kb.payment_methods(int(order["id"]), methods))
+
+
+async def _show_payment_card_method(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    order: Mapping[str, Any],
+    method: Mapping[str, Any],
+) -> None:
+    """Kartu detail satu metode pembayaran nokos."""
+
+    code = int(order.get("unique_code") or 0)
+    details = str(method.get("details") or "-").strip()
+    instructions = str(method.get("instructions") or "").strip()
+    if not instructions:
+        instructions = (
+            "Transfer persis sesuai nominal di atas, termasuk kode unik. "
+            "Setelah membayar, tekan tombol Kirim Bukti Transfer."
+        )
+    text = (
+        f"💳 <b>{esc(method.get('label') or 'Pembayaran')}</b>\n\n"
+        "<blockquote>" + esc(details) + "</blockquote>\n\n"
+        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
         f"Total Belanja: {format_rupiah(order.get('total_price'))}\n"
-        f"Batas Bayar: {fmt_dt(order.get('payment_deadline'))}\n\n"
-        "Pembayaran diproses langsung oleh admin. Tekan <b>📞 Hubungi Admin</b> "
-        "untuk menyelesaikan pembayaran, lalu <b>✅ Saya sudah bayar</b> setelah "
-        "membayar agar pesanan segera diverifikasi."
     )
-    await _render(update, text, nokos_kb.payment_card(int(order["id"])))
+    if code:
+        text += (
+            f"Kode Unik: <b>+{code}</b>\n"
+            f"Nominal Transfer: <b>{format_rupiah(_pay_amount(order))}</b>\n"
+        )
+    text += (
+        f"Batas Bayar: {fmt_dt(order.get('payment_deadline'))}\n\n"
+        f"{esc(instructions)}"
+    )
+    await _render(
+        update,
+        text,
+        nokos_kb.payment_card(int(order["id"]), int(method.get("id") or 0)),
+        photo=method.get("image_file_id") or None,
+    )
 
 
 async def _mark_transfer_claimed(
@@ -582,11 +646,11 @@ async def _mark_transfer_claimed(
     if order["payment_status"] == "awaiting_verification":
         await helpers.safe_answer(
             query,
-            "Pembayaran sudah ditandai dan menunggu mutasi rekening cocok.",
+            "Pembayaran sudah ditandai dan menunggu verifikasi admin.",
             True,
         )
         return
-    if order["payment_status"] != "pending_payment":
+    if order["payment_status"] not in PAYABLE_STATUSES:
         await helpers.safe_answer(
             query,
             "Status pembayaran: "
@@ -608,14 +672,15 @@ async def _mark_transfer_claimed(
     if not ok or updated is None:
         await helpers.safe_answer(query, note, True)
         return
-    await helpers.safe_answer(query, "Ditandai. Menunggu mutasi rekening.", True)
+    await helpers.safe_answer(query, "Ditandai. Menunggu verifikasi admin.", True)
     await notify.notify_admins(
         context.bot,
-        "💸 <b>Pembeli Menandai Sudah Transfer (Nokos)</b>\n\n"
+        "💸 <b>Pembeli Menandai Sudah Bayar (Nokos)</b>\n\n"
         f"Invoice: <code>{esc(updated['invoice'])}</code>\n"
         f"Nominal: <b>{format_rupiah(updated.get('pay_amount') or updated['total_price'])}</b>\n"
-        "Status tetap menunggu pembayaran sampai mutasi rekening cocok.\n\n"
-        "Periksa mutasi rekening dulu sebelum menekan Verifikasi.",
+        "Pelanggan belum mengirim foto bukti.\n\n"
+        "Periksa mutasi rekening, lalu pilih Verifikasi, Tolak, atau Minta "
+        "Kirim Ulang bukti.",
         kb=admin_kb.nokos_payment_review(int(updated["id"])),
     )
     await _show_order_detail(update, context, order_id)
@@ -634,7 +699,7 @@ async def _cancel_order_user(
 
 
 # ------------------------------------------------------------------ riwayat
-def _detail_text(order: Mapping[str, Any]) -> str:
+def _detail_text(order: Mapping[str, Any], proof_count: int = 0) -> str:
     status_lines = [
         f"Invoice: <code>{esc(order['invoice'])}</code>",
         f"Layanan: {esc(order['product_text'])} — {esc(order['country_text'])}",
@@ -664,6 +729,10 @@ def _detail_text(order: Mapping[str, Any]) -> str:
         lines.append(f"ID Provider: <code>{esc(order['provider_order_id'])}</code>")
     if order.get("admin_note"):
         lines.append(f"Catatan Admin: {helpers.clip_html(order['admin_note'], 200)}")
+    if proof_count:
+        lines.append(f"🖼️ Bukti pembayaran: {int(proof_count)} pengiriman")
+    if order["payment_status"] in ("rejected", "resend_requested"):
+        lines.append("📤 Kirim ulang bukti memakai invoice yang sama.")
     return "\n".join(lines)
 
 
@@ -689,7 +758,7 @@ async def _show_order_detail(
         order["order_status"]
     )
     can_finish = can_refresh
-    can_pay = order["payment_status"] == "pending_payment"
+    can_pay = order["payment_status"] in PAYABLE_STATUSES
     has_receipt = int(
         await db.scalar(
             "SELECT COUNT(*) FROM receipts WHERE order_kind = 'nokos' AND order_id = ?",
@@ -697,8 +766,15 @@ async def _show_order_detail(
             default=0,
         )
     ) > 0
-    has_proof = bool(order.get("proof_file_id"))
-    text = _detail_text(order)
+    proof_count = int(
+        await db.scalar(
+            "SELECT COUNT(*) FROM nokos_payments WHERE order_id = ?",
+            (int(order["id"]),),
+            default=0,
+        )
+    )
+    has_proof = proof_count > 0 or bool(order.get("proof_file_id"))
+    text = _detail_text(order, proof_count)
     if note:
         text = f"{esc(note)}\n\n{text}"
     await _render(
@@ -745,18 +821,42 @@ async def _show_proof(
         "SELECT * FROM nokos_orders WHERE id = ? AND user_telegram_id = ?",
         (order_id, int(update.effective_user.id)),
     )
-    if not order or not order.get("proof_file_id"):
-        await helpers.safe_answer(query, "Bukti pembayaran tidak ditemukan.", True)
-        return
-    caption = (
-        "🖼️ <b>Bukti Pembayaran Nokos</b>\n\n"
-        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
-        f"Dikirim: {fmt_dt(order.get('updated_at'))}"
+    rows = await db.fetchall(
+        "SELECT * FROM nokos_payments WHERE order_id = ? ORDER BY id ASC", (order_id,)
     )
+    with_file = [row for row in rows if row.get("proof_file_id")]
+    if not with_file:
+        if order and order.get("proof_file_id"):
+            with_file = [order]
+        else:
+            await helpers.safe_answer(
+                query, "Bukti pembayaran tidak ditemukan.", True
+            )
+            return
+    latest = with_file[-1]
+    lines = [
+        "🖼️ <b>Bukti Pembayaran Nokos</b>",
+        "",
+        f"Invoice: <code>{esc(order['invoice'])}</code>",
+        "",
+        f"<b>Riwayat bukti ({len(rows) or 1} pengiriman)</b>",
+    ]
+    for row in rows or [order]:
+        mark = {
+            "waiting": "🟡 menunggu verifikasi",
+            "verified": "✅ disetujui",
+            "rejected": "❌ ditolak",
+            "resend_requested": "🔁 minta kirim ulang",
+        }.get(str(row.get("status") or ""), str(row.get("status") or "-"))
+        lines.append(
+            f"Bukti ke-{int(row.get('attempt') or 1)}: "
+            f"{fmt_dt(row.get('submitted_at') or order.get('updated_at'))} — {mark}"
+        )
+    caption = "\n".join(lines)
     try:
         await context.bot.send_photo(
             chat_id=int(update.effective_user.id),
-            photo=str(order["proof_file_id"]),
+            photo=str(latest["proof_file_id"]),
             caption=helpers.clip_html_text(caption, helpers.MAX_CAPTION),
             parse_mode=ParseMode.HTML,
         )
@@ -913,7 +1013,13 @@ async def cb_nokos(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     if action == "pm" and len(parts) > 2 and parts[2].isdigit():
-        await _show_nokos_pay(update, context, int(parts[2]))
+        method = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 0
+        await _show_nokos_pay(update, context, int(parts[2]), method)
+        return
+
+    if action == "payproof" and len(parts) > 2 and parts[2].isdigit():
+        method = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 0
+        await _ask_proof(update, context, int(parts[2]), method)
         return
 
     if action == "od" and len(parts) > 2 and parts[2].isdigit():
@@ -958,35 +1064,18 @@ async def cb_nokos(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def _show_nokos_card(
-    update: Update, context: ContextTypes.DEFAULT_TYPE, order_id: int, mode: str
+    update: Update, context: ContextTypes.DEFAULT_TYPE, order_id: int, mode: str = ""
 ) -> None:
-    """Tampilkan kartu Menunggu Pembayaran untuk satu order nokos."""
+    """Tampilkan metode pembayaran untuk satu order nokos."""
 
-    db = get_db(context)
-    order = await db.fetchone(
-        "SELECT * FROM nokos_orders WHERE id = ? AND user_telegram_id = ?",
-        (order_id, int(update.effective_user.id)),
-    )
-    if not order:
-        await _render(
-            update,
-            "Pesanan nokos tidak ditemukan.",
-            nokos_kb.back_home("🏠 Menu Utama", "m:home"),
-        )
-        return
-    if order["payment_status"] != "pending_payment":
-        await _render(
-            update,
-            "Status pembayaran: "
-            f"<b>{nokos_service.payment_label(order['payment_status'])}</b>.",
-            nokos_kb.back_home("⬅️ Detail", f"nks:od:{order_id}"),
-        )
-        return
-    await _show_payment_card(update, context, order)
+    await _show_nokos_pay(update, context, order_id)
 
 
 async def _show_nokos_pay(
-    update: Update, context: ContextTypes.DEFAULT_TYPE, order_id: int
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    order_id: int,
+    method_id: int = 0,
 ) -> None:
     db = get_db(context)
     order = await db.fetchone(
@@ -1000,15 +1089,75 @@ async def _show_nokos_pay(
             nokos_kb.back_home("🏠 Menu Utama", "m:home"),
         )
         return
-    if order["payment_status"] != "pending_payment":
+    if order["payment_status"] not in PAYABLE_STATUSES:
+        extra = ""
+        if order.get("admin_note"):
+            extra = f"\n\nCatatan Admin: {helpers.clip_html(order['admin_note'], 200)}"
         await _render(
             update,
             "Status pembayaran: "
-            f"<b>{nokos_service.payment_label(order['payment_status'])}</b>.",
+            f"<b>{nokos_service.payment_label(order['payment_status'])}</b>.{extra}",
             nokos_kb.back_home("⬅️ Detail", f"nks:od:{order_id}"),
         )
         return
+    if method_id:
+        method = await db.fetchone(
+            "SELECT * FROM payment_methods WHERE id = ?", (method_id,)
+        )
+        if not method or not int(method["is_active"]):
+            await _render(
+                update,
+                "Metode pembayaran ini sudah tidak tersedia. Silakan pilih metode lain.",
+                nokos_kb.payment_methods(
+                    int(order["id"]), await _active_methods(db)
+                ),
+            )
+            return
+        await _show_payment_card_method(update, context, order, method)
+        return
     await _show_payment_card(update, context, order)
+
+
+async def _ask_proof(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    order_id: int,
+    method_id: int = 0,
+) -> None:
+    """Mulai mode unggah bukti pembayaran nokos."""
+
+    query = update.callback_query
+    db = get_db(context)
+    order = await db.fetchone(
+        "SELECT * FROM nokos_orders WHERE id = ? AND user_telegram_id = ?",
+        (order_id, int(update.effective_user.id)),
+    )
+    if not order:
+        await helpers.safe_answer(query, "Pesanan nokos tidak ditemukan.", True)
+        return
+    if order["payment_status"] not in PAYABLE_STATUSES:
+        await helpers.safe_answer(
+            query,
+            "Status pembayaran: "
+            f"{nokos_service.payment_label(order['payment_status'])}.",
+            True,
+        )
+        return
+    context.user_data["nokos_proof_order_id"] = int(order["id"])
+    context.user_data.pop("nokos_method_id", None)
+    if method_id:
+        context.user_data["nokos_method_id"] = int(method_id)
+    context.user_data["state"] = "nokos_await_proof"
+    await helpers.safe_answer(query, "Silakan kirim foto bukti transfer.")
+    await _render(
+        update,
+        "📤 <b>Kirim Bukti Pembayaran Nokos</b>\n\n"
+        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+        f"Nominal: <b>{format_rupiah(_pay_amount(order))}</b>\n\n"
+        "Kirim <b>FOTO</b> atau gambar bukti transfer ke chat ini.\n"
+        "Nomor virtual dibeli hanya setelah admin menyetujui pembayaran.",
+        nokos_kb.back_home("⬅️ Info Pembayaran", f"nks:pm:{order_id}"),
+    )
 
 
 async def handle_search_text(
@@ -1085,6 +1234,12 @@ async def handle_proof_photo(
             "ORDER BY sort_order, id LIMIT 1"
         )
 
+    if message.document and int(message.document.file_size or 0) > 10 * 1024 * 1024:
+        await message.reply_text(
+            "❌ Ukuran file bukti maksimal 10 MB. Kirim ulang sebagai foto biasa.",
+            reply_markup=nokos_kb.back_home(),
+        )
+        return True
     if message.photo:
         file_id = message.photo[-1].file_id
         proof_type = "photo"
@@ -1111,6 +1266,13 @@ async def handle_proof_photo(
         )
         return True
 
+    attempt = int(
+        await db.scalar(
+            "SELECT COUNT(*) FROM nokos_payments WHERE order_id = ?",
+            (int(updated["id"]),),
+            default=0,
+        )
+    )
     summary = (
         "💳 <b>Bukti Pembayaran Nokos Baru</b>\n\n"
         f"Invoice: <code>{esc(updated['invoice'])}</code>\n"
@@ -1119,8 +1281,10 @@ async def handle_proof_photo(
         f"Layanan: {esc(updated['product_text'])} — {esc(updated['country_text'])}\n"
         f"Total: <b>{format_rupiah(updated['total_price'])}</b>\n"
         f"Metode: {esc(method['label']) if method else 'Transfer Manual'}\n"
+        f"Bukti ke: <b>{attempt}</b>\n"
         f"Waktu: {fmt_dt(updated['updated_at'])}\n\n"
-        "Periksa mutasi rekening, lalu pilih Verifikasi atau Tolak."
+        "Periksa mutasi rekening, lalu pilih Verifikasi, Tolak, atau Minta "
+        "Kirim Ulang bukti."
     )
     for admin_id in ADMIN_IDS:
         try:
@@ -1157,6 +1321,7 @@ async def handle_proof_photo(
         "📨 <b>Bukti pembayaran diterima</b>\n\n"
         f"Invoice: <code>{esc(updated['invoice'])}</code>\n"
         f"Total: {format_rupiah(updated['total_price'])}\n"
+        f"Bukti ke: {attempt}\n"
         "Status: Menunggu Verifikasi Admin\n\n"
         "Nomor virtual dibeli otomatis setelah admin memverifikasi pembayaran."
     )

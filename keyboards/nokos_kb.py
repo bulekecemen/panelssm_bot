@@ -75,18 +75,50 @@ def summary() -> InlineKeyboardMarkup:
     )
 
 
-def payment_card(order_id: int) -> InlineKeyboardMarkup:
-    """Tombol kartu pembayaran nokos: hubungi admin, tandai bayar, atau batal."""
+def payment_methods(
+    order_id: int, methods: Sequence[Mapping[str, Any]]
+) -> InlineKeyboardMarkup:
+    """Daftar metode pembayaran aktif untuk pesanan nokos."""
+
+    rows: "list[list[InlineKeyboardButton]]" = [
+        [btn(f"💳 {row['label']}", f"nks:pm:{order_id}:{row['id']}", style="success")]
+        for row in methods
+    ]
+    if not methods:
+        rows.append([btn("📞 Hubungi Admin", "m:contact", style="success")])
+    rows.append(
+        [
+            btn("🔎 Detail", f"nks:od:{order_id}", style="primary"),
+            btn("🏠 Menu", "m:home", style="primary"),
+        ]
+    )
+    return kb(rows)
+
+
+def payment_card(order_id: int, method_id: int = 0) -> InlineKeyboardMarkup:
+    """Tombol kartu pembayaran nokos setelah metode dipilih."""
 
     return kb(
         [
-            [btn("📞 Hubungi Admin", "m:contact", style="success")],
+            [btn("📤 Kirim Bukti Transfer", f"nks:payproof:{order_id}:{method_id}", style="success")],
             [btn("✅ Saya sudah bayar", f"nks:paydone:{order_id}", style="success")],
+            [btn("📞 Hubungi Admin", "m:contact", style="success")],
             [btn("❌ Batalkan order", f"nks:paycancel:{order_id}", style="danger")],
             [
+                btn("⬅️ Ganti Metode", f"nks:pm:{order_id}", style="primary"),
                 btn("🔎 Detail", f"nks:od:{order_id}", style="primary"),
-                btn("🏠 Menu", "m:home", style="primary"),
             ],
+        ]
+    )
+
+
+def proof_resend(order_id: int) -> InlineKeyboardMarkup:
+    """Tombol kirim ulang bukti untuk pesanan nokos."""
+
+    return kb(
+        [
+            [btn("📤 Kirim Ulang Bukti", f"nks:pm:{order_id}", style="success")],
+            [btn("🔎 Detail Pesanan", f"nks:od:{order_id}", style="primary")],
         ]
     )
 
