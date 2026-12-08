@@ -290,7 +290,22 @@ def render_qr_png(
     """Gambar payload menjadi PNG. Menolak payload dengan CRC tidak valid."""
 
     _assert_crc(payload)
-    import qrcode
+    # Termux: Pillow dari ``pkg install python-pillow`` ada di site-packages
+    # sistem, sedangkan bot bisa berjalan di venv yang tidak mewarisinya.
+    try:
+        from services import receipts as _receipts
+
+        _receipts.load_pillow()
+    except Exception:  # noqa: BLE001 - pemuatan Pillow bersifat opsional
+        pass
+    try:
+        import qrcode
+    except ImportError as exc:
+        raise QRISError(
+            "Pustaka 'qrcode' belum terpasang. Jalankan: "
+            "pip install -r requirements-termux.txt (Termux) atau "
+            "pip install -r requirements.txt, lalu restart bot."
+        ) from exc
 
     target = Path(path).expanduser()
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -307,7 +322,14 @@ def render_qr_png(
     )
     qr.add_data(payload)
     qr.make(fit=True)
-    image = qr.make_image(fill_color="black", back_color="white").convert("RGB")
+    try:
+        image = qr.make_image(fill_color="black", back_color="white").convert("RGB")
+    except ImportError as exc:
+        raise QRISError(
+            "Pillow belum terpasang untuk membuat gambar QR. Termux: "
+            "pkg install -y python-pillow; lainnya: pip install -r "
+            "requirements.txt; lalu restart bot."
+        ) from exc
     if use_logo:
         try:
             _paste_logo(image, logo)

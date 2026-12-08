@@ -2569,9 +2569,34 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                 "qris_static_payload_set",
                 f"tag01={tags.get('01')} merchant={tags.get('59', '-')} len={len(value)}",
             )
+            # Uji gambar QR sekarang supaya admin tahu bila Pillow/qrcode belum
+            # siap, bukan baru ketahuan saat pembeli menekan Konfirmasi.
+            warning = ""
+            try:
+                from pathlib import Path
+
+                cfg = qris_dynamic.qris_config(await db.get_settings())
+                probe = qris_dynamic.build_dynamic_qris(value, 1000)
+                probe_path = Path(cfg["dir"]) / ".qr-save-check.png"
+                qris_dynamic.render_qr_png(
+                    probe,
+                    str(probe_path),
+                    box_size=int(cfg["box"]),
+                    logo_path=cfg["logo"],
+                )
+                probe_path.unlink(missing_ok=True)
+            except Exception as exc:  # noqa: BLE001 - simpan tetap dilanjutkan
+                logger.warning("Uji render QRIS gagal saat menyimpan setting: %s", exc)
+                warning = (
+                    "\n\n⚠️ String disimpan, tetapi gambar QR gagal dibuat: "
+                    f"{esc(str(exc))}\nOrder akan memakai transfer bank sampai "
+                    "masalah ini diperbaiki. Jalankan "
+                    "<code>python tools/qris_check.py</code> untuk detailnya."
+                )
             await done(
                 "✅ String QRIS statis disimpan. Order berikutnya otomatis "
-                "memakai QR dinamis. Uji dengan nominal kecil sebelum dipakai.",
+                "memakai QR dinamis. Uji dengan nominal kecil sebelum dipakai."
+                + warning,
                 admin_kb.back_admin("adm:mut", "⬅️ Rekening & Mutasi"),
             )
             return True
