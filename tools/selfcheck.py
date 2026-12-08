@@ -1368,6 +1368,36 @@ async def run() -> None:
                 "Termux: Pillow dipasang lewat paket python-pillow",
             )
             check(
+                not any("pip" in command for command in commands),
+                "Termux: Pillow tidak dipasang lewat pip (tidak ada wheel Android)",
+            )
+            root_dir = Path(__file__).resolve().parents[1]
+
+            def _requirements_names(path: Path) -> "set[str]":
+                return {
+                    line.split("=")[0].split("[")[0].strip().lower()
+                    for line in path.read_text(encoding="utf-8").splitlines()
+                    if line.strip() and not line.strip().startswith("#")
+                }
+
+            termux_requirements = root_dir / "requirements-termux.txt"
+            check(
+                termux_requirements.is_file(),
+                "Termux: requirements-termux.txt tersedia",
+            )
+            if termux_requirements.is_file():
+                termux_names = _requirements_names(termux_requirements)
+                server_names = _requirements_names(root_dir / "requirements.txt")
+                check(
+                    "pillow" not in termux_names,
+                    "Termux: requirements-termux.txt tanpa pillow",
+                )
+                check(
+                    termux_names == server_names - {"pillow"},
+                    "Termux: requirements-termux.txt sama dengan requirements.txt "
+                    "tanpa pillow",
+                )
+            check(
                 "python-pillow" in receipts.install_hint(),
                 "Termux: petunjuk pemasangan memakai pkg install python-pillow",
             )

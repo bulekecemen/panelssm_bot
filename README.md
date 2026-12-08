@@ -67,7 +67,8 @@ PENELSSMSTORE/
 ├── main.py                  # Entry point, registrasi handler, polling
 ├── config.py                # Konfigurasi dari .env
 ├── database.py              # Skema SQLite, transaksi, settings, backup
-├── requirements.txt
+├── requirements.txt         # server Linux/VPS/Pterodactyl (memuat pillow)
+├── requirements-termux.txt  # Termux/Android (tanpa pillow, pakai pkg)
 ├── .env.example
 ├── .gitignore
 ├── README.md
@@ -198,7 +199,9 @@ pkg install -y python-pillow ttf-dejavu
 ```
 
 Bot juga mencoba memasangnya otomatis lewat `pkg` saat start, dan Pillow dari
-Termux tetap terbaca walau bot dijalankan di dalam venv.
+Termux tetap terbaca walau bot dijalankan di dalam venv. Di Termux **jangan**
+memakai `requirements.txt` (isinya memuat `pillow==11.3.0` untuk server) —
+pakai `requirements-termux.txt` pada langkah 5.3.
 
 ### 5.2 Ambil proyek
 
@@ -215,10 +218,17 @@ cd ~/PENELSSMSTORE
 
 ```bash
 pip install --upgrade pip
-pip install -r requirements.txt
+pip install -r requirements-termux.txt
 ```
 
-> Jika `pip` mengeluh soal `externally-managed-environment`, jalankan `pip install --break-system-packages -r requirements.txt` atau gunakan virtualenv (`python -m venv venv && source venv/bin/activate`).
+`requirements-termux.txt` isinya sama dengan `requirements.txt` **tanpa**
+`pillow`, karena Pillow sudah dipasang lewat `pkg install python-pillow` di
+langkah 5.1. Jangan menjalankan `pip install -r requirements.txt` di Termux:
+pip akan mencoba mengompilasi Pillow dari source dan berhenti dengan
+`The headers or library files could not be found for jpeg` /
+`Failed building wheel for pillow`.
+
+> Jika `pip` mengeluh soal `externally-managed-environment`, jalankan `pip install --break-system-packages -r requirements-termux.txt` atau gunakan virtualenv (`python -m venv venv && source venv/bin/activate`).
 
 ### 5.4 Konfigurasi `.env`
 
@@ -1060,8 +1070,8 @@ Command egg hanya memasang dependensi saat folder `deps/` belum ada, sehingga
 paket baru seperti `pillow` tidak ikut terpasang pada server yang sudah lama
 berjalan.
 
-1. **Termux (Android):** jangan lewat pip — PyPI tidak punya wheel Android sehingga kompilasi gagal. Pasang paket bawaan Termux: `pkg install -y python-pillow ttf-dejavu`, lalu restart bot. Bila impor tetap gagal (`cannot import name 'Image' from 'PIL'`), pasang ulang paketnya: `pkg install --reinstall python-pillow`.
-2. **Pterodactyl:** `pip install -r requirements.txt` (atau `pip install pillow==11.3.0`). Cara tercepat dari panel: **Reinstall Server**, atau hapus folder `deps/` lalu tekan **Start**.
+1. **Termux (Android):** jangan lewat pip — PyPI tidak punya wheel Android sehingga `pip install pillow` gagal di tengah kompilasi (`Failed building wheel for pillow`, `could not be found for jpeg`). Pasang paket bawaan Termux: `pkg update -y && pkg install -y python-pillow ttf-dejavu`, lalu restart bot. Untuk dependensi lain di Termux pakai `pip install -r requirements-termux.txt`, bukan `requirements.txt`. Bila impor tetap gagal (`cannot import name 'Image' from 'PIL'`), pasang ulang paketnya: `pkg install --reinstall python-pillow`.
+2. **Pterodactyl / VPS Linux:** `pip install -r requirements.txt` (atau `pip install pillow==11.3.0`) — di Linux wheel siap pakai, aman. Cara tercepat dari panel: **Reinstall Server**, atau hapus folder `deps/` lalu tekan **Start**.
 3. Bot juga mencoba memasang Pillow otomatis saat start: lewat `pkg` di Termux, lewat `pip` di host lain. Bila semuanya gagal, admin menerima satu pesan per hari berisi perintah pemasangan yang tepat dan struk tetap dikirim sebagai teks.
 4. Bila Pillow sudah ada tetapi teks struk tampak kotak-kotak, font belum terpasang: `pkg install -y ttf-dejavu` (Termux) atau `apt install fonts-dejavu-core` (Linux).
 

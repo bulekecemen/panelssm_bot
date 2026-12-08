@@ -159,23 +159,24 @@ def install_hint() -> str:
     """Perintah pemasangan Pillow yang sesuai dengan sistem yang dipakai."""
 
     if is_termux():
-        return "pkg install -y python-pillow ttf-dejavu"
+        return "pkg update -y && pkg install -y python-pillow ttf-dejavu"
     return "pip install -r requirements.txt"
 
 
 def _install_commands() -> "list[list[str]]":
     """Perintah pemasangan Pillow, dicoba berurutan sampai satu berhasil."""
 
-    commands: "list[list[str]]" = []
     if is_termux():
         # Di Termux tidak ada wheel Android di PyPI sehingga ``pip install
-        # pillow`` berakhir gagal kompilasi (jpeg/zlib tidak ketemu). Paket
-        # bawaan Termux sudah siap pakai, termasuk font DejaVu.
+        # pillow`` hanya berakhir gagal kompilasi (jpeg/zlib tidak ketemu)
+        # setelah menunggu lama. Paket bawaan Termux sudah siap pakai,
+        # termasuk font DejaVu, jadi pip tidak dicoba sama sekali di sini.
         manager = shutil.which("pkg") or shutil.which("apt") or "pkg"
-        commands.append([manager, "install", "-y", "python-pillow", "ttf-dejavu"])
-    commands.append(
+        return [[manager, "install", "-y", "python-pillow", "ttf-dejavu"]]
+
+    commands: "list[list[str]]" = [
         [sys.executable, "-m", "pip", "install", "--no-cache-dir", PILLOW_PACKAGE]
-    )
+    ]
     # Versi terbaru dipakai bila versi pin tidak punya berkas untuk platform ini.
     commands.append(
         [sys.executable, "-m", "pip", "install", "--no-cache-dir", "--upgrade", "pillow"]
