@@ -1330,6 +1330,25 @@ async def run() -> None:
                 }
             )
             check(sample[:8] == b"\x89PNG\r\n\x1a\n", "gambar struk valid berformat PNG")
+            watermark = receipts._watermark_layer(760, 920)
+            check(
+                watermark.mode == "RGBA" and watermark.size == (760, 920),
+                "watermark struk seukuran gambar dan transparan (RGBA)",
+            )
+            watermark_alpha = watermark.getchannel("A").getextrema()[1]
+            check(
+                0 < watermark_alpha <= 90,
+                "watermark struk tipis sehingga tulisan struk tetap terbaca",
+            )
+            watermark_pixels = sum(1 for pixel in watermark.getdata() if pixel[3])
+            check(
+                watermark_pixels > (760 * 920) // 20,
+                "watermark menyebar di seluruh gambar struk",
+            )
+            check(
+                "@ownerakszyn" in receipts.RECEIPT_WATERMARK,
+                "watermark struk memakai teks @ownerakszyn",
+            )
             check(
                 receipts.ensure_pillow(auto_install=False),
                 "ensure_pillow melaporkan Pillow siap dipakai",

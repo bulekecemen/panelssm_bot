@@ -46,6 +46,8 @@ CURRENCY: str = _clean(os.getenv("CURRENCY"), "IDR")
 STORE_NAME: str = _clean(os.getenv("STORE_NAME"))
 ACCENT_COLOR: str = _clean(os.getenv("ACCENT_COLOR"), "#7C5CFC")
 RECEIPT_FONT: str = _clean(os.getenv("RECEIPT_FONT"), "DejaVuSans.ttf")
+# Watermark tipis di seluruh gambar struk. Kosongkan untuk mematikan.
+RECEIPT_WATERMARK: str = _clean(os.getenv("RECEIPT_WATERMARK"), "@ownerakszyn")
 
 # Channel arsip order. Bila diisi, dipakai sebagai cadangan ketika channel
 # belum diatur dari Panel Admin → Pengaturan Channel Telegram.

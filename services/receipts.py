@@ -28,7 +28,7 @@ import aiosqlite
 from telegram.constants import ParseMode
 from telegram.error import Forbidden, TelegramError
 
-from config import ACCENT_COLOR, BASE_DIR, RECEIPT_FONT, STORE_NAME
+from config import ACCENT_COLOR, BASE_DIR, RECEIPT_FONT, RECEIPT_WATERMARK, STORE_NAME
 from database import Database
 from services import channel, notify as notify_service
 from utils.helpers import (
@@ -401,6 +401,11 @@ def _dashed(draw, y: int, x1: int, x2: int, color: str = PALETTE["line"]) -> Non
         x += dash + gap
 
 
+# Watermark anti-curi: teks diagonal tipis di belakang seluruh isi struk.
+WATERMARK_INK = (15, 23, 42, 34)
+WATERMARK_ANGLE = 30
+
+
 def _text(draw, xy, text, font, fill, anchor: str = "la") -> None:
     """Tulis teks dengan anchor; aman untuk font bitmap Pillow lama.
 
@@ -436,6 +441,45 @@ def _text(draw, xy, text, font, fill, anchor: str = "la") -> None:
 
 
 # ---------------------------------------------------------------- gambar PNG
+def _watermark_layer(width: int, height: int):
+    """Layer RGBA berisi ``RECEIPT_WATERMARK`` diagonal yang sangat tipis.
+
+    Teks diulang memenuhi gambar lalu diputar 30 derajat. Lapisan ini ditempel
+    ke kertas **sebelum** isi struk digambar, jadi tulisan pesanan tetap tajam
+    dan watermark hanya tampak sebagai bayangan abu-abu di area kosong.
+    """
+
+    text = " ".join(str(RECEIPT_WATERMARK or "").split())
+    if not text:
+        return Image.new("RGBA", (width, height), (0, 0, 0, 0))
+
+    span = int((width**2 + height**2) ** 0.5) + 8
+    layer = Image.new("RGBA", (span, span), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(layer)
+    font = _font(max(28, width // 14), bold=True)
+    step_x = max(1, int(font.getlength(text))) + 110
+    step_y = 140
+    for row, y in enumerate(range(0, span, step_y)):
+        offset = -(step_x // 2) if row % 2 else 0
+        for x in range(offset, span, step_x):
+            _text(draw, (x, y), text, font, WATERMARK_INK, anchor="la")
+
+    resample = getattr(Image, "Resampling", Image).BICUBIC
+    layer = layer.rotate(WATERMARK_ANGLE, resample=resample)
+    left = (span - width) // 2
+    top = (span - height) // 2
+    return layer.crop((left, top, left + width, top + height))
+
+
+def _apply_watermark(image) -> None:
+    """Tempel watermark di belakang isi struk (sebelum teks digambar)."""
+
+    layer = _watermark_layer(*image.size)
+    if layer.getchannel("A").getextrema()[1] == 0:
+        return
+    image.paste(layer, (0, 0), layer)
+
+
 def build_receipt_png(data: Mapping[str, Any]) -> bytes:
     """Gambar struk kasir modern di atas kertas putih (gaya Canva).
 
@@ -521,6 +565,7 @@ def build_receipt_png(data: Mapping[str, Any]) -> bytes:
     )
     total_h = max(52 + content_h + 44, 920)
     image = Image.new("RGB", (width, total_h), PALETTE["paper"])
+    _apply_watermark(image)
     draw = ImageDraw.Draw(image)
 
     y = 52

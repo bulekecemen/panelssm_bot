@@ -1042,6 +1042,7 @@ Struk dibuat otomatis begitu pembayaran berstatus **lunas** (`payment_status = p
 - semua teks diambil dari database: nomor struk unik (`RCPT-YYYYMMDD-S0001` / `N0001` untuk nokos), tanggal & jam konfirmasi, nama/username pembeli, layanan, jumlah, harga, total, metode, dan status;
 - harga memakai format `Rp15.000`; total dihitung ulang dari data pesanan di database, bukan dari input pengguna;
 - font memakai `RECEIPT_FONT` (bawaan `DejaVuSans.ttf`) dan otomatis mencari font sistem bila file tidak ada;
+- **watermark anti-curi** `RECEIPT_WATERMARK` (bawaan `@ownerakszyn`) digambar diagonal tipis dan berulang di belakang seluruh isi struk, jadi struk sulit dipakai ulang orang lain sementara semua teks pesanan tetap tajam;
 - tidak memuat token, API key, secret, atau data sensitif lain;
 - satu transaksi hanya punya satu baris `receipts` (`UNIQUE(order_kind, order_id)`), jadi nomor struk dan pengiriman tidak pernah ganda;
 - bila gambar gagal dibuat, bot mengirim **struk teks monospace** ke pembeli dan channel agar order lunas tetap punya catatan; job `receipt_retry` mencoba lagi setiap 2 menit (maksimal 8 percobaan).
@@ -1056,6 +1057,7 @@ Jika pembeli **belum pernah menekan `/start`**, foto struk tidak bisa dikirim Te
 STORE_NAME=PENELSSMSTORE      # nama pada struk (kosong = nama bot di panel admin)
 ACCENT_COLOR=#7C5CFC          # warna aksen struk
 RECEIPT_FONT=DejaVuSans.ttf   # font TrueType
+RECEIPT_WATERMARK=@ownerakszyn # watermark tipis di seluruh gambar (kosong = mati)
 RECEIPT_DIR=receipts/         # folder sementara gambar struk
 CHANNEL_ID=-100xxxxxxxxxx     # cadangan channel bila belum diatur dari panel
 ```
