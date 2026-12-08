@@ -719,7 +719,7 @@ Tersedia pemeriksaan mandiri tanpa Telegram/internet:
 python tools/selfcheck.py
 ```
 
-Hasil pada build ini: **228 pemeriksaan lulus**, mencakup:
+Hasil pada build ini: **237 pemeriksaan lulus**, mencakup:
 
 - perhitungan markup, prioritas markup, harga manual, pembulatan ke atas;
 - validasi link & jumlah;
@@ -739,6 +739,7 @@ Hasil pada build ini: **228 pemeriksaan lulus**, mencakup:
 - klaim notifikasi channel dilepas saat pengiriman gagal sehingga bisa dicoba ulang, dan tidak dikirim ganda saat berhasil;
 - draft pesanan diklaim sebelum invoice dibuat sehingga dua ketukan beruntun tidak membuat dua invoice;
 - pembayaran manual: kode unik tidak memakai kode order aktif, nominal = total + kode, dan bukti ganda saat menunggu verifikasi ditolak sehingga verifikasi tidak dobel;
+- alur tombol pembayaran manual diuji langsung lewat handler: **payproof** membuka mode unggah bukti hanya untuk pemilik invoice, **paydone** mengubah status menjadi menunggu verifikasi tanpa membuat bukti kedua saat ditekan ulang, dan **paycancel** membatalkan invoice yang belum dibayar (ketukan kedua ditolak);
 - mode polling menghapus webhook lama lebih dulu agar tidak gagal `409 Conflict`;
 - pesanan berbayar yang macet di `submitting` (SMM) atau `buying` (nokos) karena proses berhenti saat memanggil provider ditandai gagal-kirim setelah 15 menit, admin diberi tahu untuk memeriksa panel provider lebih dulu, tidak ada pengiriman/pembelian ulang otomatis, dan hasil provider yang datang terlambat tetap disimpan agar pesanan tidak dikirim/beli dobel (mekanismenya dipusatkan di `services/recovery.py`);
 - pesanan hasil pemulihan yang ternyata **sudah ada** di provider bisa diisi ID pesanan/nomor-nya dari Panel Admin (tombol **Isi ID Provider** di detail pesanan SMM, **Isi ID Provider** di detail nokos); ID yang tersimpan membuat tombol kirim/beli ulang hilang sehingga pesanan tidak dobel, dengan validasi format, audit log, dan notifikasi pelanggan;
@@ -910,7 +911,7 @@ rekening.
 | 6 | Tombol "Saya sudah bayar" tanpa foto bukti | status `awaiting_verification`, **bukan** lunas |
 | 7 | Metode dinonaktifkan admin | hilang dari daftar metode pembeli |
 
-Uji otomatis: `python tools/selfcheck.py` (228 pemeriksaan, termasuk alokasi
+Uji otomatis: `python tools/selfcheck.py` (237 pemeriksaan, termasuk alokasi
 kode unik dan anti-duplikasi verifikasi).
 
 ### 21.7 Batasan jujur
@@ -1098,7 +1099,7 @@ Yang dicatat adalah pesan masuk pengguna, layar/menu bot (dengan `message_id` bi
 
 ### 22.8 Batasan yang jujur
 
-- Uji langsung ke Telegram/provider nokos membutuhkan token bot, API key provider, rekening nyata, dan channel sungguhan; lingkungan pengembangan ini memverifikasi lewat `python tools/selfcheck.py` (228 pemeriksaan), skrip integrasi DB, dan objek keyboard, bukan aplikasi Telegram asli.
+- Uji langsung ke Telegram/provider nokos membutuhkan token bot, API key provider, rekening nyata, dan channel sungguhan; lingkungan pengembangan ini memverifikasi lewat `python tools/selfcheck.py` (237 pemeriksaan), skrip integrasi DB, dan objek keyboard, bukan aplikasi Telegram asli.
 - Semua pembayaran diverifikasi manual oleh admin. Bot tidak membaca mutasi rekening bank, jadi admin harus mencocokkan nominal bukti dengan mutasi rekening sungguhan sebelum menekan Verifikasi. Jangan pernah menganggap screenshot sebagai bukti lunas.
 - Telegram membatasi penghapusan pesan bot (48 jam). Pesan yang lebih lama tetap ada di chat pengguna meski baris database-nya sudah dihapus.
 - Perubahan channel hanya berlaku untuk transaksi **berikutnya**; struk lama yang sudah ditandai `skipped` tidak dikirim ulang ke channel baru.

@@ -2216,6 +2216,161 @@ async def run() -> None:
             "penyebab gagal gambar struk tercatat di audit log",
         )
 
+        # ------------------------ tombol pembayaran manual (sisi pembeli)
+        print("\n[21] Alur tombol pembayaran manual (payproof, paydone, paycancel)")
+        from handlers import user as user_handlers
+
+        notify_backup = notify_service.ADMIN_IDS
+        notify_service.ADMIN_IDS = [999]
+
+        class _ClickChat:
+            def __init__(self) -> None:
+                self.id = 555001
+                self.sent: "list[str]" = []
+
+            async def send_message(self, text, **kwargs):
+                self.sent.append(str(text))
+                return SimpleNamespace(message_id=len(self.sent))
+
+            async def send_photo(self, **kwargs):
+                self.sent.append(str(kwargs.get("caption") or ""))
+                return SimpleNamespace(message_id=len(self.sent))
+
+        class _ClickQuery:
+            def __init__(self, data: str, user_id: int = 555001) -> None:
+                self.data = data
+                self.bot = bot
+                self.from_user = SimpleNamespace(id=user_id)
+                self.answers: "list[tuple[str, bool]]" = []
+                self.chat = _ClickChat()
+                self.message = SimpleNamespace(chat=self.chat, delete=self._delete)
+
+            async def answer(self, text: str = "", show_alert: bool = False) -> None:
+                self.answers.append((str(text), bool(show_alert)))
+
+            async def _delete(self) -> None:
+                return None
+
+        def _click(data: str, user_id: int = 555001):
+            query = _ClickQuery(data, user_id)
+            update = SimpleNamespace(
+                callback_query=query,
+                effective_user=SimpleNamespace(
+                    id=user_id, username="uji", full_name="Uji"
+                ),
+                effective_chat=SimpleNamespace(id=user_id),
+                effective_message=query.message,
+            )
+            return update, query
+
+        click_context = SimpleNamespace(
+            application=SimpleNamespace(bot_data={"db": db}),
+            bot=bot,
+            user_data={},
+        )
+
+        button_order = await order_service.create_order(
+            db, user, service, 1000, "https://x.com/tombol", settings
+        )
+        button_id = int(button_order["id"])
+
+        proof_update, proof_query = _click(f"payproof:{button_id}:7")
+        await user_handlers.cb_order(proof_update, click_context)
+        check(
+            click_context.user_data.get("proof_order_id") == button_id
+            and click_context.user_data.get("state") == "await_proof"
+            and click_context.user_data.get("payment_method_id") == 7,
+            "payproof membuka mode unggah bukti untuk invoice tersebut",
+        )
+        check(
+            any(
+                "Kirim Bukti Pembayaran" in text and "Nominal" in text
+                for text in proof_query.chat.sent
+            ),
+            "layar payproof memuat nominal & instruksi kirim foto",
+        )
+
+        click_context.user_data.clear()
+        stranger_update, stranger_query = _click(f"payproof:{button_id}", 777777)
+        await user_handlers.cb_order(stranger_update, click_context)
+        check(
+            not click_context.user_data
+            and any(
+                "tidak ditemukan" in text and alert
+                for text, alert in stranger_query.answers
+            ),
+            "payproof pesanan orang lain ditolak tanpa membuka mode bukti",
+        )
+
+        bot.sent = []
+        done_update, _done_query = _click(f"paydone:{button_id}")
+        await user_handlers.cb_order(done_update, click_context)
+        done_row = await db.fetchone("SELECT * FROM orders WHERE id = ?", (button_id,))
+        check(
+            done_row is not None
+            and done_row["payment_status"] == "awaiting_verification",
+            "paydone mengubah status menjadi menunggu verifikasi",
+        )
+        proof_row = await db.fetchone(
+            "SELECT * FROM payments WHERE order_id = ? ORDER BY id DESC LIMIT 1",
+            (button_id,),
+        )
+        check(
+            proof_row is not None
+            and str(proof_row["proof_type"]) == "none"
+            and int(proof_row["amount"]) == int(button_order["pay_amount"]),
+            "paydone mencatat bukti tanpa foto dengan nominal berkode",
+        )
+        check(
+            any(
+                "Menandai Sudah Bayar" in str(item.get("text") or "")
+                for item in bot.sent
+            ),
+            "paydone memberi tahu admin untuk memeriksa pembayaran",
+        )
+
+        again_update, again_query = _click(f"paydone:{button_id}")
+        await user_handlers.cb_order(again_update, click_context)
+        proof_count = int(
+            await db.scalar(
+                "SELECT COUNT(*) FROM payments WHERE order_id = ?",
+                (button_id,),
+                default=0,
+            )
+        )
+        check(
+            proof_count == 1
+            and bool(again_query.answers)
+            and "sudah ditandai" in again_query.answers[0][0],
+            "paydone kedua tidak membuat bukti baru",
+        )
+
+        cancel_target = await order_service.create_order(
+            db, user, service, 1000, "https://x.com/batal", settings
+        )
+        cancel_id = int(cancel_target["id"])
+        cancel_update, _cancel_query = _click(f"paycancel:{cancel_id}")
+        await user_handlers.cb_order(cancel_update, click_context)
+        canceled_row = await db.fetchone(
+            "SELECT * FROM orders WHERE id = ?", (cancel_id,)
+        )
+        check(
+            canceled_row is not None
+            and canceled_row["payment_status"] == "canceled"
+            and canceled_row["order_status"] == "canceled",
+            "paycancel membatalkan invoice yang belum dibayar",
+        )
+
+        repeat_update, repeat_query = _click(f"paycancel:{cancel_id}")
+        await user_handlers.cb_order(repeat_update, click_context)
+        check(
+            bool(repeat_query.answers)
+            and repeat_query.answers[0][1]
+            and "tidak bisa dibatalkan" in repeat_query.answers[0][0],
+            "paycancel kedua ditolak dengan peringatan",
+        )
+        notify_service.ADMIN_IDS = notify_backup
+
         await db.close()
 
     print("\n" + "=" * 60)
