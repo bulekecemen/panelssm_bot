@@ -17,6 +17,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import json
+import os
 import re
 import sys
 import tempfile
@@ -1349,6 +1350,47 @@ async def run() -> None:
             )
         else:
             check(False, "Pillow belum terpasang sehingga struk PNG tidak dibuat")
+        check(
+            ("python-pillow" in receipts.install_hint()) == receipts.is_termux(),
+            "petunjuk pemasangan Pillow mengikuti sistem (Termux/pip)",
+        )
+        original_is_termux = receipts.is_termux
+        original_prefix = os.environ.get("PREFIX")
+        os.environ["PREFIX"] = "/data/data/com.termux/files/usr"
+        receipts.is_termux = lambda: True
+        try:
+            commands = [
+                " ".join(part for part in command[1:])
+                for command in receipts._install_commands()
+            ]
+            check(
+                any("python-pillow" in command for command in commands),
+                "Termux: Pillow dipasang lewat paket python-pillow",
+            )
+            check(
+                "python-pillow" in receipts.install_hint(),
+                "Termux: petunjuk pemasangan memakai pkg install python-pillow",
+            )
+            check(
+                any(
+                    "/share/fonts/TTF/" in name
+                    for name in receipts._font_candidates(bold=True)
+                ),
+                "Termux: font $PREFIX/share/fonts/TTF ikut dicari",
+            )
+        finally:
+            receipts.is_termux = original_is_termux
+            if original_prefix is None:
+                os.environ.pop("PREFIX", None)
+            else:
+                os.environ["PREFIX"] = original_prefix
+        check(
+            any(
+                name.endswith("Roboto-Regular.ttf")
+                for name in receipts._font_candidates(bold=False)
+            ),
+            "font Android /system/fonts ikut dicari untuk struk",
+        )
         pending_order = await order_service.create_order(
             db, user, service, 1000, "https://x.com/struk", settings
         )
@@ -2401,7 +2443,6 @@ if __name__ == "__main__":
     except SystemExit:
         raise
     except BaseException:  # noqa: BLE001 - pastikan proses tidak menggantung
-        import os
         import traceback
 
         traceback.print_exc()

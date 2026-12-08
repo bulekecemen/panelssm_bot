@@ -187,10 +187,18 @@ pkg update -y && pkg upgrade -y
 pkg install -y python git nano sqlite tmux libjpeg-turbo zlib
 ```
 
-`libjpeg-turbo` dan `zlib` dibutuhkan Pillow untuk membuat gambar struk. Jika
-`pip install pillow` tetap gagal, pasang paket bawaan Termux
-(`pkg install -y python-pillow`) atau lewati dulu: bot tetap berjalan, struk
-ditandai gagal dan dicoba ulang otomatis setelah Pillow terpasang.
+Di Termux **jangan** memasang Pillow lewat `pip`. PyPI tidak menyediakan wheel
+Android sehingga `pip install pillow` berakhir gagal saat kompilasi
+(`The headers or library files could not be found for jpeg`) dan struk akhirnya
+terkirim sebagai teks. Pakai paket bawaan Termux yang sudah siap pakai berikut
+font DejaVu untuk struk:
+
+```bash
+pkg install -y python-pillow ttf-dejavu
+```
+
+Bot juga mencoba memasangnya otomatis lewat `pkg` saat start, dan Pillow dari
+Termux tetap terbaca walau bot dijalankan di dalam venv.
 
 ### 5.2 Ambil proyek
 
@@ -1052,9 +1060,10 @@ Command egg hanya memasang dependensi saat folder `deps/` belum ada, sehingga
 paket baru seperti `pillow` tidak ikut terpasang pada server yang sudah lama
 berjalan.
 
-1. Pastikan paket terpasang: `pip install -r requirements.txt` (atau `pip install pillow==11.3.0`).
-2. Cara tercepat dari panel: **Reinstall Server**, atau hapus folder `deps/` lalu tekan **Start**.
-3. Bot juga mencoba memasang Pillow otomatis saat start. Bila gagal, admin menerima satu pesan per hari berisi penyebabnya dan struk tetap dikirim sebagai teks.
+1. **Termux (Android):** jangan lewat pip — PyPI tidak punya wheel Android sehingga kompilasi gagal. Pasang paket bawaan Termux: `pkg install -y python-pillow ttf-dejavu`, lalu restart bot. Bila impor tetap gagal (`cannot import name 'Image' from 'PIL'`), pasang ulang paketnya: `pkg install --reinstall python-pillow`.
+2. **Pterodactyl:** `pip install -r requirements.txt` (atau `pip install pillow==11.3.0`). Cara tercepat dari panel: **Reinstall Server**, atau hapus folder `deps/` lalu tekan **Start**.
+3. Bot juga mencoba memasang Pillow otomatis saat start: lewat `pkg` di Termux, lewat `pip` di host lain. Bila semuanya gagal, admin menerima satu pesan per hari berisi perintah pemasangan yang tepat dan struk tetap dikirim sebagai teks.
+4. Bila Pillow sudah ada tetapi teks struk tampak kotak-kotak, font belum terpasang: `pkg install -y ttf-dejavu` (Termux) atau `apt install fonts-dejavu-core` (Linux).
 
 Setiap kegagalan gambar dicatat di audit log sebagai `receipt_image_failed`
 beserta pesan errornya, dan log bot menampilkan baris `Gambar struk … gagal

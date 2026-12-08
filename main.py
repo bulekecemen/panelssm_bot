@@ -62,7 +62,8 @@ async def post_init(application: Application) -> None:
     if not pillow_ready:
         logger.error(
             "Struk akan dikirim sebagai teks: Pillow tidak tersedia. Jalankan "
-            "pip install -r requirements.txt lalu restart bot."
+            "'%s' lalu restart bot.",
+            receipts_service.install_hint(),
         )
 
     try:

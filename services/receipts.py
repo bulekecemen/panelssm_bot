@@ -15,7 +15,9 @@ from __future__ import annotations
 import asyncio
 import importlib
 import logging
+import os
 import re
+import shutil
 import subprocess
 import sys
 from io import BytesIO
@@ -45,24 +47,78 @@ Image = ImageDraw = ImageFont = None  # type: ignore[assignment]
 PILLOW_AVAILABLE = False
 PILLOW_PACKAGE = "pillow==11.3.0"
 
+# Alasan terakhir Pillow gagal dipasang/diimpor, dipakai di log & alert admin.
+PILLOW_LAST_ERROR = ""
+
+
+def is_termux() -> bool:
+    """True bila bot berjalan di Termux (Android)."""
+
+    if "com.termux" in str(os.environ.get("PREFIX") or ""):
+        return True
+    return Path("/data/data/com.termux/files/usr").is_dir()
+
+
+def _termux_site_packages() -> "list[str]":
+    """Folder site-packages Python milik Termux (tempat ``python-pillow``)."""
+
+    prefix = Path(os.environ.get("PREFIX") or "/data/data/com.termux/files/usr")
+    return [
+        str(path) for path in sorted((prefix / "lib").glob("python3.*/site-packages"))
+    ]
+
+
+def _drop_pillow_modules() -> None:
+    """Buang modul PIL dari cache supaya percobaan impor berikutnya bersih."""
+
+    for name in [
+        key for key in list(sys.modules) if key == "PIL" or key.startswith("PIL.")
+    ]:
+        sys.modules.pop(name, None)
+
 
 def load_pillow() -> bool:
     """Muat Pillow; True bila gambar struk bisa dibuat."""
 
     global Image, ImageDraw, ImageFont, PILLOW_AVAILABLE
-    try:
-        from PIL import Image as _Image
-        from PIL import ImageDraw as _ImageDraw
-        from PIL import ImageFont as _ImageFont
-    except Exception:  # noqa: BLE001 - ImportError / library rusak
-        Image = ImageDraw = ImageFont = None  # type: ignore[assignment]
-        PILLOW_AVAILABLE = False
-        return False
-    Image = _Image  # type: ignore[assignment]
-    ImageDraw = _ImageDraw  # type: ignore[assignment]
-    ImageFont = _ImageFont  # type: ignore[assignment]
-    PILLOW_AVAILABLE = True
-    return True
+
+    def _import() -> bool:
+        global Image, ImageDraw, ImageFont
+        try:
+            from PIL import Image as _Image
+            from PIL import ImageDraw as _ImageDraw
+            from PIL import ImageFont as _ImageFont
+        except Exception:  # noqa: BLE001 - ImportError / library rusak
+            return False
+        Image = _Image  # type: ignore[assignment]
+        ImageDraw = _ImageDraw  # type: ignore[assignment]
+        ImageFont = _ImageFont  # type: ignore[assignment]
+        return True
+
+    if _import():
+        PILLOW_AVAILABLE = True
+        return True
+
+    # Termux: Pillow dari ``pkg install python-pillow`` masuk ke site-packages
+    # Termux, sedangkan bot bisa berjalan di venv yang tidak mewarisinya.
+    if is_termux():
+        added = False
+        for path in _termux_site_packages():
+            if path not in sys.path:
+                sys.path.append(path)
+                added = True
+        if added:
+            _drop_pillow_modules()
+            if _import():
+                logger.info("Pillow dipakai dari paket Termux (site-packages).")
+                PILLOW_AVAILABLE = True
+                return True
+
+    if PILLOW_AVAILABLE:
+        logger.warning("Pillow tidak bisa dimuat lagi; struk sementara memakai teks.")
+    Image = ImageDraw = ImageFont = None  # type: ignore[assignment]
+    PILLOW_AVAILABLE = False
+    return False
 
 
 PILLOW_AVAILABLE = load_pillow()
@@ -99,50 +155,101 @@ class ReceiptError(RuntimeError):
     """Gagal membuat gambar struk."""
 
 
+def install_hint() -> str:
+    """Perintah pemasangan Pillow yang sesuai dengan sistem yang dipakai."""
+
+    if is_termux():
+        return "pkg install -y python-pillow ttf-dejavu"
+    return "pip install -r requirements.txt"
+
+
+def _install_commands() -> "list[list[str]]":
+    """Perintah pemasangan Pillow, dicoba berurutan sampai satu berhasil."""
+
+    commands: "list[list[str]]" = []
+    if is_termux():
+        # Di Termux tidak ada wheel Android di PyPI sehingga ``pip install
+        # pillow`` berakhir gagal kompilasi (jpeg/zlib tidak ketemu). Paket
+        # bawaan Termux sudah siap pakai, termasuk font DejaVu.
+        manager = shutil.which("pkg") or shutil.which("apt") or "pkg"
+        commands.append([manager, "install", "-y", "python-pillow", "ttf-dejavu"])
+    commands.append(
+        [sys.executable, "-m", "pip", "install", "--no-cache-dir", PILLOW_PACKAGE]
+    )
+    # Versi terbaru dipakai bila versi pin tidak punya berkas untuk platform ini.
+    commands.append(
+        [sys.executable, "-m", "pip", "install", "--no-cache-dir", "--upgrade", "pillow"]
+    )
+    return commands
+
+
 def ensure_pillow(auto_install: bool = True) -> bool:
     """Pastikan Pillow siap dipakai untuk struk gambar.
 
     Di hosting (mis. Pterodactyl) folder ``deps`` bisa dibuat sebelum fitur
     struk ada sehingga ``pillow`` di ``requirements.txt`` tidak pernah ikut
-    terpasang. Bila itu terjadi, Pillow dicoba dipasang sekali di sini supaya
-    struk kembali dikirim sebagai gambar, bukan teks.
+    terpasang. Di Termux, ``pip install pillow`` gagal karena harus kompilasi,
+    jadi paket ``python-pillow`` dari repo Termux yang dipakai. Pillow dicoba
+    dipasang di sini supaya struk kembali dikirim sebagai gambar, bukan teks.
     """
 
+    global PILLOW_LAST_ERROR
+
     if PILLOW_AVAILABLE or load_pillow():
+        PILLOW_LAST_ERROR = ""
         return True
+    PILLOW_LAST_ERROR = f"Pillow belum terpasang. Jalankan: {install_hint()}"
     logger.warning(
         "Pillow belum terpasang: struk akan dikirim sebagai teks sampai "
-        "Pillow tersedia."
+        "Pillow tersedia. Jalankan: %s",
+        install_hint(),
     )
     if not auto_install:
         return False
-    logger.info("Mencoba memasang Pillow otomatis (%s)...", PILLOW_PACKAGE)
-    try:
-        result = subprocess.run(
-            [sys.executable, "-m", "pip", "install", "--no-cache-dir", PILLOW_PACKAGE],
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
-    except Exception as exc:  # noqa: BLE001 - pip tidak ada / timeout
-        logger.error("Pemasangan otomatis Pillow gagal: %s", exc)
-        return False
-    if result.returncode != 0:
-        lines = (result.stderr or result.stdout or "").strip().splitlines()
-        logger.error(
-            "Pemasangan otomatis Pillow gagal (exit %s): %s",
-            result.returncode,
-            lines[-1] if lines else "tanpa pesan",
-        )
-        return False
-    importlib.invalidate_caches()
-    for name in [key for key in list(sys.modules) if key == "PIL" or key.startswith("PIL.")]:
-        sys.modules.pop(name, None)
-    if load_pillow():
-        logger.info("Pillow berhasil dipasang: struk gambar aktif.")
-        return True
-    logger.error("Pillow sudah dipasang tetapi tetap gagal diimpor.")
+    if is_termux():
+        logger.info("Termux terdeteksi: Pillow dipasang lewat paket Termux.")
+    for command in _install_commands():
+        printable = " ".join(command[1:])
+        logger.info("Mencoba memasang Pillow: %s", printable)
+        try:
+            result = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                timeout=300,
+                check=False,
+            )
+        except Exception as exc:  # noqa: BLE001 - perintah tidak ada / timeout
+            PILLOW_LAST_ERROR = f"{printable}: {exc}"
+            logger.error("Pemasangan otomatis Pillow gagal: %s", exc)
+            continue
+        if result.returncode != 0:
+            lines = (result.stderr or result.stdout or "").strip().splitlines()
+            reason = lines[-1] if lines else "tanpa pesan"
+            PILLOW_LAST_ERROR = f"{printable}: {reason}"
+            logger.error(
+                "Perintah pemasangan Pillow gagal (exit %s): %s",
+                result.returncode,
+                reason,
+            )
+            continue
+        importlib.invalidate_caches()
+        _drop_pillow_modules()
+        if load_pillow():
+            PILLOW_LAST_ERROR = ""
+            logger.info("Pillow berhasil dipasang: struk gambar aktif.")
+            return True
+        PILLOW_LAST_ERROR = f"{printable}: terpasang tetapi gagal diimpor"
+        logger.error("Pillow sudah dipasang tetapi tetap gagal diimpor.")
+    logger.error(
+        "Struk akan dikirim sebagai teks: Pillow tidak tersedia. Jalankan: %s "
+        "lalu restart bot.%s",
+        install_hint(),
+        " Bila paket Termux sudah terpasang tetapi impor tetap gagal, jalankan: "
+        "pkg install --reinstall python-pillow"
+        if is_termux()
+        else "",
+    )
     return False
 
 
@@ -164,6 +271,40 @@ def _qty(value: Any) -> str:
         return str(value or "-")
 
 
+_BOLD_FONT_FILES = (
+    "DejaVuSans-Bold.ttf",
+    "LiberationSans-Bold.ttf",
+    "Roboto-Bold.ttf",
+    "NotoSans-Bold.ttf",
+)
+_REGULAR_FONT_FILES = (
+    "DejaVuSans.ttf",
+    "LiberationSans-Regular.ttf",
+    "Roboto-Regular.ttf",
+    "NotoSans-Regular.ttf",
+    "DroidSans.ttf",
+)
+
+
+def _font_dirs() -> "list[Path]":
+    """Folder font yang dicari: Termux ($PREFIX), Linux, lalu Android."""
+
+    dirs: "list[Path]" = []
+    prefix = str(os.environ.get("PREFIX") or "").strip()
+    if prefix:  # Termux: ttf-dejavu memasang font di $PREFIX/share/fonts/TTF
+        dirs.extend([Path(prefix) / "share" / "fonts" / "TTF", Path(prefix) / "share" / "fonts"])
+    dirs.extend(
+        [
+            Path("/usr/share/fonts/truetype/dejavu"),
+            Path("/usr/share/fonts/truetype/liberation"),
+            Path("/usr/share/fonts"),
+            Path("/system/fonts"),
+            Path("/Library/Fonts"),
+        ]
+    )
+    return dirs
+
+
 def _font_candidates(bold: bool) -> "list[str]":
     """Daftar kandidat file font: RECEIPT_FONT lalu font sistem."""
 
@@ -176,27 +317,9 @@ def _font_candidates(bold: bool) -> "list[str]":
         if bold:
             names.append(str(path).replace(".ttf", "-Bold.ttf"))
         names.append(str(path))
-    bases = [
-        Path("/usr/share/fonts/truetype/dejavu"),
-        Path("/usr/share/fonts/truetype/liberation"),
-        Path("/usr/share/fonts"),
-        Path("/system/fonts"),
-        Path("/Library/Fonts"),
-    ]
-    for base in bases:
-        if bold:
-            names.extend(
-                [
-                    str(base / "DejaVuSans-Bold.ttf"),
-                    str(base / "LiberationSans-Bold.ttf"),
-                ]
-            )
-        names.extend(
-            [
-                str(base / "DejaVuSans.ttf"),
-                str(base / "LiberationSans-Regular.ttf"),
-            ]
-        )
+    filenames = (_BOLD_FONT_FILES if bold else ()) + _REGULAR_FONT_FILES
+    for folder in _font_dirs():
+        names.extend(str(folder / filename) for filename in filenames)
     return names
 
 
@@ -969,9 +1092,9 @@ async def _image_failed_alert(
             f"No. Struk: <code>{receipt_no}</code>\n"
             f"Penyebab: <code>{esc(reason or 'tanpa pesan')[:200]}</code>\n\n"
             "Struk sementara dikirim sebagai teks. Jalankan "
-            "<code>pip install -r requirements.txt</code> di server "
-            "(atau <b>Reinstall Server</b> di panel Pterodactyl) lalu restart "
-            "bot agar struk gambar aktif kembali.",
+            f"<code>{esc(install_hint())}</code> lalu restart bot agar struk "
+            "gambar aktif kembali. Di panel Pterodactyl cukup tekan "
+            "<b>Reinstall Server</b>.",
         )
     except Exception:  # noqa: BLE001
         logger.debug("Gagal mengirim peringatan gambar struk.", exc_info=True)
