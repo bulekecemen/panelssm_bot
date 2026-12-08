@@ -750,7 +750,9 @@ async def _mark_transfer_claimed(
         "💸 <b>Pembeli Menandai Sudah Transfer (Nokos)</b>\n\n"
         f"Invoice: <code>{esc(updated['invoice'])}</code>\n"
         f"Nominal: <b>{format_rupiah(updated.get('pay_amount') or updated['total_price'])}</b>\n"
-        "Status tetap menunggu pembayaran sampai mutasi rekening cocok.",
+        "Status tetap menunggu pembayaran sampai mutasi rekening cocok.\n\n"
+        "Periksa mutasi rekening dulu sebelum menekan Verifikasi.",
+        kb=admin_kb.nokos_payment_review(int(updated["id"])),
     )
     await _show_order_detail(update, context, order_id)
 
