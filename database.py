@@ -24,7 +24,6 @@ from config import (
     DB_PATH,
     DEFAULT_MARKUP_FIXED,
     DEFAULT_MARKUP_PERCENT,
-    MUTATION_PROVIDER,
     PAYMENT_EXPIRE_MINUTES,
     PAYMENT_TIMEOUT_MINUTES,
     STATUS_SYNC_INTERVAL,
@@ -147,10 +146,6 @@ CREATE TABLE IF NOT EXISTS orders (
     unique_code          INTEGER,
     pay_amount           INTEGER,
     payment_method       TEXT NOT NULL DEFAULT 'transfer_bank',
-    qris_payload         TEXT,
-    qris_image           TEXT,
-    paid_mutation_id     INTEGER,
-    duplicate_payment    INTEGER NOT NULL DEFAULT 0,
     updated_at           TEXT NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id),
     FOREIGN KEY (service_id) REFERENCES services(id)
@@ -250,31 +245,8 @@ CREATE TABLE IF NOT EXISTS nokos_orders (
     unique_code        INTEGER,
     pay_amount         INTEGER,
     payment_method     TEXT NOT NULL DEFAULT 'transfer_bank',
-    qris_payload       TEXT,
-    qris_image         TEXT,
-    paid_mutation_id   INTEGER,
-    duplicate_payment  INTEGER NOT NULL DEFAULT 0,
     updated_at         TEXT NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id)
-);
-
--- Mutasi rekening dari sumber data pembayaran (CSV/webhook/SMS).
--- dedupe_key mencegah mutasi yang sama diproses dua kali walau file/payload
--- diunggah ulang, dan status menandai apakah nominalnya sudah dipakai order.
-CREATE TABLE IF NOT EXISTS mutations (
-    id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    source       TEXT NOT NULL,
-    dedupe_key   TEXT NOT NULL UNIQUE,
-    mutated_at   TEXT NOT NULL,
-    amount       INTEGER NOT NULL,
-    destination  TEXT,
-    note         TEXT,
-    raw_payload  TEXT,
-    status       TEXT NOT NULL DEFAULT 'unmatched',
-    order_kind   TEXT,
-    order_id     INTEGER,
-    matched_at   TEXT,
-    created_at   TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS settings (
@@ -366,8 +338,6 @@ CREATE INDEX IF NOT EXISTS idx_users_telegram     ON users(telegram_id);
 CREATE INDEX IF NOT EXISTS idx_nokos_user         ON nokos_orders(user_telegram_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_nokos_payment      ON nokos_orders(payment_status);
 CREATE INDEX IF NOT EXISTS idx_nokos_status       ON nokos_orders(order_status);
-CREATE INDEX IF NOT EXISTS idx_mutations_status   ON mutations(status, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_mutations_amount   ON mutations(amount);
 CREATE INDEX IF NOT EXISTS idx_receipts_order     ON receipts(order_kind, order_id);
 CREATE INDEX IF NOT EXISTS idx_receipts_pending   ON receipts(buyer_status, channel_status);
 CREATE INDEX IF NOT EXISTS idx_chat_logs_user     ON chat_logs(telegram_id, created_at DESC);
@@ -411,7 +381,6 @@ DEFAULT_SETTINGS = {
     "payment_expire_minutes": PAYMENT_EXPIRE_MINUTES,
     "unique_code_min": UNIQUE_CODE_MIN,
     "unique_code_max": UNIQUE_CODE_MAX,
-    "mutation_provider": MUTATION_PROVIDER,
     # Channel Telegram untuk struk & notifikasi toko (diatur dari panel admin).
     "channel_id": "",
     "channel_receipts_enabled": "1",
@@ -504,15 +473,6 @@ class Database:
             await self.conn.commit()
             logger.info("Migrasi database: kolom payments.idempotency_key ditambahkan.")
 
-        # Kolom sumber rekening pada mutasi (untuk sumber yang menyertakannya).
-        cursor = await self.conn.execute("PRAGMA table_info(mutations)")
-        columns = {row["name"] for row in await cursor.fetchall()}
-        await cursor.close()
-        if "destination" not in columns:
-            await self.conn.execute("ALTER TABLE mutations ADD COLUMN destination TEXT")
-            await self.conn.commit()
-            logger.info("Migrasi database: kolom mutations.destination ditambahkan.")
-
         # Kolom pembayaran transfer bank (kode unik) untuk pesanan SMM & nokos.
         for table in ("orders", "nokos_orders"):
             cursor = await self.conn.execute(f"PRAGMA table_info({table})")
@@ -522,10 +482,6 @@ class Database:
                 ("unique_code", "INTEGER"),
                 ("pay_amount", "INTEGER"),
                 ("payment_method", "TEXT NOT NULL DEFAULT 'transfer_bank'"),
-                ("qris_payload", "TEXT"),
-                ("qris_image", "TEXT"),
-                ("paid_mutation_id", "INTEGER"),
-                ("duplicate_payment", "INTEGER NOT NULL DEFAULT 0"),
             )
             for column, kind in additions:
                 if column in columns:

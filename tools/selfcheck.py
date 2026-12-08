@@ -792,7 +792,7 @@ async def run() -> None:
             smm_api.httpx.AsyncClient = original_client
 
         # ------------------------------------------------- anti-duplikasi update
-        print("\n[10] Transfer bank: kode unik & pencocokan mutasi")
+        print("\n[10] Transfer bank manual: kode unik & anti-duplikasi")
         check(await db.claim_update(424242) is True, "update baru berhasil diklaim")
         check(
             await db.claim_update(424242) is False,
@@ -802,51 +802,33 @@ async def run() -> None:
         await reopened.connect()
         try:
             check(
-                await reopened.claim_event("mutasi:uji:1") is True
-                and await reopened.claim_event("mutasi:uji:1") is False,
-                "kunci idempoten mutasi bertahan setelah koneksi dibuka ulang",
+                await reopened.claim_event("uji:ketat:1") is True
+                and await reopened.claim_event("uji:ketat:1") is False,
+                "kunci idempoten bertahan setelah koneksi dibuka ulang",
             )
         finally:
             await reopened.close()
 
-        check(mutations.parse_amount("Rp30.147") == 30147, "nominal Rp30.147 terbaca")
-        check(mutations.parse_amount("30.147,00") == 30147, "nominal 30.147,00 terbaca")
-        check(mutations.parse_amount("30147") == 30147, "nominal 30147 terbaca")
-        check(mutations.parse_amount("tidak ada") is None, "teks tanpa angka ditolak")
         check(
             mutations.mask_account("1234567890") == "•••• 7890",
             "nomor rekening disamarkan untuk channel",
         )
-
-        csv_text = (
-            "Tanggal;Nominal;Keterangan\n"
-            "08/12/2026 08:14;30.147;TRANSFER MASUK DRAGON\n"
-            "08/12/2026 08:20;50.000;TRANSFER MASUK LAIN\n"
-        )
-        parsed = mutations.parse_mutation_csv(csv_text)
-        check(
-            len(parsed) == 2 and parsed[0]["amount"] == 30147,
-            "parser CSV membaca dua mutasi valid",
-        )
-        check(parsed[1]["source"] == "csv_import", "sumber mutasi CSV ditandai")
-
-        sms_rows = mutations.parse_mutation_sms(
-            "BCA: Kredit Rp30.147 ke rekening 1234567890 pada 08/12/2026 08:14"
-        )
-        check(
-            len(sms_rows) == 1 and sms_rows[0]["amount"] == 30147,
-            "parser SMS mutasi masuk membaca nominal",
-        )
-        webhook_rows = mutations.parse_mutation_webhook(
+        bank = mutations.bank_config(
             {
-                "amount": 30147,
-                "note": "TRANSFER",
-                "created_at": "2026-12-08T08:14:00+07:00",
+                "bank_name": "BCA",
+                "bank_account_number": "1234567890",
+                "unique_code_min": 999,
+                "unique_code_max": 100,
+                "payment_expire_minutes": 30,
             }
         )
         check(
-            len(webhook_rows) == 1 and webhook_rows[0]["amount"] == 30147,
-            "parser webhook aggregator membaca nominal",
+            bank["code_min"] == 100 and bank["code_max"] == 999,
+            "rentang kode unik yang terbalik dirapikan",
+        )
+        check(
+            bank["expire_minutes"] == 30 and bank["bank_name"] == "BCA",
+            "pengaturan rekening & batas bayar terbaca",
         )
         check(
             mutations.generate_unique_code([100, 101, 102]) not in {100, 101, 102},
@@ -868,7 +850,7 @@ async def run() -> None:
                 ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'transfer_bank', ?)
                 """,
                 (
-                    "INV-UJI-MUTASI",
+                    "INV-UJI-TRANSFER",
                     ids["user_id"],
                     555001,
                     ids["service_id"],
@@ -901,43 +883,15 @@ async def run() -> None:
             )
         check(pay_amount2 != pay_amount, "order aktif kedua mendapat nominal berbeda")
 
-        candidates = await mutations._candidates(db, pay_amount)
-        check(
-            len(candidates) == 1 and candidates[0]["id"] == order_id,
-            "matcher menemukan order dari nominal persis",
-        )
-        check(
-            await mutations._candidates(db, pay_amount + 1) == [],
-            "nominal yang salah tidak menemukan order",
-        )
-
         order_row = await db.fetchone("SELECT * FROM orders WHERE id = ?", (order_id,))
         check(
-            mutations._in_window(order_row, helpers.now_utc()),
-            "mutasi di dalam jendela pembayaran diterima",
-        )
-        late_row = dict(order_row)
-        late_row["payment_deadline"] = utc_iso(helpers.now_utc() - timedelta(minutes=10))
-        check(
-            not mutations._in_window(late_row, helpers.now_utc()),
-            "mutasi lewat batas waktu tidak diterima",
-        )
-
-        unmatched_csv = (
-            "Tanggal;Nominal;Keterangan\n"
-            "08/12/2026 08:30;99.999;BUKAN MILIK SIAPA\n"
-        )
-        summary = await mutations.ingest_csv(
-            db, bot, unmatched_csv
+            order_row["pay_amount"] == pay_amount
+            and order_row["unique_code"] == code,
+            "nominal & kode unik tersimpan pada order",
         )
         check(
-            summary["received"] == 1 and summary["unmatched"] == 1,
-            "mutasi tanpa order yang cocok masuk antrean unmatched",
-        )
-        repeat = await mutations.ingest_csv(db, bot, unmatched_csv)
-        check(
-            repeat["duplicate"] == 1 and repeat["matched"] == 0,
-            "CSV yang sama diunggah ulang tidak diproses dua kali",
+            order_row["payment_status"] == "pending_payment",
+            "order baru tetap menunggu pembayaran sebelum admin memverifikasi",
         )
 
         from handlers import common as common_handlers
@@ -2261,156 +2215,6 @@ async def run() -> None:
             and "uji gambar gagal" in str(image_audit["detail"]),
             "penyebab gagal gambar struk tercatat di audit log",
         )
-
-        # ---------------------------------------------------------- QRIS dinamis
-        import services.qris_dynamic as qris
-
-        def _tlv(tag: str, value: str) -> str:
-            return f"{tag}{len(value):02d}{value}"
-
-        qris_body = (
-            _tlv("00", "01")
-            + _tlv("01", "11")
-            + _tlv(
-                "26",
-                _tlv("00", "ID.CO.QRIS.WWW")
-                + _tlv("01", "936000000000000000")
-                + _tlv("02", "ID1020000000000"),
-            )
-            + _tlv("52", "5812")
-            + _tlv("53", "360")
-            + _tlv("58", "ID")
-            + _tlv("59", "TOKO UJI")
-            + _tlv("60", "JAKARTA")
-            + _tlv("61", "10110")
-        )
-        static_qris = qris_body + "6304" + qris.crc16_ccitt(qris_body + "6304")
-        check(
-            qris.crc16_ccitt("123456789") == "29B1",
-            "CRC16-CCITT-FALSE vektor uji 123456789 = 29B1",
-        )
-        check(
-            len(qris.parse_tlv(static_qris)) == 10,
-            "parse_tlv membaca seluruh tag QRIS statis",
-        )
-        check(
-            qris.validate_static_payload(static_qris).get("01") == "11",
-            "payload statis uji lolos validasi (Tag 01 = 11)",
-        )
-        dynamic_qris = qris.build_dynamic_qris(static_qris, 30147)
-        dyn_tags = {tag: value for tag, value, _ in qris.parse_tlv(dynamic_qris)}
-        check(
-            dyn_tags.get("01") == "12",
-            "build_dynamic_qris mengubah Tag 01 menjadi 12",
-        )
-        check(
-            dyn_tags.get("54") == "30147",
-            "build_dynamic_qris menyisipkan Tag 54 = 30147",
-        )
-        order_tags = [tag for tag, _, _ in qris.parse_tlv(dynamic_qris)]
-        check(
-            order_tags.index("54") < order_tags.index("58"),
-            "Tag 54 berada tepat sebelum Tag 58",
-        )
-        check(
-            qris.is_valid_dynamic(dynamic_qris, 30147),
-            "payload dinamis lolos decode ulang + CRC",
-        )
-        other = qris.build_dynamic_qris(static_qris, 30999)
-        check(
-            other[-4:] != dynamic_qris[-4:],
-            "nominal berbeda menghasilkan checksum berbeda",
-        )
-        check(
-            not qris.is_valid_dynamic(dynamic_qris[:-1] + "0"),
-            "payload yang diubah ditolak (checksum tidak valid)",
-        )
-        try:
-            qris.build_dynamic_qris(dynamic_qris, 30147)
-            rejected_dynamic = False
-        except qris.QRISError:
-            rejected_dynamic = True
-        check(rejected_dynamic, "payload yang sudah dinamis tidak dipaksa diubah")
-
-        with tempfile.TemporaryDirectory() as qr_dir:
-            qr_path = Path(qr_dir) / "uji-30147.png"
-            qris.render_qr_png(dynamic_qris, str(qr_path), box_size=6)
-            from PIL import Image
-
-            with Image.open(qr_path) as qr_image:
-                check(
-                    qr_image.width > 100 and qr_image.height == qr_image.width,
-                    "render_qr_png menghasilkan PNG persegi yang bisa dibaca Pillow",
-                )
-
-            qris_settings = dict(await db.get_settings())
-            qris_settings["qris_static_payload"] = static_qris
-            qris_settings["qris_image_dir"] = qr_dir
-            qris_settings["qris_pixel_box"] = "6"
-            qris_order = await order_service.create_order(
-                db, user, service, 1000, "https://x.com/qris", qris_settings
-            )
-            check(
-                str(qris_order["payment_method"]) == "qris"
-                and qris.is_valid_dynamic(
-                    str(qris_order["qris_payload"]), int(qris_order["pay_amount"])
-                ),
-                "order QRIS memakai metode qris + payload bernominal pay_amount",
-            )
-            check(
-                Path(str(qris_order["qris_image"])).exists(),
-                "file QR order tersimpan di qris_image",
-            )
-            await mutations.ingest(
-                db,
-                bot,
-                [
-                    {
-                        "source": "csv_import",
-                        "mutated_at": utc_iso(),
-                        "amount": int(qris_order["pay_amount"]),
-                        "note": "QRIS masuk",
-                    }
-                ],
-                "csv_import",
-            )
-            paid_qris = await db.fetchone(
-                "SELECT payment_status, paid_mutation_id FROM orders WHERE id = ?",
-                (int(qris_order["id"]),),
-            )
-            check(
-                str(paid_qris["payment_status"]) == "paid"
-                and paid_qris["paid_mutation_id"] is not None,
-                "mutasi nominal QRIS melunasi order + mencatat paid_mutation_id",
-            )
-            qris_payment = await db.fetchone(
-                "SELECT method_label FROM payments WHERE order_id = ? "
-                "ORDER BY id DESC LIMIT 1",
-                (int(qris_order["id"]),),
-            )
-            check(
-                str(qris_payment["method_label"]).startswith("QRIS Dinamis — Rp"),
-                "label pembayaran & struk memakai QRIS Dinamis + nominal",
-            )
-            order_amount_tag = {
-                tag: value for tag, value, _ in qris.parse_tlv(qris_order["qris_payload"])
-            }.get("54")
-            check(
-                order_amount_tag == str(qris_order["pay_amount"]),
-                "Tag 54 order sama dengan nominal berkode pay_amount",
-            )
-            qris.remove_qr_image(qris_order["qris_image"])
-            check(
-                not Path(str(qris_order["qris_image"])).exists(),
-                "remove_qr_image menghapus QR kedaluwarsa",
-            )
-            check(
-                qris.prepare_order_qr(
-                    {"qris_static_payload": ""}, 30147
-                )
-                == (None, None),
-                "QRIS dimatikan di panel → order memakai transfer bank",
-            )
 
         await db.close()
 

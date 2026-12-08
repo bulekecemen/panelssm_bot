@@ -13,7 +13,6 @@ from typing import Any, Mapping, Sequence
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from keyboards.menus import btn, kb
-from utils.helpers import format_rupiah
 
 
 def _grid(buttons: Sequence[InlineKeyboardButton], per_row: int = 2) -> list[list[InlineKeyboardButton]]:
@@ -39,7 +38,7 @@ def admin_home() -> InlineKeyboardMarkup:
                 btn("🔵 API Provider", "adm:prov", style="primary"),
             ],
             [
-                btn("🏦 Rekening & Mutasi", "adm:mut", style="primary"),
+                btn("🏦 Rekening Transfer", "adm:mut", style="primary"),
                 btn("🔵 Kelola Pengguna", "adm:users:0", style="primary"),
             ],
             [
@@ -520,30 +519,6 @@ def user_actions(user: Mapping[str, Any]) -> InlineKeyboardMarkup:
     )
 
 
-def mutations_list(
-    rows_data: Sequence[Mapping[str, Any]], page: int, pages: int
-) -> InlineKeyboardMarkup:
-    rows = [
-        [
-            btn(
-                f"{format_rupiah(row['amount'])} • {str(row['status'])[:12]}",
-                "adm:mut:list",
-                style="primary",
-            )
-        ]
-        for row in rows_data
-    ]
-    nav: list[InlineKeyboardButton] = []
-    if page > 0:
-        nav.append(btn("⬅️", f"adm:mut:list:{page - 1}", style="primary"))
-    if page < pages - 1:
-        nav.append(btn("➡️", f"adm:mut:list:{page + 1}", style="primary"))
-    if nav:
-        rows.append(nav)
-    rows.append([btn("⬅️ Rekening & Mutasi", "adm:mut", style="primary")])
-    return kb(rows)
-
-
 def settings_menu() -> InlineKeyboardMarkup:
     return kb(
         [
@@ -578,7 +553,7 @@ def settings_menu() -> InlineKeyboardMarkup:
 
 
 def bank_menu() -> InlineKeyboardMarkup:
-    """Rekening tujuan transfer & sumber mutasi (diubah dari panel)."""
+    """Rekening tujuan transfer (diubah dari panel)."""
 
     return kb(
         [
@@ -591,9 +566,6 @@ def bank_menu() -> InlineKeyboardMarkup:
                 btn("🔵 Kode Unik Min", "adm:set:k:unique_code_min", style="primary"),
                 btn("🔵 Kode Unik Max", "adm:set:k:unique_code_max", style="primary"),
             ],
-            [btn("🔵 Sumber Mutasi", "adm:set:k:mutation_provider", style="primary")],
-            [btn("📱 String QRIS Statis", "adm:set:k:qris_static_payload", style="primary")],
-            [btn("🧾 Mutasi Belum Cocok", "adm:mut:list", style="success")],
             [btn("⚙️ Pengaturan Bot", "adm:set", style="primary")],
         ]
     )

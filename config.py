@@ -88,8 +88,6 @@ DB_PATH: str = str(_resolve_path(os.getenv("DB_PATH"), "data/penelssmstore.db"))
 LOG_DIR: Path = _resolve_path(os.getenv("LOG_DIR"), "logs")
 BACKUP_DIR: Path = _resolve_path(os.getenv("BACKUP_DIR"), "backups")
 RECEIPT_DIR: Path = _resolve_path(os.getenv("RECEIPT_DIR"), "receipts")
-# Gambar QR dinamis per pesanan (dibuat saat order menunggu bayar).
-QR_IMAGE_DIR: Path = _resolve_path(os.getenv("QR_IMAGE_DIR"), "receipts/qris")
 
 HTTP_TIMEOUT: float = _env_float("HTTP_TIMEOUT", 30.0)
 DEFAULT_MARKUP_PERCENT: str = _clean(os.getenv("DEFAULT_MARKUP_PERCENT"), "20")
@@ -115,24 +113,7 @@ BANK_ACCOUNT_HOLDER: str = _clean(os.getenv("BANK_ACCOUNT_HOLDER"))
 UNIQUE_CODE_MIN: int = _env_int("UNIQUE_CODE_MIN", 100)
 UNIQUE_CODE_MAX: int = _env_int("UNIQUE_CODE_MAX", 999)
 # Masa berlaku nominal berkode sebelum order kedaluwarsa.
-PAYMENT_EXPIRE_MINUTES: int = _env_int(
-    "PAYMENT_EXPIRE_MINUTES", _env_int("QR_EXPIRE_MINUTES", 30)
-)
-
-# ---------------------------------------------------------- QRIS dinamis pribadi
-# String mentah QRIS statis pribadi (bukan gambar). Hanya di server/.env atau
-# panel admin; yang dikirim ke pembeli hanya gambar QR hasil olahan.
-STATIC_QRIS_PAYMENT_STRING: str = _clean(os.getenv("STATIC_QRIS_PAYMENT_STRING"))
-QR_EXPIRE_MINUTES: int = _env_int("QR_EXPIRE_MINUTES", 30)
-QR_LOGO_PATH: str = _clean(os.getenv("QR_LOGO_PATH"), "assets/logo_small.png")
-QR_PIXEL_BOX: int = _env_int("QR_PIXEL_BOX", 10)
-
-# Sumber data mutasi rekening: csv_import | webhook_aggregator | sms_forwarder.
-MUTATION_PROVIDER: str = _clean(os.getenv("MUTATION_PROVIDER"), "csv_import").lower()
-# Token wajib untuk endpoint webhook/SMS (samakan dengan aggregator/Tasker).
-MUTATION_WEBHOOK_TOKEN: str = _clean(os.getenv("WEBHOOK_TOKEN"))
-MUTATION_WEBHOOK_HOST: str = _clean(os.getenv("MUTATION_WEBHOOK_HOST"), "0.0.0.0")
-MUTATION_WEBHOOK_PORT: int = _env_int("MUTATION_WEBHOOK_PORT", 8080)
+PAYMENT_EXPIRE_MINUTES: int = _env_int("PAYMENT_EXPIRE_MINUTES", 30)
 
 # Mode webhook (opsional). Isi WEBHOOK_URL agar bot menerima update lewat HTTPS
 # (produksi). Kosong = polling (bawaan, aman untuk Pterodactyl/Termux).
@@ -167,4 +148,3 @@ def ensure_directories() -> None:
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     RECEIPT_DIR.mkdir(parents=True, exist_ok=True)
-    QR_IMAGE_DIR.mkdir(parents=True, exist_ok=True)

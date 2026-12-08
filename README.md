@@ -30,7 +30,6 @@ Bot Telegram profesional untuk berjualan layanan **SMM Panel** (followers, likes
 20. [Layanan Nokos (Nomor Virtual)](#20-layanan-nokos-nomor-virtual)
 21. [Pembayaran Transfer Bank + Kode Unik](#21-pembayaran-transfer-bank-pribadi--kode-unik)
 22. [Struk Pembelian, Channel Telegram & Kelola Riwayat Chat](#22-struk-pembelian-channel-telegram--kelola-riwayat-chat)
-23. [QRIS Dinamis per Pesanan](#23-qris-dinamis-per-pesanan)
 
 ---
 
@@ -535,7 +534,7 @@ Bila belum ada metode aktif, pembeli diarahkan ke **📞 Hubungi Admin**.
 11. Pelanggan membayar manual, lalu menekan **📤 Kirim Bukti Transfer** dan mengirim foto.
 12. Bukti disimpan dengan ID pesanan, diteruskan ke semua admin bersama ringkasan
     (nama pelanggan, invoice, nominal, metode, waktu, dan nomor bukti ke-berapa).
-13. Admin memeriksa mutasi/bukti, lalu memilih **Verifikasi**, **Tolak** (dengan
+13. Admin memeriksa bukti transfer, lalu memilih **Verifikasi**, **Tolak** (dengan
     alasan), atau **🔁 Minta Kirim Ulang** (dengan catatan).
 14. Jika **Verifikasi**: status pembayaran menjadi `paid`, pesanan berstatus `queued`.
 15. Bot mengirim pesanan ke API provider secara otomatis dan menyimpan ID-nya.
@@ -658,7 +657,7 @@ SQLite dalam mode **WAL** dengan `foreign_keys` dan `busy_timeout`. Semua penuli
 
 Tabel: `users`, `providers`, `categories`, `services`, `payment_methods`,
 `orders`, `payments`, `nokos_orders`, `nokos_payments`, `order_status_history`,
-`mutations`, `settings`, `audit_log`, `processed_updates`, `processed_events`,
+`settings`, `audit_log`, `processed_updates`, `processed_events`,
 `receipts`, `chat_logs`.
 
 - `payments` / `nokos_payments`: satu baris per pengiriman bukti (kolom
@@ -687,9 +686,9 @@ Selalu hentikan bot sebelum menyalin file database secara manual; gunakan tombol
 ### Anti-duplikasi & satu instance
 
 - **Update Telegram**: setiap `update_id` diklaim lebih dulu di tabel `processed_updates` (grup handler `-1`). Update yang dikirim ulang Telegram, atau diterima setelah restart, langsung dihentikan sebelum handler mana pun berjalan.
-- **Pembayaran**: verifikasi memakai `UPDATE ... WHERE payment_status IN (...)` di dalam `BEGIN IMMEDIATE`, jadi satu invoice hanya diproses sekali (verifikasi admin maupun mutasi bank).
+- **Pembayaran**: verifikasi memakai `UPDATE ... WHERE payment_status IN (...)` di dalam `BEGIN IMMEDIATE`, jadi satu invoice hanya diproses sekali oleh satu verifikasi admin.
 - **OTP nokos**: kode hanya dinotifikasi bila berbeda dari `sms_code` terakhir yang tersimpan di pesanan.
-- **Kunci idempoten tambahan**: tabel `processed_events` menyediakan `claim_event()` untuk kunci seperti `mutation:<id>` sehingga satu mutasi tidak pernah melunasi dua order.
+- **Kunci idempoten tambahan**: tabel `processed_events` menyediakan `claim_event()` untuk kunci notifikasi channel, sehingga satu kejadian tidak pernah dikirim dua kali.
 - **Satu instance**: `main.py` mengambil lock `data/bot.lock`; bila masih dipegang proses lain, bot berhenti dengan pesan jelas alih-alih polling ganda.
 - Catatan update lebih tua dari 7 hari dibersihkan otomatis oleh job harian `cleanup_updates`.
 
@@ -720,7 +719,7 @@ Tersedia pemeriksaan mandiri tanpa Telegram/internet:
 python tools/selfcheck.py
 ```
 
-Hasil pada build ini: **256 pemeriksaan lulus**, mencakup:
+Hasil pada build ini: **228 pemeriksaan lulus**, mencakup:
 
 - perhitungan markup, prioritas markup, harga manual, pembulatan ke atas;
 - validasi link & jumlah;
@@ -739,7 +738,7 @@ Hasil pada build ini: **256 pemeriksaan lulus**, mencakup:
 - struk, cek status, cek SMS, dan tombol Selesai hanya diproses untuk **pemilik pesanan** (callback ID palsu ditolak);
 - klaim notifikasi channel dilepas saat pengiriman gagal sehingga bisa dicoba ulang, dan tidak dikirim ganda saat berhasil;
 - draft pesanan diklaim sebelum invoice dibuat sehingga dua ketukan beruntun tidak membuat dua invoice;
-- idempotensi mutasi bank: satu mutasi hanya melunasi satu order, CSV/payload yang diunggah ulang dilewati;
+- pembayaran manual: kode unik tidak memakai kode order aktif, nominal = total + kode, dan bukti ganda saat menunggu verifikasi ditolak sehingga verifikasi tidak dobel;
 - mode polling menghapus webhook lama lebih dulu agar tidak gagal `409 Conflict`;
 - pesanan berbayar yang macet di `submitting` (SMM) atau `buying` (nokos) karena proses berhenti saat memanggil provider ditandai gagal-kirim setelah 15 menit, admin diberi tahu untuk memeriksa panel provider lebih dulu, tidak ada pengiriman/pembelian ulang otomatis, dan hasil provider yang datang terlambat tetap disimpan agar pesanan tidak dikirim/beli dobel (mekanismenya dipusatkan di `services/recovery.py`);
 - pesanan hasil pemulihan yang ternyata **sudah ada** di provider bisa diisi ID pesanan/nomor-nya dari Panel Admin (tombol **Isi ID Provider** di detail pesanan SMM, **Isi ID Provider** di detail nokos); ID yang tersimpan membuat tombol kirim/beli ulang hilang sehingga pesanan tidak dobel, dengan validasi format, audit log, dan notifikasi pelanggan;
@@ -762,8 +761,7 @@ Selain itu sudah diverifikasi: seluruh file berhasil dikompilasi, semua modul da
 | Harga tidak berubah | Lakukan sinkron layanan; markup admin tidak ditimpa sync. |
 | Pelanggan tidak bisa bayar | Pastikan minimal satu metode pembayaran aktif. |
 | Alert `Error bot: NetworkError: httpx.ReadError` | Gangguan koneksi Telegram sesaat, bukan bug bot. Sejak versi terbaru error ini hanya dicatat di log (tidak lagi dikirim sebagai alert admin). Bila berulang, cek koneksi/DNS server dan `HTTP_TIMEOUT`. |
-| Mutasi tidak pernah cocok | Cek nominal (total + kode) dan sumber mutasi di panel. Dengan `csv_import`, unggah CSV terbaru lewat `/unggah_mutasi` lalu lihat `/mutasi`. |
-| Webhook mutasi menolak request | `WEBHOOK_TOKEN` di `.env` harus sama dengan token di URL aggregator; endpoint hanya menerima `POST /mutasi?token=...`. |
+| Pembayaran tidak pernah lunas | Status lunas hanya berubah lewat **Verifikasi** admin. Buka **💳 Verifikasi Pembayaran**, cocokkan nominal bukti dengan mutasi rekening bank sungguhan, lalu verifikasi. |
 | `database is locked` | Jangan buka database dengan tool lain saat bot berjalan; gunakan fitur backup. |
 | Gambar QRIS tidak muncul | `file_id` hanya valid untuk bot yang sama; upload ulang gambar setelah mengganti token. |
 | Bot mati setelah keluar Termux | Gunakan `termux-wake-lock`, tmux, dan nonaktifkan optimasi baterai; lihat bagian 5.6. |
@@ -813,27 +811,26 @@ Semua pengaturan di atas dapat diubah dari **Panel Admin → Pengaturan Bot →
 > Pastikan saldo akun provider mencukupi. Jika saldo habis atau nomor sedang kosong,
 > pembelian gagal dan admin dapat mencoba ulang dari detail pesanan nokos.
 
-## 21. Pembayaran Transfer Bank Pribadi + Kode Unik
+## 21. Pembayaran Manual: Transfer Bank, QRIS Statis & E-Wallet
 
-> **DOKU sudah tidak dipakai.** Kredensial, endpoint, tombol, job sinkronisasi,
-> dan rekonsiliasi pembayaran online lama sudah dihapus dari kode. Metode resmi
-> sekarang adalah **transfer ke rekening bank pribadi pemilik toko** dengan
-> kode unik nominal. Catatan ini disimpan sebagai riwayat perubahan.
+> **Tidak ada pembayaran otomatis.** Bot tidak memakai payment gateway, QRIS
+> dinamis, maupun pembacaan mutasi rekening. Setiap pembayaran diperiksa
+> manual oleh admin dari foto bukti yang dikirim pembeli lewat bot.
 
 ### 21.1 Konsep inti
 
-- Setiap order yang menunggu pembayaran mendapat **kode unik 3 digit acak**
-  (100–999). Nominal bayar = total belanja + kode unik.
+- Semua metode pembayaran dikelola admin di **💳 Metode Pembayaran**: transfer
+  bank, QRIS statis (gambar), e-wallet, atau metode lain.
+- Order SMM & nokos yang menunggu pembayaran mendapat **kode unik 3 digit**
+  (100–999) dengan nominal bayar = total belanja + kode unik.
   Contoh: total **Rp30.000** → transfer **Rp30.147**.
 - Kode unik diambil di dalam transaksi `BEGIN IMMEDIATE` dan dicek terhadap
   semua order aktif (SMM & nokos), jadi dua order tidak mungkin memakai
   nominal yang sama.
-- Nominal berkode berlaku **30 menit** (bisa diubah di `.env` atau panel
-  admin). Lewat batas waktu order menjadi `expired`, kode otomatis bebas, dan
-  pembeli harus membuat order baru.
-- Status lunas **hanya** berasal dari mutasi rekening yang nominalnya persis
-  cocok. Screenshot bukti transfer hanya pelengkap dan tidak pernah melunasi
-  order.
+- Batas bayar berlaku (bawaan 30 menit, bisa diubah). Lewat batas waktu order
+  menjadi `expired`, kode unik bebas lagi, dan pembeli harus membuat order baru.
+- Status lunas **hanya** berasal dari keputusan admin (**Verifikasi**) di panel.
+  Tidak ada proses otomatis yang melunasi order.
 
 ### 21.2 Konfigurasi `.env`
 
@@ -844,14 +841,6 @@ BANK_ACCOUNT_HOLDER=NAMA_SESUAI_BUKU_REKENING
 PAYMENT_EXPIRE_MINUTES=30
 UNIQUE_CODE_MIN=100
 UNIQUE_CODE_MAX=999
-
-# csv_import | webhook_aggregator | sms_forwarder
-MUTATION_PROVIDER=csv_import
-
-# Wajib untuk webhook_aggregator / sms_forwarder
-WEBHOOK_TOKEN=ganti-token-panjang-acak
-MUTATION_WEBHOOK_HOST=0.0.0.0
-MUTATION_WEBHOOK_PORT=8080
 ```
 
 Nilai rekening di `.env` hanya **bawaan awal**. Setelah bot berjalan, semuanya
@@ -860,12 +849,11 @@ dapat diubah dari panel admin (tersimpan di tabel `settings`, menang atas
 
 ### 21.3 Mengubah rekening dari Panel Admin
 
-**Panel Admin → 🏦 Rekening & Mutasi**:
+**Panel Admin → 🏦 Rekening Transfer**:
 
-- **Nama Bank**, **No. Rekening**, **Nama Pemilik Rekening**;
-- **Kode Unik Min/Max** dan **Batas Bayar (menit)**;
-- **Sumber Mutasi** (`csv_import`, `webhook_aggregator`, `sms_forwarder`);
-- **Mutasi Belum Cocok** untuk melihat antrean dan perintah `/cocokkan`.
+- **🔵 Nama Bank**, **🔵 No. Rekening**, **🔵 Nama Pemilik Rekening**;
+- **🔵 Kode Unik Min/Max** (rentang kode unik yang dialokasikan);
+- **⚙️ Pengaturan Bot** → **⏰ Batas Bayar** untuk mengubah batas waktu.
 
 Setelah rekening diisi, kartu pembayaran pelanggan langsung memakai rekening
 baru tanpa restart. Nomor rekening di pengaturan panel disamarkan
@@ -873,136 +861,66 @@ baru tanpa restart. Nomor rekening di pengaturan panel disamarkan
 
 ### 21.4 Kartu pembayaran pelanggan
 
-Order `pending_payment` menampilkan:
+Order `pending_payment` menampilkan daftar metode aktif. Setelah metode dipilih:
 
 ```
-🏦 Transfer Bank — BCA
-No. Rekening: 1234567890
-Atas Nama: NAMA PEMILIK
+💳 BCA 1234567890
+
+Invoice: INV-20261208-0001
 Total Belanja: Rp30.000
 Kode Unik: +147
-Nominal Transfer: Rp30.147   ← tebal
+Nominal Transfer: Rp30.147
 Batas Bayar: 08/12/2026 09:00
 
-Transfer persis sesuai nominal termasuk 3 digit terakhir. Jangan dibulatkan.
-Biaya transfer/admin bank ditanggung pembeli agar nominal yang masuk tetap sama.
+Transfer persis sesuai nominal di atas, termasuk kode unik. ...
 ```
 
-Tombol: **✅ Saya sudah transfer** (menandai menunggu verifikasi, **bukan**
-lunas) dan **❌ Batalkan order** (melepas kode unik).
+Metode QRIS statis menampilkan gambar QRIS (`payment_methods.image_file_id`)
+yang diunggah admin lewat **🖼️ Ganti Gambar QRIS**; metode e-wallet menampilkan
+nomor/detail akun sebagai teks. Semua teks metode berasal dari database.
 
-### 21.5 Sumber data mutasi
+Tombol: **📤 Kirim Bukti Transfer**, **✅ Saya sudah bayar** (menandai menunggu
+verifikasi, **bukan** lunas), **📞 Hubungi Admin**, **❌ Batalkan order**
+(melepas kode unik), **⬅️ Ganti Metode**, dan **🔎 Cek Pesanan**.
 
-Semua sumber memakai matcher yang sama di `services/mutations.py`.
+### 21.5 Alur verifikasi manual
 
-| Provider | Cara kerja | Kelebihan | Kekurangan |
-|---|---|---|---|
-| `csv_import` | Admin export mutasi dari mobile banking lalu kirim file CSV/TXT lewat `/unggah_mutasi` | Gratis, paling andal, tanpa server publik | Tidak real-time; harus upload berkala |
-| `webhook_aggregator` | Aggregator mutasi (Moota/sejenisnya) mengirim `POST /mutasi?token=...` | Otomatis penuh | Berbayar, butuh domain/port publik |
-| `sms_forwarder` | SMS notifikasi bank diteruskan Tasker/gateway ke `POST /sms?token=...` atau `/sms?text=...` | Cukup HP admin | Bergantung sinyal & keandalan HP |
+1. Pembeli memilih metode, mentransfer sendiri sesuai nominal, lalu mengirim
+   foto bukti lewat **📤 Kirim Bukti Transfer**.
+2. Bot menyimpan bukti (`file_id`, pengirim, nominal, metode, waktu, nomor
+   bukti) lalu meneruskan foto + ringkasannya ke semua admin.
+3. Admin membuka **💳 Verifikasi Pembayaran** atau detail pesanan, lalu memilih
+   **Verifikasi**, **Tolak** (dengan alasan), atau **🔁 Minta Kirim Ulang**.
+4. **Verifikasi** menjadikan pembayaran `paid` dan pesanan dikirim ke provider;
+   **Tolak** menghentikan pesanan tanpa pengiriman.
 
-Endpoint webhook/SMS hanya dijalankan bila provider dipilih, memakai
-`http.server` bawaan Python (tanpa dependensi baru) pada `MUTATION_WEBHOOK_PORT`
-dengan token `WEBHOOK_TOKEN`. Payload mentah disimpan di kolom
-`mutations.raw_payload` untuk audit. Mengubah **Sumber Mutasi** dari panel
-tersimpan langsung, tetapi endpoint HTTP baru aktif setelah bot di-restart.
+Admin **wajib** mencocokkan nominal bukti dengan mutasi rekening bank sungguhan
+(mobile banking/ATM) sebelum menekan Verifikasi — bot tidak membaca mutasi
+rekening.
 
-Contoh payload aggregator:
-
-```json
-{"amount": 30147, "note": "TRANSFER MASUK", "created_at": "2026-12-08T08:14:00+07:00"}
-```
-
-Contoh SMS yang diterima:
-
-```
-BCA: Kredit Rp30.147 ke rekening 1234567890 pada 08/12/2026 08:14
-```
-
-### 21.6 Aturan pencocokan
-
-Mutasi dilunasi otomatis hanya bila **semua** syarat terpenuhi:
-
-1. `amount == order pay_amount` (total + kode unik, rupiah penuh);
-2. waktu mutasi di antara `created_at` dan `payment_deadline` (toleransi 5
-   menit setelah batas waktu);
-3. belum ada order lain yang memakai kode tersebut;
-4. mutasi belum pernah dipakai (`status = terpakai`).
-
-Hasil lain:
-
-| Kondisi | Status order | Tindakan |
-|---|---|---|
-| Nominal persis + dalam window | `dibayar` (`payment_status = paid`) | Proses layanan, struk + notifikasi DM & channel |
-| Nominal beda / kode lain / kurang / lebih | tetap `pending_payment` lalu `expired` | Tidak diproses; pembeli diminta membuat order baru |
-| Mutasi tidak ada di sumber data | tidak berubah | Masuk antrean `unmatched`, admin mencocokkan manual |
-| Mutasi cocok tetapi order sudah `expired` | `manual_review` | Tidak diproses otomatis; admin putuskan |
-| Dua mutasi untuk satu order | `paid` + `duplicate_payment` bertambah | Layanan tetap sekali; kelebihan dicatat untuk refund |
-
-Mutasi yang sama (file/payload diunggah ulang) tidak diproses dua kali:
-`mutations.dedupe_key` unik dan `processed_events` mengunci
-`mutation:<id>`.
-
-### 21.7 Perintah admin
-
-```text
-/unggah_mutasi                 → instruksi, lalu kirim file CSV/TXT
-/mutasi                        → antrean mutasi unmatched/manual_review
-/cocokkan <id_mutasi> <id_order> → cocokkan manual (nominal wajib sama)
-```
-
-Panel: **🏦 Rekening & Mutasi → 🧾 Mutasi Belum Cocok**.
-
-Order yang sudah `expired` lalu dicocokkan manual akan menjadi
-`manual_review`, bukan otomatis lunas.
-
-### 21.8 Export CSV dari mobile banking
-
-1. **BCA mobile** → Mutasi Rekening → pilih rentang tanggal → **Unduh/Export**
-   → CSV atau Excel (simpan sebagai CSV).
-2. **Mandiri Livin'** → Rekening → Mutasi → **Download** → CSV/PDF.
-3. **BRI BRImo** → Informasi Rekening → Mutasi → **Export** → CSV.
-4. **BNI mobile** → Rekening → Mutasi → **Unduh** → CSV.
-
-Parser menerima pemisah `,`, `;`, atau tab, serta file tanpa header dengan
-urutan **tanggal, nominal, keterangan**. Contoh:
-
-```csv
-Tanggal;Nominal;Keterangan
-08/12/2026 08:14;30.147;TRANSFER MASUK DRAGON
-08/12/2026 08:20;50.000;TRANSFER MASUK LAIN
-```
-
-Yang dianggap pembayaran hanya nominal **positif/masuk**; baris pengeluaran
-diabaikan. Format PDF belum diparse — simpan/ekspor ulang sebagai CSV.
-
-### 21.9 Skenario uji
+### 21.6 Skenario uji
 
 | # | Skenario | Hasil yang diharapkan |
 |---|---|---|
-| 1 | Mutasi persis Rp30.147 untuk order Rp30.000 + kode 147 | `paid`, mutasi `terpakai`, struk terkirim |
-| 2 | Mutasi Rp30.000 (tanpa kode) | tidak cocok, order tetap menunggu, masuk `unmatched` |
-| 3 | Mutasi Rp30.200 (lebih) atau Rp30.100 (kurang) | tidak cocok, tidak diproses |
-| 4 | Mutasi datang setelah 30 menit | order `expired`, mutasi `manual_review`, admin diberi tahu |
-| 5 | Dua mutasi nominal sama untuk satu order | order tetap `paid` sekali, `duplicate_payment` +1, admin diberi tahu |
-| 6 | CSV berisi dua mutasi valid sekaligus | dua order lunas dalam satu unggahan, ringkasan impor menampilkan 2 cocok |
-| 7 | CSV yang sama diunggah dua kali | unggahan kedua dihitung `duplicate`, tidak ada order kedua |
-| 8 | Tombol "Saya sudah transfer" tanpa mutasi | status `awaiting_verification`, **bukan** lunas |
+| 1 | Bukti transfer Rp30.147 untuk order Rp30.000 + kode 147 | admin memverifikasi → order `paid`, struk terkirim |
+| 2 | Bukti Rp30.000 (tanpa kode) | admin menolak/minta kirim ulang; order tidak lunas |
+| 3 | Bukti dikirim dua kali saat menunggu verifikasi | bukti kedua ditolak; tidak ada verifikasi ganda |
+| 4 | Verifikasi setelah order `expired` | ditolak; pembeli harus membuat order baru |
+| 5 | Dua admin menekan Verifikasi bersamaan | hanya satu pengiriman ke provider |
+| 6 | Tombol "Saya sudah bayar" tanpa foto bukti | status `awaiting_verification`, **bukan** lunas |
+| 7 | Metode dinonaktifkan admin | hilang dari daftar metode pembeli |
 
-Uji otomatis: `python tools/selfcheck.py` (256 pemeriksaan, termasuk parser,
-kode unik, matcher, dan dedupe mutasi).
+Uji otomatis: `python tools/selfcheck.py` (228 pemeriksaan, termasuk alokasi
+kode unik dan anti-duplikasi verifikasi).
 
-### 21.10 Batasan jujur
+### 21.7 Batasan jujur
 
-- Rekening pribadi **tidak punya API resmi bank**. Verifikasi otomatis hanya
-  mungkin lewat salah satu sumber mutasi di atas; tanpa sumber itu, keputusan
-  lunas harus manual.
-- `csv_import` bukan real-time. Pelanggan yang menekan "Saya sudah transfer"
-  tetap menunggu sampai admin mengunggah mutasi.
-- Webhook/SMS membutuhkan port yang dapat dijangkau aggregator/Tasker. Di
-  Termux tanpa IP publik, gunakan `csv_import` atau terowongan (cloudflared).
-- Jangan pernah menampilkan saldo atau mutasi milik orang lain ke pembeli;
-  notifikasi mutasi hanya dikirim ke admin.
+- Rekening pribadi tidak punya API resmi bank, jadi verifikasi selalu manual.
+  Jangan menganggap pesan "sudah transfer" sebagai bukti lunas.
+- Nominal berkode membantu admin mencocokkan transfer, tetapi tetap harus
+  diperiksa pada mutasi rekening bank sendiri di luar bot.
+- Jangan pernah menampilkan saldo atau data rekening orang lain ke pembeli;
+  bukti pembayaran hanya diteruskan ke admin.
 
 ## 22. Struk Pembelian, Channel Telegram & Kelola Riwayat Chat
 
@@ -1016,7 +934,7 @@ kode unik, matcher, dan dedupe mutasi).
 6. Admin membuka **Daftar Pesanan → detail → 🖼️ Lihat Bukti Pembayaran** atau **🖼️ Riwayat Bukti**, lalu memilih **Verifikasi**, **Tolak**, atau **🔁 Minta Kirim Ulang**.
 
 Mengirim foto **tidak** otomatis melunasi invoice. Status lunas berasal dari
-keputusan admin (atau mutasi rekening yang nominalnya persis cocok, bagian 21).
+keputusan admin (bagian 21).
 
 Bila bukti ditolak atau diminta ulang, pelanggan menerima notifikasi berisi
 alasan/catatan admin dan tombol **📤 Kirim Ulang Bukti**. Bukti baru disimpan
@@ -1029,7 +947,7 @@ Pelanggan dapat membuka lagi seluruh riwayat bukti lewat **detail pesanan →
 
 ### 22.2 Struk pembelian PNG
 
-Struk dibuat otomatis begitu pembayaran berstatus **lunas** (`payment_status = paid`) — setelah verifikasi admin maupun pencocokan mutasi transfer bank — dan tetap dicek ulang saat pesanan selesai. Struk **tidak** dibuat untuk pesanan `pending_payment`, `canceled`, `failed`, atau kedaluwarsa.
+Struk dibuat otomatis begitu pembayaran berstatus **lunas** (`payment_status = paid`) — setelah verifikasi admin — dan tetap dicek ulang saat pesanan selesai. Struk **tidak** dibuat untuk pesanan `pending_payment`, `canceled`, `failed`, atau kedaluwarsa.
 
 - gambar PNG potret (Pillow, lebar 760 px) di atas kertas putih bersih: logo huruf berwarna aksen ungu `#7C5CFC`, nama toko & subjudul “Toko Layanan Digital”, garis pemisah putus-putus abu-abu muda, rincian pesanan (nama layanan, jumlah, harga satuan, nominal di kanan), baris `TOTAL` tebal berwarna ungu, metode pembayaran, badge hijau `#34D399` **LUNAS**, ID pesanan, barcode dekoratif, dan footer terima kasih;
 - semua teks diambil dari database: nomor struk unik (`RCPT-YYYYMMDD-S0001` / `N0001` untuk nokos), tanggal & jam konfirmasi, nama/username pembeli, layanan, jumlah, harga, total, metode, dan status;
@@ -1180,179 +1098,7 @@ Yang dicatat adalah pesan masuk pengguna, layar/menu bot (dengan `message_id` bi
 
 ### 22.8 Batasan yang jujur
 
-- Uji langsung ke Telegram/provider nokos membutuhkan token bot, API key provider, rekening nyata, dan channel sungguhan; lingkungan pengembangan ini memverifikasi lewat `python tools/selfcheck.py` (256 pemeriksaan), skrip integrasi DB, dan objek keyboard, bukan aplikasi Telegram asli.
-- Verifikasi otomatis pembayaran bergantung pada sumber mutasi (CSV/webhook/SMS). Tanpa salah satunya, rekening pribadi tidak bisa "mendengar" transfer sendiri dan admin harus memverifikasi manual. Jangan pernah menganggap screenshot sebagai pengganti data mutasi.
+- Uji langsung ke Telegram/provider nokos membutuhkan token bot, API key provider, rekening nyata, dan channel sungguhan; lingkungan pengembangan ini memverifikasi lewat `python tools/selfcheck.py` (228 pemeriksaan), skrip integrasi DB, dan objek keyboard, bukan aplikasi Telegram asli.
+- Semua pembayaran diverifikasi manual oleh admin. Bot tidak membaca mutasi rekening bank, jadi admin harus mencocokkan nominal bukti dengan mutasi rekening sungguhan sebelum menekan Verifikasi. Jangan pernah menganggap screenshot sebagai bukti lunas.
 - Telegram membatasi penghapusan pesan bot (48 jam). Pesan yang lebih lama tetap ada di chat pengguna meski baris database-nya sudah dihapus.
 - Perubahan channel hanya berlaku untuk transaksi **berikutnya**; struk lama yang sudah ditandai `skipped` tidak dikirim ulang ke channel baru.
-
-## 23. QRIS Dinamis per Pesanan
-
-> Pembayaran utama sekarang **QRIS dinamis**: satu QRIS statis pribadi diubah
-> per order sehingga nominal (total + kode unik) muncul sendiri saat discan.
-> Transfer bank tetap tersedia sebagai cadangan bila QRIS belum diisi.
-
-### 23.1 Konsep & alur
-
-- `STATIC_QRIS_PAYMENT_STRING` (string mentah QRIS statis pribadi) disimpan
-  **hanya di server**: `.env` atau Panel Admin. Yang dikirim ke pembeli hanya
-  gambar QR hasil olahan.
-- Setiap order menunggu bayar mendapat kode unik 100–999; `pay_amount = total
-  + kode` (contoh Rp30.000 + 147 = **Rp30.147**).
-- QR dibuat dari payload statis:
-  1. Tag `01` diubah `11` → `12` (statis → dinamis).
-  2. Tag `54` berisi nominal disisipkan **sebelum Tag 58**.
-  3. CRC16-CCITT Tag `63` dihitung ulang, payload di-decode ulang untuk
-     memastikan CRC dan posisi tag benar.
-- Bot mengirim **foto QR** + caption (invoice, nominal persis, batas waktu,
-  instruksi “scan dan bayar persis, jangan dibulatkan”) dengan tombol
-  **✅ Saya sudah bayar**. Tombol itu hanya menandai `awaiting_verification`;
-  status lunas tetap berasal dari mutasi rekening.
-- Mutasi dengan nominal **persis** `pay_amount` di dalam jendela waktu →
-  `paid`, layanan diproses, struk dikirim ke DM + channel admin dengan baris
-  metode `QRIS Dinamis — Rp30.147`.
-- Order kedaluwarsa (30 menit) → `expired`, kode bebas, file QR dihapus. Order
-  baru membuat kode, payload, dan CRC baru.
-- Bila string QRIS belum diisi/tidak sah, order otomatis memakai kartu
-  **transfer bank** (fitur lama) agar toko tidak berhenti.
-
-### 23.2 Konfigurasi `.env`
-
-```env
-STATIC_QRIS_PAYMENT_STRING=00020101021126...
-QR_EXPIRE_MINUTES=30
-QR_LOGO_PATH=assets/logo_small.png
-QR_IMAGE_DIR=receipts/qris/
-QR_PIXEL_BOX=10
-```
-
-- `STATIC_QRIS_PAYMENT_STRING` — payload mentah, **bukan** gambar. Jangan
-  pernah menempelkannya di chat publik atau commit ke Git.
-- `QR_EXPIRE_MINUTES` — fallback bila `PAYMENT_EXPIRE_MINUTES` kosong; nilai
-  yang dipakai order tetap satu: `payment_expire_minutes` (bisa diubah di
-  panel admin).
-- `QR_LOGO_PATH` — logo kecil di tengah QR (opsional). Bila file tidak ada,
-  QR dibuat tanpa logo. Logo ditempel dengan bantalan putih dan error
-  correction level H agar tetap terbaca.
-- Dependensi baru: `qrcode==8.0` (sudah ada di `requirements.txt` dan
-  `requirements-termux.txt`; Pillow sudah dipakai struk).
-
-Mengubah dari panel: **Panel Admin → 🏦 Rekening & Mutasi → 📱 String QRIS
-Statis**. Kirim string payload; kirim `-` untuk mematikan QRIS dan kembali ke
-transfer bank. Panel menampilkan status validasi (mis. “Tag 01 = 12, harus
-11”) tanpa membocorkan isi payload ke log audit.
-
-### 23.3 Fungsi inti — `services/qris_dynamic.py`
-
-| Fungsi | Kegunaan |
-|---|---|
-| `parse_tlv(payload)` | Memecah payload menjadi `[(tag, value, raw)]`, memvalidasi panjang tiap tag. |
-| `set_tag_value(payload, tag, value)` | Mengganti/menyisipkan tag; tag baru masuk urut, sehingga `54` jatuh sebelum `58`. CRC dihitung ulang bila Tag 63 sudah ada. |
-| `crc16_ccitt(payload)` | CRC16-CCITT (CCITT-FALSE), poly `0x1021`, init `0xFFFF`, 4 hex huruf besar. |
-| `build_dynamic_qris(static_payload, amount)` | Ubah Tag 01 → 12, sisipkan Tag 54, hitung ulang Tag 63, lalu decode ulang + verifikasi. |
-| `render_qr_png(payload, path)` | Render PNG (qrcode + Pillow), quiet zone 4 modul, opsional logo. Menolak payload dengan CRC salah. |
-| `prepare_order_qr(settings, amount, kind)` | Bangun payload + file sementara; `(None, None)` bila QRIS tidak aktif. |
-| `place_order_qr(temp, kind, order_id)` | Pindahkan file ke `receipts/qris/<kind>-<id>.png`. |
-| `remove_qr_image(path)` | Hapus QR saat order kedaluwarsa. |
-| `qris_config(settings)` | Konfigurasi efektif (panel admin menang atas `.env`) + alasan bila tidak valid. |
-
-Contoh CRC (sama dengan implementasi):
-
-```python
-def crc16_ccitt(payload: str) -> str:
-    crc = 0xFFFF
-    for byte in payload.encode("utf-8"):
-        crc ^= byte << 8
-        for _ in range(8):
-            if crc & 0x8000:
-                crc = ((crc << 1) ^ 0x1021) & 0xFFFF
-            else:
-                crc = (crc << 1) & 0xFFFF
-    return f"{crc:04X}"
-```
-
-Tag `63` selalu dihitung atas payload **termasuk** `6304`:
-`payload_akhir = isi_tanpa_63 + "6304" + crc16_ccitt(isi_tanpa_63 + "6304")`.
-
-### 23.4 Contoh transformasi payload (data uji)
-
-Payload statis (dummy, bukan QRIS asli):
-
-```text
-00020101021126590014ID.CO.QRIS.WWW01189360000000000000000215ID10200000000005204581253033605802ID5908TOKO UJI6007JAKARTA61051011063043355
-```
-
-Urutan tag: `00, 01, 26, 52, 53, 58, 59, 60, 61, 63`.
-
-1. Sesudah **Tag 01 → 12** (CRC otomatis dihitung ulang):
-
-```text
-00020101021226590014ID.CO.QRIS.WWW01189360000000000000000215ID10200000000005204581253033605802ID5908TOKO UJI6007JAKARTA61051011063042D63
-```
-
-2. Sesudah **Tag 54 = 30147** disisipkan sebelum Tag 58 (CRC dihitung ulang):
-
-```text
-00020101021226590014ID.CO.QRIS.WWW01189360000000000000000215ID10200000000005204581253033605405301475802ID5908TOKO UJI6007JAKARTA61051011063044CD5
-```
-
-3. Hasil final `build_dynamic_qris(statis, 30147)` sama dengan langkah 2 (CRC
-   sudah final): urutan tag `00, 01, 26, 52, 53, 54, 58, 59, 60, 61, 63`.
-   Tag 54 `0530147` = panjang 5, nilai `30147`; Tag 63 = `4CD5`.
-
-### 23.5 Cara mengambil string QRIS statis
-
-1. Buka aplikasi dompet/bank yang memiliki QRIS penerimaan (DANA, OVO, GoPay,
-   ShopeePay, Livin’ Mandiri, BRImo, BCA mobile, dan sejenisnya), masuk ke
-   menu **QRIS / Terima Pembayaran / Terima Uang**, lalu tampilkan QRIS
-   pribadi toko.
-2. Simpan **gambar** QR tersebut (screenshot/unduh), bukan langsung dipakai
-   bot.
-3. Baca isi QR dengan aplikasi pembaca QR yang menampilkan **teks/payload**
-   (banyak “QR Scanner” di Play Store punya opsi “Show content/Text”). String
-   yang benar diawali `000201...` dan diakhiri 4 digit CRC.
-4. Salin string itu ke `STATIC_QRIS_PAYMENT_STRING` di `.env` **atau** kirim
-   lewat Panel Admin → String QRIS Statis.
-5. Uji: buat order kecil, scan QR dari bot dengan aplikasi bank lain, pastikan
-   nominal muncul persis dan nama merchant sesuai. Batalkan order uji setelah
-   selesai (tombol ❌) supaya kode uniknya bebas.
-
-Catatan: sebagian aplikasi tidak menampilkan payload mentah di menu. Cara
-yang paling pasti adalah memakai fitur ekspor/decode QRIS dari dashboard
-merchant/aggregator, atau pembaca QR yang memang menampilkan isi mentah.
-Jangan mengetik ulang string secara manual — satu karakter salah membuat CRC
-ditolak.
-
-### 23.6 Skenario uji
-
-| # | Skenario | Hasil yang diharapkan |
-|---|---|---|
-| 1 | Order total Rp30.000 | QR dibuat; decode: Tag 01 = `12`, Tag 54 = `30147`, Tag 63 valid |
-| 2 | Scan dengan aplikasi bank | Nominal Rp30.147 tampil; nama merchant sama dengan QRIS sumber |
-| 3 | Mutasi Rp30.147 dalam 30 menit | `paid`, layanan diproses, struk ke DM + channel dengan metode `QRIS Dinamis — Rp30.147` |
-| 4 | Mutasi Rp30.000 (tanpa kode) | Ditolak; order tetap menunggu sampai kedaluwarsa |
-| 5 | Mutasi Rp31.000 (dibulatkan) | Ditolak; layanan tidak dikirim |
-| 6 | Mutasi cocok setelah order kedaluwarsa | `manual_review`, admin yang memutuskan |
-| 7 | QR kedaluwarsa lalu order baru | Kode, nominal, payload, dan checksum berbeda; file QR lama terhapus |
-| 8 | Pembayaran ganda nominal sama | `duplicate_payment` +1, layanan tetap sekali |
-| 9 | String QRIS salah / Tag 01 = 12 | QR tidak dirender; order memakai transfer bank dan panel menampilkan alasan |
-
-### 23.7 Batasan yang jujur
-
-- **Tidak ada callback pembayaran.** QRIS statis pribadi bukan merchant resmi
-  dengan API; Tag 54 hanya membuat aplikasi pembaca **menampilkan** nominal.
-  Konfirmasi dana tetap dari sumber mutasi (CSV/webhook aggregator/SMS) seperti
-  bagian 21.
-- Modifikasi payload di luar jalur resmi penyedia berisiko: sebagian aplikasi
-  atau versi QRIS dapat menolak/mengabaikan Tag 54, dan ketentuan penyedia
-  dapat melarang perubahan manual. Uji dengan nominal kecil di HP sendiri
-  sebelum dipakai pembeli.
-- Beberapa QRIS statis sudah “dinamis” dari penyedia (Tag 01 = `12`) atau
-  memuat tag merchant khusus. Bot **menolak** mengubahnya dan meminta
-  integrasi API penyedia; QR rusak tidak pernah dikirim.
-- String QRIS adalah rahasia pembayaran. Jangan membagikannya; siapa pun yang
-  memilikinya dapat membuat QR atas nama toko. Hanya gambar QR per order yang
-  dikirim ke pembeli.
-- Uji end-to-end ke aplikasi bank, Telegram asli, dan mutasi nyata tidak
-  mungkin dilakukan di lingkungan pengembangan; verifikasi di sini berupa
-  `tools/selfcheck.py` (256 pemeriksaan), termasuk CRC vektor uji, decode
-  ulang, render PNG, dan pembuatan order QRIS.

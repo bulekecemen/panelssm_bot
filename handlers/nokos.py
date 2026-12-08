@@ -18,7 +18,6 @@ from services import (
     mutations,
     nokos as nokos_service,
     notify,
-    qris_dynamic,
     receipts,
 )
 from services.nokos_api import NokosError
@@ -506,16 +505,6 @@ async def _create_order(
             cost_usd=draft.get("cost"),
             settings=order_settings,
         )
-    except qris_dynamic.QRISError as exc:
-        logger.warning("QRIS nokos gagal dibuat untuk user %s: %s", user["telegram_id"], exc)
-        data["draft"] = draft
-        await _render(
-            update,
-            "❌ QR pembayaran gagal dibuat, jadi pesanan belum dibuat. "
-            "Silakan coba lagi atau hubungi admin.",
-            nokos_kb.back_home(),
-        )
-        return
     except Exception:  # noqa: BLE001 - jangan sampai bot berhenti
         logger.exception("Gagal membuat pesanan nokos user %s", user["telegram_id"])
         # Kembalikan draft supaya pengguna bisa mencoba lagi.
@@ -623,12 +612,7 @@ async def _show_payment_card_method(
         update,
         text,
         nokos_kb.payment_card(int(order["id"]), int(method.get("id") or 0)),
-        photo=(
-            order.get("qris_image")
-            if str(method.get("kind") or "") == "qris"
-            else method.get("image_file_id")
-        )
-        or None,
+        photo=method.get("image_file_id") or None,
     )
 
 
@@ -682,7 +666,7 @@ async def _mark_transfer_claimed(
         f"Invoice: <code>{esc(updated['invoice'])}</code>\n"
         f"Nominal: <b>{format_rupiah(updated.get('pay_amount') or updated['total_price'])}</b>\n"
         "Pelanggan belum mengirim foto bukti.\n\n"
-        "Periksa mutasi rekening, lalu pilih Verifikasi, Tolak, atau Minta "
+        "Periksa bukti pembayaran, lalu pilih Verifikasi, Tolak, atau Minta "
         "Kirim Ulang bukti.",
         kb=admin_kb.nokos_payment_review(int(updated["id"])),
     )
@@ -1286,7 +1270,7 @@ async def handle_proof_photo(
         f"Metode: {esc(method['label']) if method else 'Transfer Manual'}\n"
         f"Bukti ke: <b>{attempt}</b>\n"
         f"Waktu: {fmt_dt(updated['updated_at'])}\n\n"
-        "Periksa mutasi rekening, lalu pilih Verifikasi, Tolak, atau Minta "
+        "Periksa bukti pembayaran, lalu pilih Verifikasi, Tolak, atau Minta "
         "Kirim Ulang bukti."
     )
     for admin_id in ADMIN_IDS:

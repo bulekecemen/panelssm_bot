@@ -18,7 +18,7 @@ import aiosqlite
 from telegram import Bot
 
 from database import Database
-from services import channel, history, mutations, notify, pricing, qris_dynamic, receipts, recovery
+from services import channel, history, mutations, notify, pricing, receipts, recovery
 from services.smm_api import ProviderError, get_adapter
 from utils.helpers import (
     LOCAL_TZ,
@@ -185,29 +185,13 @@ async def create_order(
     deadline = utc_iso(now_utc() + timedelta(minutes=timeout_minutes))
 
     order_id: "int | None" = None
-    qr_temp: "str | None" = None
     async with db.transaction() as conn:
         for _ in range(8):
             invoice = await _next_invoice(conn)
             unique_code, pay_amount = await mutations.allocate_unique_code(
                 conn, total, bank["code_min"], bank["code_max"]
             )
-            # QR dinamis dibuat dari nominal final. Bila QRIS belum/tidak sah
-            # dikonfigurasi, order tetap memakai kartu transfer bank.
-            try:
-                qr_payload, qr_temp = qris_dynamic.prepare_order_qr(
-                    settings, pay_amount, "smm"
-                )
-            except qris_dynamic.QRISError as exc:
-                # QR gagal dibuat (mis. Pillow belum terpasang): invoice tetap
-                # dibuat dengan transfer bank, jangan hilangkan pesanan.
-                logger.warning(
-                    "QRIS gagal dibuat untuk %s (%s); memakai transfer bank.",
-                    invoice,
-                    exc,
-                )
-                qr_payload, qr_temp = None, None
-            payment_method = "qris" if qr_payload else "transfer_bank"
+            payment_method = "transfer_bank"
             try:
                 cursor = await conn.execute(
                     """
@@ -216,9 +200,8 @@ async def create_order(
                         provider_service_id, service_name, target, quantity,
                         provider_rate, provider_cost, unit_price, total_price,
                         payment_status, order_status, created_at, payment_deadline,
-                        unique_code, pay_amount, payment_method, qris_payload,
-                        updated_at
-                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        unique_code, pay_amount, payment_method, updated_at
+                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         invoice,
@@ -241,7 +224,6 @@ async def create_order(
                         unique_code,
                         pay_amount,
                         payment_method,
-                        qr_payload or None,
                         now,
                     ),
                 )
@@ -249,8 +231,6 @@ async def create_order(
                 break
             except aiosqlite.IntegrityError:
                 # Invoice bentrok (dua user bersamaan) -> coba nomor berikutnya.
-                qris_dynamic.discard_temp(qr_temp)
-                qr_temp = None
                 continue
         if order_id is None:
             raise RuntimeError("Gagal membuat nomor invoice unik.")
@@ -268,17 +248,6 @@ async def create_order(
     order = await db.fetchone("SELECT * FROM orders WHERE id = ?", (order_id,))
     if order is None:  # pragma: no cover - proteksi tambahan
         raise RuntimeError("Pesanan gagal dibaca setelah dibuat.")
-    if qr_temp:
-        try:
-            image_path = qris_dynamic.place_order_qr(qr_temp, "smm", order_id)
-            await db.execute(
-                "UPDATE orders SET qris_image = ? WHERE id = ?",
-                (image_path, order_id),
-            )
-            order["qris_image"] = image_path
-        except Exception:  # noqa: BLE001 - order tetap ada, QR bisa dikirim ulang
-            logger.exception("Gagal menyimpan gambar QR order %s", invoice)
-            qris_dynamic.discard_temp(qr_temp)
     return order
 
 
@@ -371,7 +340,7 @@ async def attach_proof(
                 order_id,
                 method_id,
                 method_label,
-                int(order["total_price"]),
+                int(order.get("pay_amount") or order["total_price"]),
                 file_id,
                 chat_id,
                 chat_id,
@@ -500,134 +469,6 @@ async def approve_payment(bot: Bot, db: Database, order_id: int, admin_id: int) 
         await notify.notify_admins(
             bot,
             "⚠️ <b>Pembayaran terverifikasi, tetapi pengiriman ke provider gagal</b>\n\n"
-            f"Invoice: <code>{esc(order['invoice'])}</code>\n"
-            f"Alasan: {esc(message)}\n\n"
-            "Buka Panel Admin → Daftar Pesanan untuk mencoba kirim ulang.",
-        )
-    return True, message
-
-
-async def confirm_online_payment(
-    bot: Bot,
-    db: Database,
-    order_id: int,
-    label: "str | None" = None,
-    mutation_id: "int | None" = None,
-) -> "tuple[bool, str]":
-    """Tandai pesanan lunas dari mutasi bank, lalu kirim ke provider.
-
-    Klaim dilakukan dengan UPDATE bersyarat sehingga satu invoice tidak
-    mungkin diproses dua kali walau mutasi/CSV yang sama diterima berulang.
-    """
-
-    if not label:
-        label = mutations.bank_label(await db.get_settings())
-    now = utc_iso()
-    async with db.transaction() as conn:
-        cursor = await conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,))
-        row = await cursor.fetchone()
-        await cursor.close()
-        if row is None:
-            return False, "Pesanan tidak ditemukan."
-        order = dict(row)
-
-        if order["payment_status"] == "paid":
-            return False, "Pembayaran pesanan ini sudah lunas."
-        if order["payment_status"] not in ("pending_payment", "awaiting_verification"):
-            return False, (
-                f"Status pembayaran saat ini: {payment_label(order['payment_status'])}."
-            )
-
-        # Pembayaran online juga menimpa bukti manual yang masih menunggu review,
-        # supaya satu invoice tidak diverifikasi dua kali.
-        cursor = await conn.execute(
-            "UPDATE orders SET payment_status = 'paid', order_status = 'queued', "
-            "paid_at = ?, updated_at = ?, admin_note = NULL, "
-            "paid_mutation_id = COALESCE(?, paid_mutation_id) "
-            "WHERE id = ? AND payment_status IN "
-            "('pending_payment', 'awaiting_verification')",
-            (now, now, mutation_id, order_id),
-        )
-        if cursor.rowcount != 1:
-            await cursor.close()
-            return False, "Pesanan sudah diproses sebelumnya."
-        await cursor.close()
-
-        await conn.execute(
-            "UPDATE payments SET status = 'verified', reviewed_at = ?, "
-            "note = ? WHERE order_id = ? AND status = 'waiting'",
-            (now, f"Digantikan pembayaran transfer via {label}", order_id),
-        )
-        await conn.execute(
-            """
-            INSERT INTO payments(
-                order_id, method_id, method_label, amount, proof_type,
-                status, submitted_at, reviewed_at, note, idempotency_key
-            ) VALUES(?, NULL, ?, ?, 'transfer', 'verified', ?, ?, ?, ?)
-            """,
-            (
-                order_id,
-                label,
-                int(order.get("pay_amount") or order["total_price"]),
-                now,
-                now,
-                f"Dibayar dari mutasi bank #{mutation_id}" if mutation_id else f"Dibayar via {label}",
-                f"mutation:{mutation_id}" if mutation_id else order.get("idempotency_key"),
-            ),
-        )
-        await conn.execute(
-            "INSERT INTO audit_log(actor_id, action, detail, created_at) VALUES(?, ?, ?, ?)",
-            (
-                order["user_telegram_id"],
-                "payment_bank",
-                f"{order['invoice']} via {label} nominal={order.get('pay_amount')} "
-                f"mutasi={mutation_id}",
-                now,
-            ),
-        )
-
-    order["payment_status"] = "paid"
-    order["order_status"] = "queued"
-
-    await notify.notify_user(
-        bot,
-        order["user_telegram_id"],
-        (
-            "✅ <b>Pembayaran Diterima</b>\n\n"
-            f"Invoice: <code>{esc(order['invoice'])}</code>\n"
-            f"Layanan: {esc(order['service_name'])}\n"
-            f"Total: <b>{format_rupiah(order['total_price'])}</b>\n"
-            f"Metode: {esc(label)}\n\n"
-            "Pesanan kamu sedang diteruskan ke provider. "
-            "Kami akan mengirim notifikasi ketika status pesanan berubah.\n"
-            f"Progress: {order_progress('paid', 'queued')}"
-        ),
-    )
-    await notify.notify_admins(
-        bot,
-        "💳 <b>Pembayaran Diterima</b>\n\n"
-        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
-        f"Nominal: <b>{format_rupiah(order.get('pay_amount') or order['total_price'])}</b>\n"
-        f"Metode: {esc(label)}",
-    )
-    await channel.notify(
-        bot,
-        db,
-        "payments",
-        "✅ <b>Pembayaran Diterima</b>\n\n"
-        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
-        f"Nominal: <b>{format_rupiah(order.get('pay_amount') or order['total_price'])}</b>\n"
-        f"Metode: {esc(label)}",
-        event_key=f"chan:transfer:{order['invoice']}",
-    )
-
-    await _issue_receipt_safe(bot, db, order_id)
-
-    ok, message = await submit_to_provider(bot, db, order_id)
-    if not ok:
-        await notify.notify_admins(
-            bot,
-            "⚠️ <b>Pembayaran online terverifikasi, tetapi pengiriman gagal</b>\n\n"
             f"Invoice: <code>{esc(order['invoice'])}</code>\n"
             f"Alasan: {esc(message)}\n\n"
             "Buka Panel Admin → Daftar Pesanan untuk mencoba kirim ulang.",
@@ -1306,7 +1147,7 @@ async def set_order_status(
 # ------------------------------------------------------------------- expiry
 async def expire_overdue_invoices(bot: Bot, db: Database) -> int:
     rows = await db.fetchall(
-        "SELECT id, invoice, user_telegram_id, qris_image FROM orders "
+        "SELECT id, invoice, user_telegram_id FROM orders "
         "WHERE payment_status = 'pending_payment' AND payment_deadline IS NOT NULL "
         "AND payment_deadline < ?",
         (utc_iso(),),
@@ -1320,8 +1161,6 @@ async def expire_overdue_invoices(bot: Bot, db: Database) -> int:
         )
         if changed == 1:
             expired += 1
-            # Kode unik otomatis bebas; QR lama tidak boleh bisa dibayar lagi.
-            qris_dynamic.remove_qr_image(row["qris_image"])
             await notify.notify_user(
                 bot,
                 row["user_telegram_id"],

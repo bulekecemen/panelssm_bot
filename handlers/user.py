@@ -21,7 +21,6 @@ from services import (
     notify,
     orders as order_service,
     pricing,
-    qris_dynamic,
     receipts,
 )
 from services.orders import is_final_status, order_label, order_progress, payment_label
@@ -722,8 +721,6 @@ async def _show_payment_card_method(
     )
     method_id = int(method.get("id") or 0)
     image = method.get("image_file_id")
-    if str(method.get("kind") or "") == "qris":
-        image = order.get("qris_image") or image
     kb = menus.payment_card(int(order["id"]), method_id)
     if update.callback_query:
         await helpers.render(update.callback_query, text, kb, photo=image or None)
@@ -822,17 +819,6 @@ async def _confirm_order(
         order = await order_service.create_order(
             db, user, service, int(quantity), str(draft["target"]), order_settings
         )
-    except qris_dynamic.QRISError as exc:
-        logger.warning("QRIS gagal dibuat untuk user %s: %s", user["telegram_id"], exc)
-        context.user_data["draft"] = draft
-        context.user_data["state"] = "await_confirm"
-        await helpers.safe_answer(
-            query,
-            "QR pembayaran gagal dibuat, jadi pesanan belum dibuat. "
-            "Silakan coba lagi atau hubungi admin.",
-            True,
-        )
-        return
     except Exception:
         logger.exception("Gagal membuat pesanan untuk user %s", user["telegram_id"])
         # Kembalikan draft supaya pengguna bisa menekan Konfirmasi lagi.
@@ -969,7 +955,7 @@ async def _mark_transfer_claimed(
         f"Invoice: <code>{esc(updated['invoice'])}</code>\n"
         f"Nominal: <b>{format_rupiah(updated.get('pay_amount') or updated['total_price'])}</b>\n"
         "Pelanggan belum mengirim foto bukti.\n\n"
-        "Periksa mutasi rekening, lalu pilih Verifikasi, Tolak, atau Minta "
+        "Periksa bukti pembayaran, lalu pilih Verifikasi, Tolak, atau Minta "
         "Kirim Ulang bukti.",
         kb=admin_kb.payment_review(int(updated["id"])),
     )
@@ -1079,7 +1065,7 @@ async def handle_proof_photo(update: Update, context: ContextTypes.DEFAULT_TYPE)
         f"Metode: {esc(method['label']) if method else 'Transfer Manual'}\n"
         f"Bukti ke: <b>{attempt}</b>\n"
         f"Waktu: {fmt_dt(updated['updated_at'])}\n\n"
-        "Periksa mutasi rekening, lalu pilih Verifikasi, Tolak, atau Minta "
+        "Periksa bukti pembayaran, lalu pilih Verifikasi, Tolak, atau Minta "
         "Kirim Ulang bukti."
     )
     for admin_id in ADMIN_IDS:

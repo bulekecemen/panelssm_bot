@@ -26,7 +26,6 @@ from services import (
     notify,
     orders as order_service,
     pricing,
-    qris_dynamic,
     receipts,
 )
 from services.smm_api import ProviderError, get_adapter, mask_key
@@ -70,13 +69,6 @@ SETTING_HINTS = {
     "bank_account_holder": "Kirim nama pemilik rekening persis seperti di buku tabungan.",
     "unique_code_min": "Kirim batas bawah kode unik 3 digit (1 - 999).",
     "unique_code_max": "Kirim batas atas kode unik 3 digit (1 - 999, harus di atas batas bawah).",
-    "mutation_provider": (
-        "Kirim sumber data mutasi: csv_import, webhook_aggregator, atau sms_forwarder."
-    ),
-    "qris_static_payload": (
-        "Kirim string mentah QRIS statis pribadi (bukan gambar, bukan foto). "
-        "Kirim tanda - untuk menghapus."
-    ),
 }
 
 KIND_LABELS = {
@@ -570,8 +562,9 @@ async def _pending_payments(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             "",
         ]
         for row in rows:
+            amount = row.get("pay_amount") or row["total_price"]
             lines.append(
-                f"• <code>{esc(row['invoice'])}</code> — {format_rupiah(row['total_price'])}\n"
+                f"• <code>{esc(row['invoice'])}</code> — {format_rupiah(amount)}\n"
                 f"  {esc(row['service_name'])[:44]}\n"
                 f"  Dikirim: {fmt_dt(row['updated_at'])}"
             )
@@ -580,7 +573,7 @@ async def _pending_payments(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         {
             "id": row["id"],
             "invoice": row["invoice"],
-            "total_text": format_rupiah(row["total_price"]),
+            "total_text": format_rupiah(row.get("pay_amount") or row["total_price"]),
         }
         for row in rows
     ]
@@ -1170,7 +1163,6 @@ async def _show_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     banner = str(settings.get("menu_banner") or "").strip()
     banner_status = "Tersimpan ✅" if banner else "Bawaan proyek (assets/banner.jpg)"
     bank = mutations_service.bank_config(settings)
-    pending_mutations = await mutations_service.count_pending(db)
     text = (
         "⚙️ <b>Pengaturan Bot</b>\n\n"
         f"🏷️ Nama Toko: <b>{esc(settings.get('bot_name'))}</b>\n"
@@ -1181,8 +1173,6 @@ async def _show_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         f"👤 Atas Nama: <b>{esc(bank['account_holder'] or 'Belum diisi')}</b>\n"
         f"➕ Kode Unik: <b>{bank['code_min']}-{bank['code_max']}</b>\n"
         f"⏰ Batas Bayar: <b>{bank['expire_minutes']} menit</b>\n"
-        f"📥 Sumber Mutasi: <b>{esc(bank['provider'])}</b>\n"
-        f"🧾 Mutasi Belum Cocok: <b>{pending_mutations}</b>\n"
         f"🔄 Interval Sinkron Status: <b>{esc(settings.get('status_sync_interval'))} detik</b>\n\n"
         f"📝 Info Toko:\n<pre>{esc(helpers.clip(settings.get('store_info'), 400))}</pre>\n\n"
         f"📖 Panduan:\n<pre>{esc(helpers.clip(settings.get('guide_text'), 500))}</pre>"
@@ -1191,178 +1181,22 @@ async def _show_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
 
 async def _show_bank_panel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Rekening tujuan transfer & sumber mutasi (semua bisa diubah di sini)."""
+    """Rekening tujuan transfer (semua bisa diubah di sini)."""
 
     db = get_db(context)
     settings = await db.get_settings()
     bank = mutations_service.bank_config(settings)
-    pending = await mutations_service.count_pending(db)
-    qris = qris_dynamic.qris_config(settings)
-    if qris["enabled"]:
-        qris_status = "✅ Aktif — setiap order mendapat QR + nominal sendiri"
-    elif not qris["static"]:
-        qris_status = "⚪ Belum aktif — isi string QRIS statis"
-    else:
-        qris_status = f"⚠️ Tidak aktif — {qris['error']}"
-    provider_note = {
-        "csv_import": "admin mengunggah file mutasi lewat /unggah_mutasi",
-        "webhook_aggregator": "endpoint /mutasi menerima payload aggregator",
-        "sms_forwarder": "endpoint /sms menerima SMS bank dari Tasker/gateway",
-    }.get(bank["provider"], "sumber belum dikenal")
     text = (
-        "🏦 <b>Rekening Transfer & Mutasi</b>\n\n"
+        "🏦 <b>Rekening Transfer</b>\n\n"
         f"Bank: <b>{esc(bank['bank_name'])}</b>\n"
         f"No. Rekening: <code>{esc(bank['account_number'] or 'BELUM DIATUR')}</code>\n"
         f"Atas Nama: <b>{esc(bank['account_holder'] or 'BELUM DIATUR')}</b>\n"
         f"Kode Unik: <b>{bank['code_min']}-{bank['code_max']}</b>\n"
-        f"Batas Bayar: <b>{bank['expire_minutes']} menit</b>\n"
-        f"Sumber Mutasi: <b>{esc(bank['provider'])}</b> — {esc(provider_note)}\n"
-        f"Mutasi Belum Cocok: <b>{pending}</b>\n\n"
-        f"📱 QRIS Dinamis: {qris_status}\n\n"
-        "Nominal transfer/QRIS = total belanja + kode unik. Hanya mutasi dengan "
-        "nominal persis yang melunasi order.\n\n"
-        "Perintah admin:\n"
-        "• <code>/unggah_mutasi</code> lalu kirim file CSV mutasi\n"
-        "• <code>/mutasi</code> melihat antrean mutasi belum cocok\n"
-        "• <code>/cocokkan &lt;id_mutasi&gt; &lt;id_order&gt;</code> mencocokkan manual"
+        f"Batas Bayar: <b>{bank['expire_minutes']} menit</b>\n\n"
+        "Nominal transfer = total belanja + kode unik. Pembayaran diverifikasi "
+        "manual oleh admin setelah pembeli mengunggah bukti transfer."
     )
     await helpers.render(update.callback_query, text, admin_kb.bank_menu())
-
-
-async def _show_mutations(
-    update: Update, context: ContextTypes.DEFAULT_TYPE, page: int = 0
-) -> None:
-    db = get_db(context)
-    per_page = 5
-    total = await mutations_service.count_pending(db)
-    pages = max(1, math.ceil(total / per_page))
-    page = max(0, min(page, pages - 1))
-    rows = await db.fetchall(
-        "SELECT * FROM mutations WHERE status IN ('unmatched', 'manual_review') "
-        "ORDER BY created_at DESC LIMIT ? OFFSET ?",
-        (per_page, page * per_page),
-    )
-    lines = ["🧾 <b>Mutasi Belum Cocok</b>", "", f"Total antrean: <b>{total}</b>", ""]
-    if not rows:
-        lines.append("Tidak ada mutasi yang menunggu pencocokan.")
-    for row in rows:
-        lines.append(
-            f"#{row['id']} • <b>{format_rupiah(row['amount'])}</b> • {esc(row['status'])}"
-        )
-        lines.append(f"   {fmt_dt(row['mutated_at'])} • {esc(str(row['note'] or '-')[:80])}")
-        lines.append(
-            f"   Cocokkan: <code>/cocokkan {row['id']} &lt;id_order&gt;</code>"
-        )
-    lines.append("")
-    lines.append("Upload mutasi baru: <code>/unggah_mutasi</code> lalu kirim file CSV.")
-    await helpers.render(
-        update.callback_query, "\n".join(lines), admin_kb.mutations_list(rows, page, pages)
-    )
-
-
-async def mutation_upload_command(
-    update: Update, context: ContextTypes.DEFAULT_TYPE
-) -> None:
-    if not is_admin(update.effective_user.id):
-        return
-    await _reply(
-        update,
-        "📥 <b>Unggah Mutasi</b>\n\n"
-        "Kirim file <b>CSV/TXT</b> hasil export mutasi dari aplikasi bank "
-        "(BCA/Mandiri/BRI/BNI). Kolom yang dikenali: Tanggal, Nominal/Kredit, "
-        "Keterangan.\n\n"
-        "Nominal positif dianggap uang masuk. Mutasi yang cocok otomatis "
-        "melunasi order; sisanya masuk antrean <code>/mutasi</code>.",
-    )
-
-
-async def mutation_list_command(
-    update: Update, context: ContextTypes.DEFAULT_TYPE
-) -> None:
-    if not is_admin(update.effective_user.id):
-        return
-    db = get_db(context)
-    rows = await mutations_service.pending_mutations(db, 15)
-    if not rows:
-        await _reply(update, "✅ Tidak ada mutasi yang menunggu pencocokan.")
-        return
-    lines = ["🧾 <b>Mutasi Belum Cocok</b>", ""]
-    for row in rows:
-        lines.append(
-            f"#{row['id']} • <b>{format_rupiah(row['amount'])}</b> • {esc(row['status'])}"
-        )
-        lines.append(f"{fmt_dt(row['mutated_at'])} • {esc(str(row['note'] or '-')[:80])}")
-        lines.append(f"<code>/cocokkan {row['id']} &lt;id_order&gt;</code>")
-        lines.append("")
-    await _reply(update, "\n".join(lines))
-
-
-async def mutation_match_command(
-    update: Update, context: ContextTypes.DEFAULT_TYPE
-) -> None:
-    if not is_admin(update.effective_user.id):
-        return
-    args = context.args or []
-    if len(args) != 2 or not args[0].isdigit() or not args[1].isdigit():
-        await _reply(
-            update,
-            "Format: <code>/cocokkan &lt;id_mutasi&gt; &lt;id_order&gt;</code>\n"
-            "Lihat id mutasi lewat <code>/mutasi</code>.",
-        )
-        return
-    db = get_db(context)
-    ok, message = await mutations_service.manual_match(
-        db, context.bot, int(args[0]), int(args[1]), int(update.effective_user.id)
-    )
-    await _reply(update, ("✅ " if ok else "⚠️ ") + message)
-
-
-async def handle_mutation_document(
-    update: Update, context: ContextTypes.DEFAULT_TYPE
-) -> bool:
-    """Terima file CSV/TXT mutasi yang dikirim admin (dipanggil dari main)."""
-
-    user = update.effective_user
-    document = update.effective_message.document if update.effective_message else None
-    if user is None or document is None or not is_admin(user.id):
-        return False
-    name = str(document.file_name or "").lower()
-    if not name.endswith((".csv", ".txt", ".tsv")):
-        await _reply(
-            update,
-            "❌ File harus CSV/TXT. Export mutasi dari aplikasi bank lalu "
-            "kirim sebagai file.",
-        )
-        return True
-    db = get_db(context)
-    try:
-        telegram_file = await context.bot.get_file(document.file_id)
-        content = bytes(await telegram_file.download_as_bytearray())
-        text = content.decode("utf-8", errors="replace")
-    except Exception as exc:  # noqa: BLE001
-        logger.exception("Gagal mengunduh file mutasi.")
-        await _reply(update, f"❌ Gagal membaca file: {esc(exc)}")
-        return True
-
-    summary = await mutations_service.ingest_csv(context.bot, db, text)
-    await db.audit(
-        int(user.id),
-        "mutation_csv_upload",
-        f"{name}: diterima={summary['received']} cocok={summary['matched']} "
-        f"unmatched={summary['unmatched']}",
-    )
-    await _reply(
-        update,
-        "📥 <b>Hasil Impor Mutasi</b>\n\n"
-        f"Baris dibaca: <b>{summary['received']}</b>\n"
-        f"Otomatis cocok: <b>{summary['matched']}</b>\n"
-        f"Belum cocok: <b>{summary['unmatched']}</b>\n"
-        f"Perlu review: <b>{summary['manual_review']}</b>\n"
-        f"Duplikat dilewati: <b>{summary['duplicate']}</b>\n\n"
-        "Periksa antrean dengan <code>/mutasi</code>.",
-        admin_kb.back_admin("adm:mut", "⬅️ Rekening & Mutasi"),
-    )
-    return True
 
 
 # ------------------------------------------------------- struk transaksi lama
@@ -1756,11 +1590,7 @@ async def _route(
         return
 
     if section == "mut":
-        if args and args[0] == "list":
-            page = int(args[1]) if len(args) > 1 and args[1].isdigit() else 0
-            await _show_mutations(update, context, page)
-        else:
-            await _show_bank_panel(update, context)
+        await _show_bank_panel(update, context)
         return
 
     if section == "set":
@@ -2681,68 +2511,6 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                 await fail("Nama pemilik rekening harus 2 - 80 karakter.")
                 return True
             await db.set_setting(key, text)
-        elif key == "mutation_provider":
-            value = text.strip().lower()
-            if value not in mutations_service.SOURCES:
-                await fail(
-                    "Sumber mutasi harus salah satu: "
-                    + ", ".join(mutations_service.SOURCES)
-                )
-                return True
-            await db.set_setting(key, value)
-        elif key == "qris_static_payload":
-            value = text.strip()
-            if value in ("-", "hapus", "reset"):
-                await db.set_setting(key, "")
-                await db.audit(uid, "qris_static_payload_cleared")
-                await done(
-                    "QRIS dinamis dimatikan. Order baru memakai kartu transfer bank.",
-                    admin_kb.back_admin("adm:mut", "⬅️ Rekening & Mutasi"),
-                )
-                return True
-            try:
-                tags = qris_dynamic.validate_static_payload(value)
-            except qris_dynamic.QRISError as exc:
-                await fail(f"String QRIS tidak valid: {esc(str(exc))}")
-                return True
-            await db.set_setting(key, value)
-            # Isi payload tidak ditulis ke audit log (rahasia pembayaran).
-            await db.audit(
-                uid,
-                "qris_static_payload_set",
-                f"tag01={tags.get('01')} merchant={tags.get('59', '-')} len={len(value)}",
-            )
-            # Uji gambar QR sekarang supaya admin tahu bila Pillow/qrcode belum
-            # siap, bukan baru ketahuan saat pembeli menekan Konfirmasi.
-            warning = ""
-            try:
-                from pathlib import Path
-
-                cfg = qris_dynamic.qris_config(await db.get_settings())
-                probe = qris_dynamic.build_dynamic_qris(value, 1000)
-                probe_path = Path(cfg["dir"]) / ".qr-save-check.png"
-                qris_dynamic.render_qr_png(
-                    probe,
-                    str(probe_path),
-                    box_size=int(cfg["box"]),
-                    logo_path=cfg["logo"],
-                )
-                probe_path.unlink(missing_ok=True)
-            except Exception as exc:  # noqa: BLE001 - simpan tetap dilanjutkan
-                logger.warning("Uji render QRIS gagal saat menyimpan setting: %s", exc)
-                warning = (
-                    "\n\n⚠️ String disimpan, tetapi gambar QR gagal dibuat: "
-                    f"{esc(str(exc))}\nOrder akan memakai transfer bank sampai "
-                    "masalah ini diperbaiki. Jalankan "
-                    "<code>python tools/qris_check.py</code> untuk detailnya."
-                )
-            await done(
-                "✅ String QRIS statis disimpan. Order berikutnya otomatis "
-                "memakai QR dinamis. Uji dengan nominal kecil sebelum dipakai."
-                + warning,
-                admin_kb.back_admin("adm:mut", "⬅️ Rekening & Mutasi"),
-            )
-            return True
         elif key == "status_sync_interval":
             value = validators.parse_positive_int(text, 60, 86400)
             if value is None:
