@@ -33,6 +33,10 @@ DEFAULT_BASE_URL = "https://pay.digikita.id/api"
 PAYABLE_STATUSES = ("pending_payment", "rejected", "resend_requested")
 # Status PayKita yang menutup transaksi tanpa pembayaran.
 CLOSED_STATUSES = ("expired", "cancelled", "canceled")
+# Nama field QRIS pada response PayKita. Beberapa versi API memakai nama
+# berbeda, jadi string QRIS dan URL gambar sama-sama dibaca.
+QR_TEXT_FIELDS = ("qris", "qris_string", "qr_string", "qris_payload", "qr_code")
+QR_IMAGE_FIELDS = ("qr_image_url", "qris_url", "qr_url", "qr_image", "qr_link")
 STATUS_LABELS = {
     "pending": "Menunggu pembayaran",
     "paid": "Lunas",
@@ -112,6 +116,22 @@ async def _call(
         raise PayKitaError(code, message)
     data = body.get("data")
     return dict(data) if isinstance(data, dict) else {}
+
+
+def _field(data: Mapping[str, Any], names: "tuple[str, ...]") -> str:
+    """Nilai teks pertama yang tidak kosong dari beberapa nama field."""
+
+    for name in names:
+        value = data.get(name)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def qr_value(data: Mapping[str, Any]) -> str:
+    """String QRIS dari response; URL gambar dipakai bila string tidak ada."""
+
+    return _field(data, QR_TEXT_FIELDS) or _field(data, QR_IMAGE_FIELDS)
 
 
 # ------------------------------------------------------------------ endpoint
@@ -199,7 +219,12 @@ async def _ensure_transaction(
     if existing is not None:
         expires = parse_dt(existing.get("expires_at"))
         if expires is None or expires > now_utc():
-            return dict(existing)
+            if str(existing.get("qris") or "").strip():
+                return dict(existing)
+            # Baris lama bisa tersimpan tanpa QRIS bila response create tidak
+            # memuatnya. Ambil ulang dari endpoint status agar QR muncul.
+            refreshed = await _refresh_qr(db, settings, existing)
+            return refreshed or dict(existing)
 
     base_amount = int(order.get("total_price") or 0)
     if base_amount <= 0:
@@ -218,6 +243,14 @@ async def _ensure_transaction(
         raise PayKitaError(
             "invalid_response", "PayKita tidak mengembalikan ID transaksi."
         )
+    if not qr_value(data):
+        data = await _with_remote_qr(settings, data)
+        if not qr_value(data):
+            logger.warning(
+                "PayKita tidak mengirim QRIS untuk %s. Field tersedia: %s",
+                order["invoice"],
+                ", ".join(sorted(str(key) for key in data)),
+            )
 
     now = utc_iso()
     pay_amount = int(data.get("pay_amount") or base_amount)
@@ -253,7 +286,7 @@ async def _ensure_transaction(
             str(order["invoice"]),
             base_amount,
             pay_amount,
-            str(data.get("qris") or "") or None,
+            qr_value(data) or None,
             str(data.get("checkout_url") or "") or None,
             int(method.get("id") or 0) or None,
             str(method.get("label") or "QRIS Otomatis (PayKita)"),
@@ -271,12 +304,66 @@ async def _ensure_transaction(
     return dict(row)
 
 
-def qr_image(invoice: str, qris_text: Any) -> "Path | None":
-    """Simpan QRIS dinamis sebagai PNG agar bisa dikirim sebagai foto."""
+async def _with_remote_qr(
+    settings: Mapping[str, Any], data: Mapping[str, Any]
+) -> "dict[str, Any]":
+    """Lengkapi response create dengan data order terbaru dari PayKita."""
+
+    paykita_id = str(data.get("id") or "").strip()
+    if not paykita_id:
+        return dict(data)
+    try:
+        fresh = await fetch_order(settings, paykita_id)
+    except PayKitaError as exc:
+        logger.info("Cek ulang QRIS %s gagal: %s", paykita_id, exc.message)
+        return dict(data)
+    merged = dict(data)
+    merged.update({key: val for key, val in fresh.items() if val not in (None, "")})
+    return merged
+
+
+async def _refresh_qr(
+    db: Database, settings: Mapping[str, Any], row: Mapping[str, Any]
+) -> "dict[str, Any] | None":
+    """Ambil QRIS yang belum tersimpan dari endpoint status PayKita."""
+
+    paykita_id = str(row.get("paykita_id") or "").strip()
+    if not paykita_id:
+        return None
+    try:
+        data = await fetch_order(settings, paykita_id)
+    except PayKitaError as exc:
+        logger.info("Muat ulang QRIS %s gagal: %s", paykita_id, exc.message)
+        return None
+    value = qr_value(data)
+    if not value:
+        logger.warning(
+            "PayKita tetap tidak mengirim QRIS untuk %s. Field tersedia: %s",
+            paykita_id,
+            ", ".join(sorted(str(key) for key in data)),
+        )
+        return None
+    await db.execute(
+        "UPDATE paykita_orders SET qris = ?, updated_at = ? WHERE id = ?",
+        (value, utc_iso(), int(row["id"])),
+    )
+    updated = dict(row)
+    updated["qris"] = value
+    return updated
+
+
+def qr_image(invoice: str, qris_text: Any) -> "Path | str | None":
+    """Ubah string QRIS menjadi PNG, atau teruskan URL gambar dari API.
+
+    Kembalian ``Path`` atau URL siap dikirim sebagai foto oleh
+    ``helpers.render``; ``None`` bila tidak ada QRIS.
+    """
 
     text = str(qris_text or "").strip()
     if not text:
         return None
+    if text.startswith(("http://", "https://")):
+        return text
     try:
         import qrcode
 
