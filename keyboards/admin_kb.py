@@ -1,4 +1,4 @@
-"""Inline keyboard untuk panel admin.
+"""Inline keyboard untuk menu admin.
 
 Tombol memakai ``btn``/``kb`` dari ``keyboards.menus`` supaya batas panjang teks
 (64 unit UTF-16) dan callback_data (64 byte) sama dengan keyboard pengguna.
@@ -42,7 +42,7 @@ def admin_home() -> InlineKeyboardMarkup:
             ],
             [
                 btn("🏷️ Harga & Markup", "adm:price", style="primary"),
-                btn("🔗 API Provider", "adm:prov", style="primary"),
+                btn("🔗 API SMM", "adm:prov", style="primary"),
             ],
             [
                 btn("🏦 Rekening Transfer", "adm:mut", style="primary"),
@@ -67,7 +67,7 @@ def admin_home() -> InlineKeyboardMarkup:
     )
 
 
-def back_admin(data: str = "adm:home", label: str = "⬅️ Panel Admin") -> InlineKeyboardMarkup:
+def back_admin(data: str = "adm:home", label: str = "⬅️ Admin") -> InlineKeyboardMarkup:
     return kb([[btn(label, data, style="primary")]])
 
 
@@ -77,7 +77,7 @@ def receipt_backfill(count: int, confirm: bool = True) -> InlineKeyboardMarkup:
         rows.append(
             [btn(f"✅ Buat {min(int(count), 50)} Struk", "adm:rbf:do", style="success")]
         )
-    rows.append([btn("⬅️ Panel Admin", "adm:home", style="primary")])
+    rows.append([btn("⬅️ Admin", "adm:home", style="primary")])
     return kb(rows)
 
 
@@ -101,7 +101,7 @@ def stats_menu() -> InlineKeyboardMarkup:
                 btn("📅 30 Hari", "adm:report:30", style="primary"),
                 btn("🗂️ Semua", "adm:report:0", style="primary"),
             ],
-            [btn("⬅️ Panel Admin", "adm:home", style="primary")],
+            [btn("⬅️ Admin", "adm:home", style="primary")],
         ]
     )
 
@@ -117,7 +117,7 @@ def orders_filter() -> InlineKeyboardMarkup:
                 btn("🔄 Diproses", "adm:orders:active:0", style="primary"),
                 btn("✅ Selesai", "adm:orders:done:0", style="primary"),
             ],
-            [btn("⬅️ Panel Admin", "adm:home", style="primary")],
+            [btn("⬅️ Admin", "adm:home", style="primary")],
         ]
     )
 
@@ -145,7 +145,7 @@ def admin_orders_list(
     rows.append(
         [
             btn("🎛️ Filter", "adm:orders", style="primary"),
-            btn("⬅️ Panel", "adm:home", style="primary"),
+            btn("⬅️ Admin", "adm:home", style="primary"),
         ]
     )
     return kb(rows)
@@ -178,14 +178,14 @@ def order_actions(
             rows.append(
                 [
                     btn(
-                        "✏️ Isi ID Provider",
+                        "✏️ Isi ID Pesanan",
                         f"adm:fillid:{order_id}",
                         style="primary",
                     )
                 ]
             )
         rows.append(
-            [btn("📤 Kirim ke Provider", f"adm:retry:{order_id}", style="success")]
+            [btn("📤 Kirim Pesanan", f"adm:retry:{order_id}", style="success")]
         )
     if order.get("provider_order_id"):
         rows.append([btn("🔄 Sinkron Status", f"adm:sync:{order_id}", style="primary")])
@@ -237,7 +237,7 @@ def pending_payments_list(rows_data: Sequence[Mapping[str, Any]]) -> InlineKeybo
         for row in rows_data
     ]
     # Satu jalan keluar saja, juga saat antrean kosong.
-    rows.append([btn("⬅️ Panel Admin", "adm:home", style="primary")])
+    rows.append([btn("⬅️ Admin", "adm:home", style="primary")])
     return kb(rows)
 
 
@@ -265,7 +265,7 @@ def services_list(
         [
             btn("🔍 Cari", "adm:svc:search", style="primary"),
             btn("🔄 Sinkron API", "adm:prov", style="primary"),
-            btn("⬅️ Panel", "adm:home", style="primary"),
+            btn("⬅️ Admin", "adm:home", style="primary"),
         ]
     )
     return kb(rows)
@@ -311,7 +311,7 @@ def categories_list(
         nav.append(btn("➡️", f"adm:cats:{page + 1}", style="primary"))
     if nav:
         rows.append(nav)
-    rows.append([btn("⬅️ Panel Admin", "adm:home", style="primary")])
+    rows.append([btn("⬅️ Admin", "adm:home", style="primary")])
     return kb(rows)
 
 
@@ -345,7 +345,7 @@ def pricing_menu() -> InlineKeyboardMarkup:
                 btn("📂 Markup per Kategori", "adm:cats:0", style="primary"),
                 btn("📦 Markup per Layanan", "adm:svc:0:all", style="primary"),
             ],
-            [btn("⬅️ Panel Admin", "adm:home", style="primary")],
+            [btn("⬅️ Admin", "adm:home", style="primary")],
         ]
     )
 
@@ -378,8 +378,8 @@ def providers_list(
     )
     rows.append(
         [
-            btn("➕ Tambah Provider", "adm:prov:add", style="success"),
-            btn("⬅️ Panel", "adm:home", style="primary"),
+            btn("➕ Tambah API SMM", "adm:prov:add", style="success"),
+            btn("⬅️ Admin", "adm:home", style="primary"),
         ]
     )
     return kb(rows)
@@ -401,8 +401,8 @@ def provider_key_picker(
         for row in rows_data
     ]
     if not rows:
-        rows.append([btn("➕ Tambah Provider", "adm:prov:add", style="success")])
-    rows.append([btn("⬅️ Daftar Provider", "adm:prov", style="primary")])
+        rows.append([btn("➕ Tambah API SMM", "adm:prov:add", style="success")])
+    rows.append([btn("⬅️ Daftar API SMM", "adm:prov", style="primary")])
     return kb(rows)
 
 
@@ -439,7 +439,7 @@ def provider_actions(provider: Mapping[str, Any]) -> InlineKeyboardMarkup:
                 btn("⭐ Jadikan Default", f"adm:prov:def:{provider_id}", style="success"),
                 toggle,
             ],
-            [btn("⬅️ Daftar Provider", "adm:prov", style="primary")],
+            [btn("⬅️ Daftar API SMM", "adm:prov", style="primary")],
         ]
     )
 
@@ -476,7 +476,7 @@ def payment_methods_list(
             btn("🔑 PayKita", "adm:pk", style="primary"),
         ]
     )
-    rows.append([btn("⬅️ Panel", "adm:home", style="primary")])
+    rows.append([btn("⬅️ Admin", "adm:home", style="primary")])
     return kb(rows)
 
 
@@ -545,7 +545,7 @@ def users_list(
         nav.append(btn("➡️", f"adm:users:{page + 1}", style="primary"))
     if nav:
         rows.append(nav)
-    rows.append([btn("⬅️ Panel Admin", "adm:home", style="primary")])
+    rows.append([btn("⬅️ Admin", "adm:home", style="primary")])
     return kb(rows)
 
 
@@ -592,7 +592,14 @@ def settings_menu() -> InlineKeyboardMarkup:
                     style="primary",
                 ),
             ],
-            [btn("⬅️ Panel Admin", "adm:home", style="primary")],
+            [
+                btn(
+                    "⏱️ Auto Hapus Pesan",
+                    "adm:set:k:notice_autodelete_seconds",
+                    style="primary",
+                )
+            ],
+            [btn("⬅️ Admin", "adm:home", style="primary")],
         ]
     )
 
@@ -650,7 +657,7 @@ def nokos_menu(
     rows.append(
         [
             btn("⚙️ Pengaturan Nokos", "adm:nks:set", style="primary"),
-            btn("⬅️ Panel Admin", "adm:home", style="primary"),
+            btn("⬅️ Admin", "adm:home", style="primary"),
         ]
     )
     return kb(rows)
@@ -676,7 +683,7 @@ def nokos_actions(order: Mapping[str, Any]) -> InlineKeyboardMarkup:
     ):
         if order["order_status"] == "submission_failed":
             rows.append(
-                [btn("✏️ Isi ID Provider", f"adm:nks:fillid:{order_id}", style="primary")]
+                [btn("✏️ Isi ID Pesanan", f"adm:nks:fillid:{order_id}", style="primary")]
             )
         rows.append(
             [btn("📱 Beli Nomor", f"adm:nks:retry:{order_id}", style="success")]
@@ -718,7 +725,7 @@ def nokos_settings(enabled: bool) -> InlineKeyboardMarkup:
         [
             [
                 btn(
-                    "Tambah/Perbarui API Key Provider",
+                    "Tambah/Perbarui API Key",
                     "adm:nks:set:k:nokos_api_key",
                     style="primary",
                 )
@@ -728,10 +735,10 @@ def nokos_settings(enabled: bool) -> InlineKeyboardMarkup:
                 btn("📈 Ubah Markup", "adm:nks:set:k:nokos_markup", style="primary"),
             ],
             [toggle],
-            [btn("🧪 Tes Koneksi Provider", "adm:nks:set:test", style="success")],
+            [btn("🧪 Tes Koneksi", "adm:nks:set:test", style="success")],
             [
                 btn("⬅️ Pesanan Nokos", "adm:nks:0", style="primary"),
-                btn("⬅️ Panel Admin", "adm:home", style="primary"),
+                btn("⬅️ Admin", "adm:home", style="primary"),
             ],
         ]
     )

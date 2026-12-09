@@ -44,7 +44,7 @@ from services import (  # noqa: E402
     smm_api,
 )
 from admin import panel as admin_panel  # noqa: E402
-from keyboards import admin_kb  # noqa: E402
+from keyboards import admin_kb, menus, nokos_kb  # noqa: E402
 from telegram.error import Forbidden, TelegramError  # noqa: E402
 from utils import flags, helpers, throttle, validators  # noqa: E402
 from utils.helpers import utc_iso  # noqa: E402
@@ -350,6 +350,8 @@ def _unrouted_callbacks(root: Path = ROOT) -> "list[tuple[str, str]]":
     order_prefixes = {
         "co",
         "pm",
+        "pmo",
+        "pkc",
         "payproof",
         "ck",
         "od",
@@ -1422,6 +1424,126 @@ async def run() -> None:
             "cek status menjelaskan pembayaran belum terdeteksi",
         )
 
+        # ------------------------- pilihan otomatis/manual, QRIS, auto hapus
+        print("\n[12f] Pilihan Pembayaran Otomatis/Manual, tombol QRIS, auto hapus")
+        option_kb = menus.payment_options(42, True, True)
+        option_rows = [[b.text for b in row] for row in option_kb.inline_keyboard]
+        option_data = [
+            b.callback_data for row in option_kb.inline_keyboard for b in row
+        ]
+        check(
+            option_rows[0] == ["💳 PEMBAYARAN OTOMATIS"]
+            and option_rows[1] == ["🧾 PEMBAYARAN MANUAL"]
+            and option_data[0] == "pmo:42:a"
+            and option_data[1] == "pmo:42:m",
+            "tombol Pembayaran Otomatis tampil di atas Pembayaran Manual",
+        )
+        check(
+            "🧾 PEMBAYARAN MANUAL"
+            in [b.text for row in menus.payment_options(1, False, True).inline_keyboard for b in row],
+            "Pembayaran Manual tetap ada saat otomatis tidak aktif",
+        )
+        nokos_option_data = [
+            b.callback_data
+            for row in nokos_kb.payment_options(7, True, True).inline_keyboard
+            for b in row
+        ]
+        check(
+            nokos_option_data[:2] == ["nks:pmo:7:a", "nks:pmo:7:m"],
+            "pilihan pembayaran nokos memakai aksi yang benar",
+        )
+        qr_buttons = [b for row in menus.paykita_card(42, 9).inline_keyboard for b in row]
+        check(
+            qr_buttons[0].text == "🔄 CEK PEMBAYARAN"
+            and qr_buttons[0].callback_data == "pk:42:9"
+            and qr_buttons[1].text == "❌ BATALKAN PEMBAYARAN"
+            and qr_buttons[1].callback_data == "pkc:42:9",
+            "kartu QRIS punya tombol Cek & Batalkan Pembayaran",
+        )
+        check(
+            all(not getattr(button, "url", None) for button in qr_buttons),
+            "kartu QRIS tidak mengarahkan pembeli ke browser",
+        )
+        nokos_qr_data = [
+            b.callback_data for row in nokos_kb.paykita_card(7, 3).inline_keyboard for b in row
+        ]
+        check(
+            nokos_qr_data[:2] == ["nks:pk:7:3", "nks:pkc:7:3"],
+            "kartu QRIS nokos memakai aksi cek & batal yang benar",
+        )
+        panel_labels = [
+            label for label, _style in _button_specs() if "panel" in label.lower()
+        ]
+        check(not panel_labels, "kata 'panel' tidak lagi tampil di label tombol")
+
+        await db.set_setting("notice_autodelete_seconds", "30")
+        auto_settings = await db.get_settings()
+        check(
+            helpers.auto_delete_seconds(auto_settings) == 30
+            and helpers.auto_delete_seconds({"notice_autodelete_seconds": "0"}) == 0
+            and helpers.auto_delete_seconds({"notice_autodelete_seconds": "x"})
+            == helpers.DEFAULT_NOTICE_SECONDS,
+            "pengaturan waktu auto hapus dibaca dengan batas aman",
+        )
+
+        class TempBot:
+            def __init__(self) -> None:
+                self.deleted: "list[tuple[int, int]]" = []
+
+            async def send_message(self, **kwargs):
+                return SimpleNamespace(message_id=321)
+
+            async def delete_message(self, chat_id, message_id):
+                self.deleted.append((int(chat_id), int(message_id)))
+
+        temp_bot = TempBot()
+        await helpers.send_temp(temp_bot, 55, "uji sementara", 0.05)
+        await asyncio.sleep(0.2)
+        check(
+            temp_bot.deleted == [(55, 321)],
+            "pesan sementara dihapus otomatis sesuai waktu",
+        )
+        await db.set_setting("notice_autodelete_seconds", "45")
+
+        async def fake_cancel(settings_, paykita_id_):
+            return {"id": paykita_id_, "status": "cancelled"}
+
+        original_cancel = paykita_service.cancel_order
+        original_fetch = paykita_service.fetch_order
+        paykita_service.cancel_order = fake_cancel
+        paykita_service.fetch_order = fake_pending
+        try:
+            cancelled_ok, cancelled_note = await paykita_service.cancel_transaction(
+                bot, db, pk_settings, "smm", int(pending_order["id"])
+            )
+        finally:
+            paykita_service.cancel_order = original_cancel
+            paykita_service.fetch_order = original_fetch
+        cancelled_row = await db.fetchone(
+            "SELECT * FROM paykita_orders WHERE order_kind = 'smm' AND order_id = ?",
+            (int(pending_order["id"]),),
+        )
+        check(
+            cancelled_ok
+            and cancelled_row is not None
+            and str(cancelled_row["status"]) == "cancelled"
+            and "dibatalkan" in cancelled_note.lower(),
+            "batalkan pembayaran menutup QRIS yang masih aktif",
+        )
+        calls_before = len(fake_calls)
+        original_create = paykita_service.create_qris_order
+        paykita_service.create_qris_order = fake_create
+        try:
+            await paykita_service.ensure_transaction(
+                db, "smm", pending_order, pk_settings, pk_method
+            )
+        finally:
+            paykita_service.create_qris_order = original_create
+        check(
+            len(fake_calls) == calls_before + 1,
+            "QRIS baru dibuat setelah pembayaran dibatalkan",
+        )
+
         # -------------------------------------- notifikasi panjang & throttle
         print("\n[13] Notifikasi panjang & throttle per chat")
         long_html = "<b>" + "A" * 5000 + "</b>"
@@ -2068,8 +2190,8 @@ async def run() -> None:
             "pesanan yang masih dikirim tidak ikut dipulihkan",
         )
         check(
-            "panel provider" in str(stuck_row["provider_message"] or "").lower(),
-            "catatan pemulihan meminta admin memeriksa panel provider dulu",
+            "dashboard sistem" in str(stuck_row["provider_message"] or "").lower(),
+            "catatan pemulihan meminta admin memeriksa dashboard sistem dulu",
         )
         check(len(FakeProviderAdapter.calls) == 0, "pemulihan tidak memanggil provider")
         stuck_msgs = [
@@ -2254,8 +2376,8 @@ async def run() -> None:
             "pembelian yang sudah punya ID provider tidak dipulihkan",
         )
         check(
-            "panel provider" in str(nokos_stuck["provider_message"] or ""),
-            "catatan pemulihan nokos meminta admin memeriksa panel provider",
+            "dashboard sistem" in str(nokos_stuck["provider_message"] or ""),
+            "catatan pemulihan nokos meminta admin memeriksa dashboard sistem",
         )
         check(
             not [

@@ -43,7 +43,7 @@ async def recover_stuck_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     """Tandai pesanan yang macet di submitting/buying sebagai gagal-kirim.
 
     Pesanan TIDAK dikirim ulang otomatis (bisa dobel di provider); admin hanya
-    diberi tahu agar memeriksa panel provider lebih dulu.
+    diberi tahu agar memeriksa dashboard provider lebih dulu.
     """
 
     db = context.application.bot_data["db"]

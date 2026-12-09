@@ -42,7 +42,7 @@ LOG_LEVEL: str = _clean(os.getenv("LOG_LEVEL"), "INFO").upper()
 CURRENCY: str = _clean(os.getenv("CURRENCY"), "IDR")
 
 # Identitas struk pembelian. Bila STORE_NAME kosong, nama toko diambil dari
-# pengaturan bot (Panel Admin) lalu BOT_NAME.
+# pengaturan bot (Menu Admin) lalu BOT_NAME.
 STORE_NAME: str = _clean(os.getenv("STORE_NAME"))
 ACCENT_COLOR: str = _clean(os.getenv("ACCENT_COLOR"), "#7C5CFC")
 RECEIPT_FONT: str = _clean(os.getenv("RECEIPT_FONT"), "DejaVuSans.ttf")
@@ -50,7 +50,7 @@ RECEIPT_FONT: str = _clean(os.getenv("RECEIPT_FONT"), "DejaVuSans.ttf")
 RECEIPT_WATERMARK: str = _clean(os.getenv("RECEIPT_WATERMARK"), "@ownerakszyn")
 
 # Channel arsip order. Bila diisi, dipakai sebagai cadangan ketika channel
-# belum diatur dari Panel Admin → Pengaturan Channel Telegram.
+# belum diatur dari Menu Admin → Pengaturan Channel Telegram.
 CHANNEL_ID: str = _clean(os.getenv("CHANNEL_ID"))
 
 def _resolve_path(raw: "str | None", default: str) -> Path:
@@ -97,14 +97,14 @@ DEFAULT_MARKUP_FIXED: str = _clean(os.getenv("DEFAULT_MARKUP_FIXED"), "0")
 MENU_BANNER: str = _clean(os.getenv("MENU_BANNER"))
 
 # Layanan Nokos (nomor virtual) memakai API penyedia nomor virtual.
-# API key bisa juga diisi dari Panel Admin; nilai di .env menjadi cadangan.
+# API key bisa juga diisi dari Menu Admin; nilai di .env menjadi cadangan.
 FIVESIM_API_KEY: str = _clean(os.getenv("FIVESIM_API_KEY"))
 FIVESIM_BASE_URL: str = _clean(os.getenv("FIVESIM_BASE_URL"), "https://5sim.net/v1")
 
 PAYMENT_TIMEOUT_MINUTES: int = _env_int("PAYMENT_TIMEOUT_MINUTES", 120)
 
 # QRIS otomatis lewat PayKita (pay.digikita.id). API key juga bisa diisi dari
-# Panel Admin → Metode Pembayaran → ⚡ PayKita; nilai di .env menjadi cadangan.
+# Menu Admin → Metode Pembayaran → ⚡ PayKita; nilai di .env menjadi cadangan.
 PAYKITA_API_KEY: str = _clean(os.getenv("PAYKITA_API_KEY"))
 PAYKITA_BASE_URL: str = _clean(
     os.getenv("PAYKITA_BASE_URL"), "https://pay.digikita.id/api"
@@ -112,7 +112,7 @@ PAYKITA_BASE_URL: str = _clean(
 
 # ----------------------------------------------------- transfer bank pribadi
 # Rekening tujuan transfer. Nilai ini menjadi bawaan; admin bisa mengubahnya
-# dari Panel Admin → Rekening Transfer tanpa restart bot.
+# dari Menu Admin → Rekening Transfer tanpa restart bot.
 BANK_NAME: str = _clean(os.getenv("BANK_NAME"), "BCA")
 BANK_ACCOUNT_NUMBER: str = _clean(os.getenv("BANK_ACCOUNT_NUMBER"))
 BANK_ACCOUNT_HOLDER: str = _clean(os.getenv("BANK_ACCOUNT_HOLDER"))

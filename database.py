@@ -215,7 +215,7 @@ CREATE TABLE IF NOT EXISTS nokos_payments (
     FOREIGN KEY (order_id) REFERENCES nokos_orders(id) ON DELETE CASCADE
 );
 
--- Riwayat perubahan status pesanan (SMM & nokos) untuk audit panel admin.
+-- Riwayat perubahan status pesanan (SMM & nokos) untuk audit menu admin.
 CREATE TABLE IF NOT EXISTS order_status_history (
     id                 INTEGER PRIMARY KEY AUTOINCREMENT,
     order_kind         TEXT NOT NULL,
@@ -371,7 +371,7 @@ CREATE INDEX IF NOT EXISTS idx_chat_logs_created  ON chat_logs(created_at);
 DEFAULT_SETTINGS = {
     "bot_name": "PENELSSMSTORE",
     "store_info": (
-        "PENELSSMSTORE adalah layanan SMM Panel profesional untuk kebutuhan "
+        "PENELSSMSTORE adalah layanan SMM profesional untuk kebutuhan "
         "social media marketing: followers, likes, views, komentar, dan lainnya."
     ),
     "contact_admin": "@admin_penelssmstore",
@@ -383,8 +383,7 @@ DEFAULT_SETTINGS = {
         "4. Periksa ringkasan, lalu tekan Konfirmasi Pesanan.\n"
         "5. Bayar sesuai invoice melalui metode pembayaran yang tersedia.\n"
         "6. Kirim FOTO bukti transfer ke chat bot ini.\n"
-        "7. Admin akan memverifikasi pembayaran, lalu pesanan dikirim otomatis "
-        "ke provider.\n"
+        "7. Admin akan memverifikasi pembayaran, lalu pesanan diproses otomatis.\n"
         "8. Pantau status melalui menu Cek Pesanan / Riwayat Transaksi.\n\n"
         "Catatan: pesanan tidak akan diproses sebelum pembayaran diverifikasi admin."
     ),
@@ -398,6 +397,9 @@ DEFAULT_SETTINGS = {
     "markup_fixed": DEFAULT_MARKUP_FIXED,
     "payment_timeout_minutes": PAYMENT_TIMEOUT_MINUTES,
     "status_sync_interval": STATUS_SYNC_INTERVAL,
+    # Pesan sementara (konfirmasi/instruksi) dihapus otomatis setelah N detik.
+    # 0 = jangan dihapus otomatis.
+    "notice_autodelete_seconds": "45",
     # Rekening tujuan transfer & aturan kode unik (dapat diubah dari panel).
     "bank_name": BANK_NAME,
     "bank_account_number": BANK_ACCOUNT_NUMBER,
@@ -405,10 +407,10 @@ DEFAULT_SETTINGS = {
     "payment_expire_minutes": PAYMENT_EXPIRE_MINUTES,
     "unique_code_min": UNIQUE_CODE_MIN,
     "unique_code_max": UNIQUE_CODE_MAX,
-    # QRIS otomatis PayKita (API key dapat diubah dari panel admin).
+    # QRIS otomatis PayKita (API key dapat diubah dari menu admin).
     "paykita_api_key": PAYKITA_API_KEY,
     "paykita_base_url": PAYKITA_BASE_URL,
-    # Channel Telegram untuk struk & notifikasi toko (diatur dari panel admin).
+    # Channel Telegram untuk struk & notifikasi toko (diatur dari menu admin).
     "channel_id": "",
     "channel_receipts_enabled": "1",
     "channel_orders_enabled": "1",

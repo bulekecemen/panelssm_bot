@@ -1117,7 +1117,7 @@ async def _dead_letter_alert(
             f"No. Struk: <code>{receipt_no}</code>\n"
             f"Tujuan: {target}\n"
             f"Percobaan: {attempts}/{MAX_ATTEMPTS}\n\n"
-            "Buka Panel Admin → Struk untuk retry manual.",
+            "Buka Menu Admin → Struk untuk retry manual.",
         )
     except Exception:  # noqa: BLE001
         logger.debug("Gagal mengirim dead-letter alert.", exc_info=True)

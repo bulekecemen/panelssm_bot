@@ -459,7 +459,7 @@ async def approve_payment(
             f"Invoice: <code>{esc(order['invoice'])}</code>\n"
             f"Layanan: {esc(order['product_text'])} — {esc(order['country_text'])}\n"
             f"Total: <b>{format_rupiah(order['total_price'])}</b>\n\n"
-            "Nomor virtual sedang dibeli otomatis dari provider. "
+            "Nomor virtual sedang dibeli otomatis. "
             "Kamu akan menerima pesan berisi nomor setelah berhasil."
         ),
     )
@@ -483,7 +483,7 @@ async def approve_payment(
             "⚠️ <b>Pembayaran nokos terverifikasi, tetapi pembelian nomor gagal</b>\n\n"
             f"Invoice: <code>{esc(order['invoice'])}</code>\n"
             f"Alasan: {esc(message)}\n\n"
-            "Buka Panel Admin → Pesanan Nokos untuk mencoba lagi.",
+            "Buka Menu Admin → Pesanan Nokos untuk mencoba lagi.",
         )
     return True, message
 
@@ -687,7 +687,7 @@ async def buy_number(bot: Bot, db: Database, order_id: int) -> "tuple[bool, str]
     settings = await db.get_settings()
     if not api_key(settings):
         return await _mark_failed(
-            bot, db, order, "API key provider belum diatur di panel admin."
+            bot, db, order, "API key provider belum diatur di menu admin."
         )
 
     client = get_client(settings)
@@ -704,7 +704,7 @@ async def buy_number(bot: Bot, db: Database, order_id: int) -> "tuple[bool, str]
 
     provider_order_id = str(data.get("id") or "").strip()
     if not provider_order_id:
-        return await _mark_failed(bot, db, order, "Provider tidak mengembalikan ID pesanan.")
+        return await _mark_failed(bot, db, order, "Sistem tidak mengembalikan ID pesanan.")
 
     phone = str(data.get("phone") or "").strip()
     status = status_from_provider(data.get("status"))
@@ -727,7 +727,7 @@ async def buy_number(bot: Bot, db: Database, order_id: int) -> "tuple[bool, str]
             str(expires_at) if expires_at else None,
             sms_code,
             sms_text,
-            "Nomor berhasil dibeli dari provider.",
+            "Nomor berhasil dibeli.",
             utc_iso(),
             utc_iso(),
             order_id,
@@ -849,7 +849,7 @@ NOKOS_STUCK = recovery.StuckOrder(
     event_key_prefix="chan:nks-stuck:",
     failed_message=(
         "Proses berhenti saat membeli nomor sehingga status tidak pasti. "
-        "Periksa panel provider sebelum membeli ulang."
+        "Periksa dashboard sistem sebelum membeli ulang."
     ),
     status_label="Gagal Membeli Nomor",
     details=lambda order: [
@@ -857,8 +857,8 @@ NOKOS_STUCK = recovery.StuckOrder(
     ],
     instructions=(
         "Proses bot berhenti saat membeli nomor ini, jadi statusnya tidak pasti. "
-        "Periksa panel provider dulu: bila nomor SUDAH terbeli di sana, buka Panel Admin → "
-        "Nokos lalu tekan Isi ID Provider supaya nomor tidak dibeli dobel. Bila "
+        "Periksa dashboard sistem dulu: bila nomor SUDAH terbeli di sana, buka Menu Admin → "
+        "Nokos lalu tekan Isi ID Pesanan supaya nomor tidak dibeli dobel. Bila "
         "belum ada, tekan Beli Nomor."
     ),
     provider_guard="(provider_order_id IS NULL OR provider_order_id = '')",
@@ -984,18 +984,18 @@ async def refresh_order(
     if order is None:
         return False, "Pesanan nokos tidak ditemukan."
     if not order.get("provider_order_id"):
-        return False, "Nomor belum dibeli dari provider."
+        return False, "Nomor belum dibeli."
     if order["order_status"] in FINAL_STATUSES:
         return True, f"Status akhir: {order_label(order['order_status'])}."
 
     settings = await db.get_settings()
     if not api_key(settings):
-        return False, "API key provider belum diatur di panel admin."
+        return False, "API key belum diatur di menu admin."
 
     try:
         data = await get_client(settings).check(str(order["provider_order_id"]))
     except NokosError as exc:
-        return False, f"Gagal cek status ke provider: {exc}"
+        return False, f"Gagal cek status: {exc}"
 
     new_status = status_from_provider(data.get("status"))
     phone = str(data.get("phone") or order.get("phone") or "")
@@ -1103,14 +1103,14 @@ async def finish_order(
     if order["order_status"] in FINAL_STATUSES:
         return False, f"Pesanan sudah berstatus {order_label(order['order_status'])}."
     if not order.get("provider_order_id"):
-        return False, "Nomor belum dibeli dari provider."
+        return False, "Nomor belum dibeli."
 
     settings = await db.get_settings()
     note = ""
     try:
         await get_client(settings).finish(str(order["provider_order_id"]))
     except NokosError as exc:
-        note = f" (provider: {exc})"
+        note = f" ({exc})"
         logger.info("Finish nokos %s: %s", order["invoice"], exc)
 
     await db.execute(

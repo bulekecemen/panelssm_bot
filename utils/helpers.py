@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import html
 import logging
 import math
@@ -29,6 +30,8 @@ except ZoneInfoNotFoundError:  # mis. Termux tanpa paket tzdata
 MAX_MESSAGE = 3800
 # Batas caption foto Telegram adalah 1024 karakter (setelah tag HTML diproses).
 MAX_CAPTION = 1000
+# Lama tampil bawaan pesan sementara (detik). 0 = tidak dihapus otomatis.
+DEFAULT_NOTICE_SECONDS = 45
 
 _TAG_RE = re.compile(r"</?[a-zA-Z][^>]*>")
 _VOID_TAGS = {"br", "hr", "wbr"}
@@ -225,6 +228,97 @@ def plain_text(text: str) -> str:
     return html.unescape(_TAG_RE.sub("", text))
 
 
+# Satu layar per chat: kiriman bersamaan untuk chat yang sama diantrikan agar
+# tidak ada dua tampilan menu aktif pada satu waktu.
+_SCREEN_LOCKS: "dict[int, asyncio.Lock]" = {}
+
+
+def _screen_lock(chat_id: int) -> asyncio.Lock:
+    lock = _SCREEN_LOCKS.get(chat_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _SCREEN_LOCKS[chat_id] = lock
+    return lock
+
+
+def auto_delete_seconds(settings: Any, default: int = DEFAULT_NOTICE_SECONDS) -> int:
+    """Lama tampil pesan sementara dari pengaturan (0 = matikan)."""
+
+    raw = (settings or {}).get("notice_autodelete_seconds") if settings else None
+    try:
+        value = int(str(raw if raw not in (None, "") else default))
+    except (TypeError, ValueError):
+        return default
+    return max(0, min(value, 3600))
+
+
+async def _delete_later(bot, chat_id: int, message_id: int, seconds: float) -> None:
+    """Hapus satu pesan setelah jeda; kegagalan hanya dicatat di log."""
+
+    try:
+        await asyncio.sleep(max(0.0, float(seconds)))
+        await bot.delete_message(chat_id=chat_id, message_id=message_id)
+    except Exception:  # noqa: BLE001 - pesan bisa sudah dihapus / hak akses habis
+        logger.debug(
+            "Pesan sementara %s di chat %s tidak dapat dihapus.",
+            message_id,
+            chat_id,
+            exc_info=True,
+        )
+
+
+async def send_temp(
+    bot,
+    chat_id: int,
+    text: str,
+    seconds: "float | int" = 0,
+    kb: "InlineKeyboardMarkup | None" = None,
+    parse_mode: str = ParseMode.HTML,
+) -> Any:
+    """Kirim pesan sementara yang dihapus otomatis setelah ``seconds`` detik."""
+
+    message = await bot.send_message(
+        chat_id=chat_id,
+        text=text,
+        reply_markup=kb,
+        parse_mode=parse_mode,
+        disable_web_page_preview=True,
+    )
+    if seconds and seconds > 0:
+        asyncio.create_task(
+            _delete_later(bot, int(chat_id), int(message.message_id), seconds)
+        )
+    return message
+
+
+async def temp(
+    update, context, text: str, kb: "InlineKeyboardMarkup | None" = None
+) -> Any:
+    """Balas dengan pesan sementara sesuai pengaturan auto hapus admin."""
+
+    message = getattr(update, "effective_message", None)
+    chat = getattr(message, "chat", None)
+    user = getattr(update, "effective_user", None)
+    chat_id = getattr(chat, "id", None) or getattr(user, "id", None)
+    if not chat_id:
+        return None
+    seconds = DEFAULT_NOTICE_SECONDS
+    db = None
+    application = getattr(context, "application", None)
+    if application is not None:
+        db = application.bot_data.get("db")
+    if db is not None:
+        try:
+            seconds = auto_delete_seconds(await db.get_settings())
+        except Exception:  # noqa: BLE001 - pengaturan opsional
+            seconds = DEFAULT_NOTICE_SECONDS
+    try:
+        return await send_temp(context.bot, int(chat_id), text, seconds, kb)
+    except Exception:  # noqa: BLE001 - notifikasi tidak boleh menghentikan alur
+        logger.debug("Gagal mengirim pesan sementara.", exc_info=True)
+        return None
+
+
 async def render(
     query,
     text: str,
@@ -235,9 +329,27 @@ async def render(
     """Kirim layar baru lalu hapus pesan lama supaya chat tetap bersih.
 
     ``photo`` boleh berupa file_id, URL, ``pathlib.Path``, atau file yang sudah
-    dibuka. Bila foto gagal dikirim, layar tetap tampil sebagai teks.
+    dibuka. Bila foto gagal dikirim, layar tetap tampil sebagai teks. Layar
+    untuk satu chat dikirim satu per satu sehingga hanya ada satu menu aktif.
     """
 
+    message = getattr(query, "message", None)
+    chat = getattr(message, "chat", None)
+    user = getattr(query, "from_user", None)
+    chat_id = getattr(chat, "id", None) or getattr(user, "id", None)
+    if not chat_id:
+        return
+    async with _screen_lock(int(chat_id)):
+        await _render_locked(query, text, kb, parse_mode, photo)
+
+
+async def _render_locked(
+    query,
+    text: str,
+    kb: "InlineKeyboardMarkup | None",
+    parse_mode: str,
+    photo: Any,
+) -> None:
     if len(text) > MAX_MESSAGE:
         text = clip_html_text(text, MAX_MESSAGE)
 

@@ -95,7 +95,7 @@ def parse_ref(text: "str | None") -> "str | None":
 
 
 def channel_ref(settings: Mapping[str, Any]) -> str:
-    """Channel aktif: pengaturan panel admin, lalu cadangan CHANNEL_ID env."""
+    """Channel aktif: pengaturan menu admin, lalu cadangan CHANNEL_ID env."""
 
     ref = str(settings.get(CHANNEL_KEY) or "").strip()
     if ref:

@@ -17,6 +17,7 @@ from handlers import nokos as nokos_handlers, user as user_handlers
 from services import sessions as session_service
 from keyboards import admin_kb, menus, nokos_kb
 from services import chatlog
+from utils import helpers
 
 logger = logging.getLogger(__name__)
 
@@ -144,8 +145,13 @@ async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     ):
         context.user_data.pop(key, None)
     kb = admin_kb.back_admin() if user and is_admin(user.id) else menus.main_menu()
+    # Konfirmasi singkat bersifat sementara (dihapus otomatis sesuai pengaturan),
+    # menu tetap dikirim terpisah agar bisa dipakai setelah pesan hilang.
+    await helpers.temp(
+        update, context, "❌ Proses dibatalkan.", None
+    )
     await update.effective_message.reply_text(
-        "❌ Dibatalkan. Silakan pilih menu kembali.",
+        "Silakan pilih menu kembali.",
         reply_markup=kb,
         parse_mode=ParseMode.HTML,
     )
@@ -153,19 +159,22 @@ async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def id_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = update.effective_user
-    await update.effective_message.reply_text(
+    await helpers.temp(
+        update,
+        context,
         "🆔 <b>Informasi Akun</b>\n\n"
         f"Telegram ID kamu: <code>{user.id}</code>\n"
         f"Username: @{user.username or '-'}\n\n"
         "Untuk admin: masukkan ID di atas ke <code>ADMIN_IDS</code> pada file .env.",
-        parse_mode=ParseMode.HTML,
     )
 
 
 async def unknown_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await update.effective_message.reply_text(
+    await helpers.temp(
+        update,
+        context,
         "Perintah tidak dikenal.\nGunakan /start untuk membuka menu utama.",
-        reply_markup=menus.main_menu(
+        menus.main_menu(
             is_admin(update.effective_user.id if update.effective_user else None)
         ),
     )

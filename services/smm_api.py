@@ -155,9 +155,9 @@ class SMMAdapter:
 
     async def _request(self, action: str, extra: "dict[str, Any] | None" = None) -> Any:
         if not self.api_url:
-            raise ProviderError("URL API provider belum diatur.")
+            raise ProviderError("URL API SMM belum diatur.")
         if not self.api_key:
-            raise ProviderError("API Key provider belum diatur.")
+            raise ProviderError("API Key belum diatur.")
 
         payload = self._payload(action, extra)
         try:
@@ -173,21 +173,21 @@ class SMMAdapter:
                         self.api_url, data=payload, headers=self._headers()
                     )
         except httpx.TimeoutException as exc:
-            raise ProviderError("Provider tidak merespons (timeout).") from exc
+            raise ProviderError("API SMM tidak merespons (timeout).") from exc
         except httpx.HTTPError as exc:
-            raise ProviderError(f"Gagal menghubungi provider: {exc}") from exc
+            raise ProviderError(f"Gagal menghubungi API SMM: {exc}") from exc
 
         if response.status_code >= 400:
-            raise ProviderError(f"Provider membalas HTTP {response.status_code}.")
+            raise ProviderError(f"API SMM membalas HTTP {response.status_code}.")
 
         text = (response.text or "").strip()
         if not text:
-            raise ProviderError("Provider membalas dengan respons kosong.")
+            raise ProviderError("API SMM membalas dengan respons kosong.")
         try:
             return response.json()
         except ValueError as exc:
             snippet = text[:120].replace("\n", " ")
-            raise ProviderError(f"Respons provider bukan JSON valid: {snippet}") from exc
+            raise ProviderError(f"Respons API SMM bukan JSON valid: {snippet}") from exc
 
     @staticmethod
     def _error_text(data: Any) -> str:
@@ -250,7 +250,7 @@ class SMMAdapter:
                 items = list(data.values())
         if items is None:
             error = self._error_text(data)
-            raise ProviderError(error or "Format daftar layanan provider tidak dikenali.")
+            raise ProviderError(error or "Format daftar layanan tidak dikenali.")
 
         services: "list[dict[str, Any]]" = []
         for raw in items:
@@ -258,7 +258,7 @@ class SMMAdapter:
             if normalized:
                 services.append(normalized)
         if not services:
-            raise ProviderError("Provider tidak mengembalikan layanan yang valid.")
+            raise ProviderError("API SMM tidak mengembalikan layanan yang valid.")
         return services
 
     # ----------------------------------------------------------------- order
@@ -278,7 +278,7 @@ class SMMAdapter:
             order_id = data.get("order") or data.get("order_id") or data.get("id")
             status = data.get("status") or status
         if not order_id:
-            raise ProviderError("Respons API tidak berisi ID pesanan provider.")
+            raise ProviderError("Respons API tidak berisi ID pesanan.")
         return {
             "order_id": str(order_id),
             "status": normalize_status(status),
@@ -296,7 +296,7 @@ class SMMAdapter:
         elif isinstance(data, list) and data and isinstance(data[0], dict):
             payload = data[0]
         if payload is None:
-            raise ProviderError("Status pesanan tidak ditemukan pada respons provider.")
+            raise ProviderError("Status pesanan tidak ditemukan pada respons API.")
         return {
             "status": normalize_status(payload.get("status")),
             "start_count": payload.get("start_count"),
@@ -320,10 +320,10 @@ class SMMAdapter:
         if error:
             raise ProviderError(error)
         if not isinstance(data, dict):
-            raise ProviderError("Format saldo provider tidak dikenali.")
+            raise ProviderError("Format saldo tidak dikenali.")
         balance = data.get("balance")
         if balance is None:
-            raise ProviderError("Respons provider tidak berisi saldo.")
+            raise ProviderError("Respons API tidak berisi saldo.")
         return {
             "balance": _decimal_str(balance),
             "currency": str(data.get("currency") or "IDR"),
@@ -403,7 +403,7 @@ class PusatPanelAdapter(SMMAdapter):
 
     async def _call(self, action: str, extra: "dict[str, Any] | None" = None) -> Any:
         if not self.api_secret:
-            raise ProviderError("Secret Key provider belum diatur.")
+            raise ProviderError("Secret Key belum diatur.")
         data = await self._request(action, extra)
         if isinstance(data, dict) and "status" in data:
             if data.get("status") in (False, 0, "false", "False", "0"):
@@ -424,7 +424,7 @@ class PusatPanelAdapter(SMMAdapter):
             elif payload and all(isinstance(v, dict) for v in payload.values()):
                 items = list(payload.values())
         if items is None:
-            raise ProviderError("Format daftar layanan provider tidak dikenali.")
+            raise ProviderError("Format daftar layanan tidak dikenali.")
 
         services: "list[dict[str, Any]]" = []
         for raw in items:
@@ -432,7 +432,7 @@ class PusatPanelAdapter(SMMAdapter):
             if normalized:
                 services.append(normalized)
         if not services:
-            raise ProviderError("Provider tidak mengembalikan layanan yang valid.")
+            raise ProviderError("API SMM tidak mengembalikan layanan yang valid.")
         return services
 
     # ----------------------------------------------------------------- order
@@ -451,7 +451,7 @@ class PusatPanelAdapter(SMMAdapter):
         elif data not in (None, ""):
             order_id = data
         if order_id is None or str(order_id).strip() == "":
-            raise ProviderError("Respons API tidak berisi ID pesanan provider.")
+            raise ProviderError("Respons API tidak berisi ID pesanan.")
         return {
             "order_id": str(order_id).strip(),
             "status": normalize_status(status),
@@ -463,7 +463,7 @@ class PusatPanelAdapter(SMMAdapter):
         if isinstance(data, list) and data:
             data = data[0]
         if not isinstance(data, dict) or data.get("status") is None:
-            raise ProviderError("Status pesanan tidak ditemukan pada respons provider.")
+            raise ProviderError("Status pesanan tidak ditemukan pada respons API.")
         return {
             "status": normalize_status(data.get("status")),
             "start_count": data.get("start_count"),
@@ -488,7 +488,7 @@ class PusatPanelAdapter(SMMAdapter):
         if isinstance(data, list) and data:
             data = data[0]
         if not isinstance(data, dict) or data.get("balance") is None:
-            raise ProviderError("Respons profil provider tidak berisi saldo.")
+            raise ProviderError("Respons profil tidak berisi saldo.")
         return {
             "balance": _decimal_str(data.get("balance")),
             "currency": str(data.get("currency") or "IDR"),

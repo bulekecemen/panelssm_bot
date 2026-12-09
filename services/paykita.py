@@ -61,7 +61,7 @@ def base_url(settings: Mapping[str, Any]) -> str:
 
 
 def is_configured(settings: Mapping[str, Any]) -> bool:
-    """True bila API key PayKita sudah tersedia (panel admin atau .env)."""
+    """True bila API key PayKita sudah tersedia (menu admin atau .env)."""
 
     return bool(api_key(settings))
 
@@ -78,7 +78,7 @@ async def _call(
     if not key:
         raise PayKitaError(
             "no_api_key",
-            "API key PayKita belum diisi. Buka Panel Admin → Metode Pembayaran → "
+            "API key PayKita belum diisi. Buka Menu Admin → Metode Pembayaran → "
             "⚡ PayKita.",
         )
     url = f"{base_url(settings)}{path}"
@@ -443,7 +443,7 @@ async def settle_paid(
         f"Invoice: <code>{esc(order['invoice'])}</code>\n"
         f"Nominal: <b>{format_rupiah(pay_amount)}</b>\n"
         f"ID PayKita: <code>{esc(row.get('paykita_id'))}</code>\n"
-        f"Status verifikasi: {'✅ dikirim ke provider' if ok else '⚠️ perlu dicek'}"
+        f"Status verifikasi: {'✅ diteruskan' if ok else '⚠️ perlu dicek'}"
         + ("" if ok else f"\nAlasan: {esc(message)}"),
     )
     return ok
@@ -499,6 +499,81 @@ async def check_and_settle(
         label = STATUS_LABELS.get(status, status)
         return False, f"Transaksi QRIS {label.lower()}. Silakan buat ulang.", dict(row)
     return False, "Pembayaran belum terdeteksi. Tunggu sebentar lalu cek lagi.", dict(row)
+
+
+def status_label(status: Any) -> str:
+    """Label status transaksi yang aman ditampilkan ke pembeli."""
+
+    key = str(status or "pending").lower()
+    return STATUS_LABELS.get(key, "Menunggu pembayaran")
+
+
+async def cancel_transaction(
+    bot,
+    db: Database,
+    settings: Mapping[str, Any],
+    order_kind: str,
+    order_id: int,
+) -> "tuple[bool, str]":
+    """Batalkan QRIS yang masih aktif supaya tidak ada dua QR berjalan.
+
+    Status pembayaran diperiksa lebih dulu: bila ternyata sudah dibayar di
+    PayKita, transaksi diselesaikan (bukan dibatalkan) agar uang pembeli tidak
+    hilang. Semua langkah dilindungi kunci per pesanan dan status baris, jadi
+    dua ketukan beruntun tidak memproses pembayaran dua kali.
+    """
+
+    lock = _order_lock(order_kind, int(order_id))
+    async with lock:
+        row = await db.fetchone(
+            "SELECT * FROM paykita_orders WHERE order_kind = ? AND order_id = ? "
+            "ORDER BY id DESC LIMIT 1",
+            (order_kind, int(order_id)),
+        )
+        if row is None:
+            return False, "Transaksi QRIS belum dibuat."
+        status = str(row.get("status") or "pending").lower()
+        if status == "paid":
+            return False, "Pembayaran QRIS ini sudah lunas."
+        if status in CLOSED_STATUSES:
+            return False, (
+                f"Transaksi QRIS sudah {STATUS_LABELS.get(status, status).lower()}. "
+                "Buat QRIS baru bila ingin membayar."
+            )
+
+        if is_configured(settings):
+            try:
+                data = await fetch_order(settings, str(row["paykita_id"]))
+            except PayKitaError as exc:
+                logger.info(
+                    "Cek status sebelum batal %s gagal: %s",
+                    row["paykita_id"],
+                    exc.message,
+                )
+                data = None
+            if data is not None:
+                remote = str(data.get("status") or "pending").lower()
+                if remote == "paid":
+                    await settle_paid(bot, db, row, data)
+                    return False, (
+                        "Pembayaran QRIS ternyata sudah diterima. Pesanan "
+                        "diproses, QRIS tidak dibatalkan."
+                    )
+            try:
+                await cancel_order(settings, str(row["paykita_id"]))
+            except PayKitaError as exc:
+                logger.info(
+                    "PayKita menolak pembatalan %s: %s", row["paykita_id"], exc.message
+                )
+
+        changed = await db.execute(
+            "UPDATE paykita_orders SET status = 'cancelled', updated_at = ? "
+            "WHERE id = ? AND status = 'pending'",
+            (utc_iso(), int(row["id"])),
+        )
+        if not changed:
+            return False, "Transaksi QRIS sudah tidak aktif."
+        return True, "Pembayaran QRIS dibatalkan. Gambar QRIS lama tidak berlaku lagi."
 
 
 async def poll_pending(bot, db: Database, limit: int = 10) -> int:

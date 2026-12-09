@@ -97,8 +97,8 @@ async def post_init(application: Application) -> None:
                 chat_id=admin_id,
                 text=(
                     f"🤖 <b>{BOT_NAME}</b> berhasil dijalankan.\n\n"
-                    "Panel admin: /admin\n"
-                    "Pastikan provider dan metode pembayaran sudah dikonfigurasi."
+                    "Menu admin: /admin\n"
+                    "Pastikan API SMM dan metode pembayaran sudah dikonfigurasi."
                 ),
                 parse_mode="HTML",
             )
@@ -146,7 +146,7 @@ def register_handlers(application: Application) -> None:
     application.add_handler(
         CallbackQueryHandler(
             user_handlers.cb_order,
-            pattern=r"^(co|pm|payproof|ck|od|h|pay|paydone|paycancel|pk):",
+            pattern=r"^(co|pm|pmo|pkc|payproof|ck|od|h|pay|paydone|paycancel|pk):",
         )
     )
 
@@ -238,7 +238,7 @@ def main() -> None:
         raise SystemExit(1)
     if not ADMIN_IDS:
         logger.warning(
-            "ADMIN_IDS kosong: panel admin tidak dapat diakses. "
+            "ADMIN_IDS kosong: menu admin tidak dapat diakses. "
             "Isi Telegram ID admin di .env (gunakan /id pada bot)."
         )
 

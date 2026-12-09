@@ -124,7 +124,7 @@ def main_menu(is_admin_user: bool = False) -> InlineKeyboardMarkup:
         ],
     ]
     if is_admin_user:
-        rows.append([success("⚙️ Panel Admin", "adm:home")])
+        rows.append([success("⚙️ Admin", "adm:home")])
     return kb(rows)
 
 
@@ -221,6 +221,45 @@ def confirm_order(service_id: int) -> InlineKeyboardMarkup:
     )
 
 
+def payment_options(
+    order_id: int, has_automatic: bool, has_manual: bool
+) -> InlineKeyboardMarkup:
+    """Dua pilihan pembayaran: otomatis (QRIS) lebih dulu, manual di bawahnya."""
+
+    rows: list[list[InlineKeyboardButton]] = []
+    if has_automatic:
+        rows.append([success("💳 PEMBAYARAN OTOMATIS", f"pmo:{order_id}:a")])
+    if has_manual:
+        rows.append([primary("🧾 PEMBAYARAN MANUAL", f"pmo:{order_id}:m")])
+    if not rows:
+        rows.append([neutral("📞 Hubungi Admin", "m:contact")])
+    rows.append(
+        [
+            primary("🔎 Cek Pesanan", f"od:{order_id}"),
+            neutral("🏠 Menu", "m:home"),
+        ]
+    )
+    return kb(rows)
+
+
+def payment_group(
+    order_id: int, methods: Sequence[Mapping[str, Any]], group: str
+) -> InlineKeyboardMarkup:
+    """Daftar metode di dalam satu kelompok (otomatis / manual)."""
+
+    style = success if group == "a" else primary
+    rows: list[list[InlineKeyboardButton]] = [
+        [style(str(row["label"]), f"pm:{order_id}:{row['id']}")] for row in methods
+    ]
+    rows.append(
+        [
+            primary("⬅️ Kembali", f"pm:{order_id}"),
+            neutral("🏠 Menu", "m:home"),
+        ]
+    )
+    return kb(rows)
+
+
 def payment_methods(
     order_id: int, methods: Sequence[Mapping[str, Any]]
 ) -> InlineKeyboardMarkup:
@@ -269,31 +308,19 @@ def payment_card(order_id: int, method_id: int = 0) -> InlineKeyboardMarkup:
     return kb(rows)
 
 
-def paykita_card(
-    order_id: int, method_id: int = 0, checkout_url: str = ""
-) -> InlineKeyboardMarkup:
-    """Kartu QRIS otomatis: status dicek otomatis maupun lewat tombol."""
+def paykita_card(order_id: int, method_id: int = 0) -> InlineKeyboardMarkup:
+    """Kartu QRIS otomatis: cek pembayaran dan batalkan pembayaran."""
 
-    rows: list[list[InlineKeyboardButton]] = [
-        [success("🔄 Cek Status Pembayaran", f"pk:{order_id}:{method_id}")]
-    ]
-    if checkout_url:
-        rows.append(
-            [
-                InlineKeyboardButton(
-                    "🔗 Buka Halaman Pembayaran", url=str(checkout_url)
-                )
-            ]
-        )
-    rows.append(
+    return kb(
         [
-            primary("⬅️ Ganti Metode", f"pm:{order_id}"),
-            neutral("🔎 Cek Pesanan", f"od:{order_id}"),
+            [success("🔄 CEK PEMBAYARAN", f"pk:{order_id}:{method_id}")],
+            [danger("❌ BATALKAN PEMBAYARAN", f"pkc:{order_id}:{method_id}")],
+            [
+                primary("⬅️ Ganti Metode", f"pm:{order_id}"),
+                neutral("🔎 Cek Pesanan", f"od:{order_id}"),
+            ],
         ]
     )
-    rows.append([neutral("📞 Hubungi Admin", "m:contact")])
-    rows.append([danger("❌ Batalkan Order", f"paycancel:{order_id}")])
-    return kb(rows)
 
 
 def proof_resend(order_id: int) -> InlineKeyboardMarkup:

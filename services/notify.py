@@ -173,7 +173,7 @@ async def broadcast(
     Mengembalikan ``(terkirim, gagal, teks_biasa)``. ``teks_biasa`` adalah
     bagian dari ``terkirim`` yang harus dikirim tanpa HTML karena tag/entity
     pesan ditolak Telegram. ``on_progress(done, total, ok, failed)`` dipanggil
-    berkala agar panel admin bisa menampilkan progres.
+    berkala agar menu admin bisa menampilkan progres.
     """
 
     targets = clean_targets(telegram_ids)

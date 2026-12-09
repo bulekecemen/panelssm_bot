@@ -50,7 +50,7 @@ ORDER_LABELS = {
     "payment_expired": "Kedaluwarsa",
     "queued": "Sedang Diproses",
     "submitting": "Sedang Diproses",
-    "submission_failed": "Gagal Dikirim ke Provider",
+    "submission_failed": "Gagal Dikirim",
     "pending": "Pending",
     "processing": "Processing",
     "completed": "Completed",
@@ -106,7 +106,7 @@ def order_progress(payment_status: Any, order_status: Any) -> str:
     if os_ == "failed":
         return "❌ Gagal"
     if os_ == "submission_failed":
-        return "⚠️ Gagal dikirim ke provider"
+        return "⚠️ Gagal dikirim"
     if os_ in ("completed",):
         step = 4
     elif os_ in ("partial",):
@@ -675,7 +675,7 @@ async def approve_payment(bot: Bot, db: Database, order_id: int, admin_id: int) 
             f"Invoice: <code>{esc(order['invoice'])}</code>\n"
             f"Layanan: {esc(order['service_name'])}\n"
             f"Total: <b>{format_rupiah(order['total_price'])}</b>\n\n"
-            "Pesanan kamu sedang diteruskan ke provider. "
+            "Pesanan kamu sedang diproses. "
             "Kami akan mengirim notifikasi ketika status pesanan berubah.\n"
             f"Progress: {order_progress('paid', 'queued')}"
         ),
@@ -697,10 +697,10 @@ async def approve_payment(bot: Bot, db: Database, order_id: int, admin_id: int) 
     if not ok:
         await notify.notify_admins(
             bot,
-            "⚠️ <b>Pembayaran terverifikasi, tetapi pengiriman ke provider gagal</b>\n\n"
+            "⚠️ <b>Pembayaran terverifikasi, tetapi pengiriman pesanan gagal</b>\n\n"
             f"Invoice: <code>{esc(order['invoice'])}</code>\n"
             f"Alasan: {esc(message)}\n\n"
-            "Buka Panel Admin → Daftar Pesanan untuk mencoba kirim ulang.",
+            "Buka Menu Admin → Daftar Pesanan untuk mencoba kirim ulang.",
         )
     return True, message
 
@@ -867,8 +867,8 @@ async def _mark_submission_failed(
         (
             "⚠️ <b>Pesanan Belum Terkirim</b>\n\n"
             f"Invoice: <code>{esc(order['invoice'])}</code>\n"
-            "Pembayaranmu sudah kami terima, tetapi pesanan gagal dikirim ke "
-            "provider. Admin akan menindaklanjuti pesanan ini secara manual.\n"
+            "Pembayaranmu sudah kami terima, tetapi pesanan gagal dikirim. "
+            "Admin akan menindaklanjuti pesanan ini secara manual.\n"
             f"Progress: {order_progress('paid', 'submission_failed')}"
         ),
     )
@@ -876,12 +876,12 @@ async def _mark_submission_failed(
         bot,
         db,
         "orders",
-        "⚠️ <b>Pesanan Gagal Dikirim ke Provider</b>\n\n"
+        "⚠️ <b>Pesanan Gagal Dikirim</b>\n\n"
         f"Invoice: <code>{esc(order['invoice'])}</code>\n"
         "Pembayaran sudah diterima; admin akan menindaklanjuti secara manual.",
         event_key=f"chan:submitfail:{order['invoice']}",
     )
-    return False, f"Gagal mengirim ke provider: {reason}"
+    return False, f"Gagal mengirim pesanan: {reason}"
 
 
 async def _restore_late_submission(
@@ -904,7 +904,7 @@ async def _restore_late_submission(
         (
             str(result["order_id"]),
             status,
-            "Provider menerima pesanan setelah status sempat dipulihkan.",
+            "Pesanan diterima setelah status sempat dipulihkan.",
             utc_iso(),
             utc_iso(),
             order["id"],
@@ -918,18 +918,18 @@ async def _restore_late_submission(
         )
         await notify.notify_admins(
             bot,
-            "⚠️ <b>Pesanan Diterima Provider Setelah Dipulihkan</b>\n\n"
+            "⚠️ <b>Pesanan Diterima Setelah Dipulihkan</b>\n\n"
             f"Invoice: <code>{esc(order['invoice'])}</code>\n"
-            f"ID Provider: <code>{esc(result['order_id'])}</code>\n"
+            f"ID Pesanan: <code>{esc(result['order_id'])}</code>\n"
             f"Status: {order_label(status)}\n\n"
-            "JANGAN kirim ulang pesanan ini: provider sudah menerimanya, "
+            "JANGAN kirim ulang pesanan ini: pesanan sudah diterima, "
             "jadi pengiriman kedua akan membuat pesanan dobel.",
         )
         return True
 
     await notify.notify_admins(
         bot,
-        "⚠️ <b>Hasil Provider Datang Terlambat</b>\n\n"
+        "⚠️ <b>Hasil Datang Terlambat</b>\n\n"
         f"Invoice: <code>{esc(order['invoice'])}</code>\n"
         f"ID Provider: <code>{esc(result['order_id'])}</code>\n\n"
         "Status pesanan sudah berubah sehingga hasil ini tidak bisa disimpan "
@@ -952,7 +952,7 @@ async def submit_to_provider(bot: Bot, db: Database, order_id: int) -> "tuple[bo
         claimed = cursor.rowcount
         await cursor.close()
         if claimed != 1:
-            return False, "Pesanan tidak dalam status yang bisa dikirim ke provider."
+            return False, "Pesanan tidak dalam status yang bisa dikirim."
 
     order = await db.fetchone("SELECT * FROM orders WHERE id = ?", (order_id,))
     if order is None:
@@ -962,7 +962,7 @@ async def submit_to_provider(bot: Bot, db: Database, order_id: int) -> "tuple[bo
         "SELECT * FROM providers WHERE id = ?", (order["provider_id"],)
     )
     if not provider:
-        return await _mark_submission_failed(bot, db, order, "Provider tidak ditemukan.")
+        return await _mark_submission_failed(bot, db, order, "API SMM tidak ditemukan.")
 
     adapter = get_adapter(provider)
     try:
@@ -1009,7 +1009,7 @@ async def submit_to_provider(bot: Bot, db: Database, order_id: int) -> "tuple[bo
             f"Target: {esc(order['target'])}\n"
             f"Jumlah: {int(order['quantity']):,}".replace(",", ".")
             + "\n"
-            f"ID Pesanan Provider: <code>{esc(result['order_id'])}</code>\n"
+            f"ID Pesanan: <code>{esc(result['order_id'])}</code>\n"
             f"Status: {order_label(status)}\n"
             f"Progress: {order_progress('paid', status)}\n\n"
             "Pantau progres melalui menu Cek Pesanan."
@@ -1018,10 +1018,10 @@ async def submit_to_provider(bot: Bot, db: Database, order_id: int) -> "tuple[bo
     if not late_recovered:
         await notify.notify_admins(
             bot,
-            "✅ <b>Pesanan berhasil dikirim ke provider</b>\n\n"
+            "✅ <b>Pesanan berhasil dikirim</b>\n\n"
             f"Invoice: <code>{esc(order['invoice'])}</code>\n"
-            f"Provider: {esc(provider['name'])}\n"
-            f"ID Provider: <code>{esc(result['order_id'])}</code>\n"
+            f"Sumber: {esc(provider['name'])}\n"
+            f"ID Pesanan: <code>{esc(result['order_id'])}</code>\n"
             f"Status: {order_label(status)}",
         )
     await channel.notify(
@@ -1034,7 +1034,7 @@ async def submit_to_provider(bot: Bot, db: Database, order_id: int) -> "tuple[bo
         f"Jumlah: {int(order['quantity']):,}".replace(",", ".")
         + f"\nStatus: {order_label(status)}",
     )
-    return True, "Pesanan berhasil dikirim ke provider."
+    return True, "Pesanan berhasil dikirim."
 
 
 # ------------------------------------------------- pemulihan pesanan macet
@@ -1047,18 +1047,18 @@ SMM_STUCK = recovery.StuckOrder(
     channel_title="Pesanan Macet Dipulihkan",
     event_key_prefix="chan:stuck:",
     failed_message=(
-        "Proses berhenti saat mengirim ke provider sehingga status tidak pasti. "
-        "Periksa panel provider sebelum kirim ulang."
+        "Proses berhenti saat mengirim pesanan sehingga status tidak pasti. "
+        "Periksa dashboard sistem sebelum kirim ulang."
     ),
-    status_label="Gagal Dikirim ke Provider",
+    status_label="Gagal Dikirim",
     details=lambda order: [
         f"Layanan: {esc(order['service_name'])}",
         f"Target: {esc(order['target'])}",
     ],
     instructions=(
         "Proses bot berhenti saat mengirim pesanan ini, jadi statusnya tidak "
-        "pasti. Periksa panel provider dulu: bila pesanan SUDAH ada di sana, "
-        "buka Panel Admin → Daftar Pesanan lalu tekan Isi ID Provider supaya "
+        "pasti. Periksa dashboard sistem dulu: bila pesanan SUDAH ada di sana, "
+        "buka Menu Admin → Daftar Pesanan lalu tekan Isi ID Pesanan supaya "
         "pesanan tidak terkirim dobel. Bila belum ada, tekan Kirim Ulang."
     ),
     log_label="pesanan",
@@ -1091,7 +1091,7 @@ async def attach_provider_order(
 ) -> "tuple[bool, str]":
     """Catat ID provider untuk pesanan gagal-kirim yang ternyata sudah ada.
 
-    Dipakai admin setelah memeriksa panel provider pada pesanan hasil
+    Dipakai admin setelah memeriksa dashboard provider pada pesanan hasil
     pemulihan. Status dipindah ke ``pending`` supaya tombol Kirim Ulang hilang,
     sehingga pesanan yang sudah diterima provider tidak terkirim dua kali.
     Status sebenarnya diambil berikutnya lewat Sinkron Status.
@@ -1101,7 +1101,7 @@ async def attach_provider_order(
     if not value or len(value) > 64 or any(ch.isspace() for ch in value):
         return (
             False,
-            "ID pesanan provider tidak valid. Kirim satu ID tanpa spasi, "
+            "ID pesanan tidak valid. Kirim satu ID tanpa spasi, "
             "contoh: 12345678",
         )
 
@@ -1116,7 +1116,7 @@ async def attach_provider_order(
         "AND order_status = 'submission_failed' AND provider_order_id IS NULL",
         (
             value,
-            "ID provider diisi admin setelah pemeriksaan manual.",
+            "ID pesanan diisi admin setelah pemeriksaan manual.",
             utc_iso(),
             utc_iso(),
             order_id,
@@ -1124,7 +1124,7 @@ async def attach_provider_order(
     )
     if claimed != 1:
         return False, (
-            "Pesanan ini sudah punya ID provider atau statusnya bukan "
+            "Pesanan ini sudah punya ID pesanan atau statusnya bukan "
             "gagal-kirim, jadi tidak ada yang diubah."
         )
 
@@ -1169,7 +1169,7 @@ async def refresh_status(bot: Bot, db: Database, order_id: int) -> "tuple[bool, 
     if order is None:
         return False, "Pesanan tidak ditemukan."
     if not order.get("provider_order_id"):
-        return False, "Pesanan belum diteruskan ke provider."
+        return False, "Pesanan belum diteruskan."
     if order["order_status"] in FINAL_ORDER_STATUSES:
         return True, f"Status akhir: {order_label(order['order_status'])}."
 
@@ -1177,13 +1177,13 @@ async def refresh_status(bot: Bot, db: Database, order_id: int) -> "tuple[bool, 
         "SELECT * FROM providers WHERE id = ?", (order["provider_id"],)
     )
     if not provider:
-        return False, "Provider tidak ditemukan."
+        return False, "API SMM tidak ditemukan."
 
     adapter = get_adapter(provider)
     try:
         result = await adapter.order_status(str(order["provider_order_id"]))
     except ProviderError as exc:
-        return False, f"Gagal cek status ke provider: {exc}"
+        return False, f"Gagal cek status: {exc}"
 
     new_status = result["status"]
     details = []

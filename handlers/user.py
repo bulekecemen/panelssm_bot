@@ -288,8 +288,8 @@ async def _show_categories(
         query = update.callback_query
         text = (
             "📂 <b>Kategori Layanan</b>\n\n"
-            "Belum ada layanan aktif. Admin perlu menambahkan provider dan "
-            "melakukan sinkronisasi layanan terlebih dahulu."
+            "Belum ada layanan aktif. Admin perlu menambahkan sumber layanan dan "
+            "melakukan sinkronisasi terlebih dahulu."
         )
         if query:
             await helpers.render(query, text, menus.back_menu())
@@ -380,7 +380,7 @@ async def _show_platform(
         await helpers.render(
             update.callback_query,
             f"{emoji} <b>Layanan {esc(label)}</b>\n\n"
-            f"Belum ada layanan {esc(label)} aktif dari provider. "
+            f"Belum ada layanan {esc(label)} aktif. "
             "Coba lagi setelah admin melakukan sinkronisasi layanan.",
             menus.back_menu("📂 Kategori", "m:cats"),
         )
@@ -677,14 +677,14 @@ async def _show_payment_card(
     automatic = [row for row in methods if str(row.get("kind") or "") == "paykita"]
     manual = [row for row in methods if str(row.get("kind") or "") != "paykita"]
     if automatic:
-        lines.append("⚡ <b>Bayar Otomatis</b>")
-        lines.append("QRIS PayKita. Pembayaran dicek sistem tanpa menunggu admin.")
+        lines.append("💳 <b>Pembayaran Otomatis</b>")
+        lines.append("QRIS dinamis. Gambar QR dikirim di chat ini dan pembayaran dicek sistem.")
     if manual:
         if automatic:
             lines.append("")
-        lines.append("💳 <b>Bayar Manual</b>")
-        lines.append("Transfer bank/QRIS. Admin memeriksa bukti pembayaran.")
-    if methods:
+        lines.append("🧾 <b>Pembayaran Manual</b>")
+        lines.append("Transfer bank atau QRIS. Admin memeriksa bukti pembayaran.")
+    if automatic or manual:
         lines.append("")
         lines.append("Pilih salah satu tombol di bawah.")
         if manual:
@@ -695,13 +695,80 @@ async def _show_payment_card(
             "agar admin mengirim detail pembayaran langsung."
         )
     text = "\n".join(lines)
-    kb = menus.payment_methods(int(order["id"]), methods)
+    kb = menus.payment_options(int(order["id"]), bool(automatic), bool(manual))
     if update.callback_query:
         await helpers.render(update.callback_query, text, kb)
     else:
         await update.effective_message.reply_text(
             text, reply_markup=kb, parse_mode=ParseMode.HTML
         )
+
+
+async def _show_payment_group(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    order_id: int,
+    group: str,
+) -> None:
+    """Buka kelompok Pembayaran Otomatis atau Pembayaran Manual."""
+
+    query = update.callback_query
+    db = get_db(context)
+    order = await db.fetchone(
+        "SELECT * FROM orders WHERE id = ? AND user_telegram_id = ?",
+        (order_id, int(update.effective_user.id)),
+    )
+    if not order:
+        await helpers.safe_answer(query, "Pesanan tidak ditemukan.", True)
+        return
+    if order["payment_status"] not in PAYABLE_STATUSES:
+        await helpers.safe_answer(
+            query,
+            f"Status pembayaran: {payment_label(order['payment_status'])}.",
+            True,
+        )
+        await _show_order_detail(update, context, order_id)
+        return
+
+    methods = await _active_methods(db)
+    automatic = [row for row in methods if str(row.get("kind") or "") == "paykita"]
+    manual = [row for row in methods if str(row.get("kind") or "") != "paykita"]
+    selected = automatic if group == "a" else manual
+    if not selected:
+        await helpers.safe_answer(
+            query,
+            "Pembayaran otomatis belum tersedia. Pilih Pembayaran Manual atau "
+            "hubungi admin."
+            if group == "a"
+            else "Pembayaran manual belum tersedia. Pilih Pembayaran Otomatis "
+            "atau hubungi admin.",
+            True,
+        )
+        return
+    if len(selected) == 1:
+        await _show_payment_card_method(update, context, order, selected[0])
+        return
+
+    title = (
+        "💳 <b>Pembayaran Otomatis</b>"
+        if group == "a"
+        else "🧾 <b>Pembayaran Manual</b>"
+    )
+    note = (
+        "Pilih QRIS otomatis yang ingin dipakai."
+        if group == "a"
+        else "Pilih metode transfer, lalu kirim foto bukti pembayaran."
+    )
+    text = (
+        f"{title}\n\n"
+        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+        f"Nominal Bayar: <b>{format_rupiah(_pay_amount(order))}</b>\n"
+        f"Batas Bayar: {fmt_dt(order.get('payment_deadline'))}\n\n"
+        f"{note}"
+    )
+    await helpers.render(
+        query, text, menus.payment_group(order_id, selected, group)
+    )
 
 
 async def _show_payment_card_method(
@@ -795,32 +862,39 @@ async def _show_paykita_card(
         return
 
     amount = int(transaction.get("pay_amount") or order.get("total_price") or 0)
-    text = (
-        "⚡ <b>QRIS Otomatis</b>\n\n"
-        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
-        f"Layanan: {esc(order.get('service_name') or '-')}\n"
-        f"Total Belanja: {format_rupiah(order.get('total_price'))}\n"
-        f"<b>Nominal Bayar: {format_rupiah(amount)}</b>\n"
-        f"Berlaku sampai: {fmt_dt(transaction.get('expires_at') or order.get('payment_deadline'))}\n\n"
-        "Scan QRIS di atas, lalu bayar TEPAT sesuai nominal. Sistem memeriksa "
-        "pembayaran otomatis; setelah terdeteksi, pesanan langsung diproses "
-        "tanpa menunggu admin.\n\n"
-        f"Kode Transaksi: <code>{esc(transaction.get('paykita_id'))}</code>"
+    store = str(settings.get("bot_name") or "PENELSSMSTORE").strip() or "PENELSSMSTORE"
+    deadline = fmt_dt(
+        transaction.get("expires_at") or order.get("payment_deadline")
     )
+    lines = [
+        "⚡ <b>QRIS Otomatis</b>",
+        "",
+        f"🏪 Toko: <b>{esc(store)}</b>",
+        f"Invoice: <code>{esc(order['invoice'])}</code>",
+        f"Layanan: {esc(order.get('service_name') or '-')}",
+        f"Nominal: <b>{format_rupiah(amount)}</b>",
+        f"Status: <b>{esc(paykita_service.status_label(transaction.get('status')))}</b>",
+        f"Batas Waktu: {deadline}",
+        "",
+        "<b>Cara bayar</b>",
+        "1. Buka aplikasi bank atau e-wallet, pilih Scan QRIS.",
+        "2. Scan gambar QR di atas. Nominal sudah terisi otomatis, jangan diubah.",
+        "3. Setelah membayar, tekan tombol 🔄 CEK PEMBAYARAN.",
+        "Pembayaran dicek sistem; pesanan diproses tanpa menunggu admin.",
+        "",
+        f"Kode Transaksi: <code>{esc(transaction.get('paykita_id'))}</code>",
+    ]
+    text = "\n".join(lines)
     image = paykita_service.qr_image(order["invoice"], transaction.get("qris"))
     if image is None:
         text += (
-            "\n\n⚠️ Gambar QR tidak tersedia. Buka tombol "
-            "<b>Buka Halaman Pembayaran</b> di bawah."
+            "\n\n⚠️ Gambar QR tidak tersedia. Tekan "
+            "<b>🔄 CEK PEMBAYARAN</b> lalu hubungi admin bila tetap kosong."
         )
     await helpers.render(
         update.callback_query,
         text,
-        menus.paykita_card(
-            int(order["id"]),
-            int(method.get("id") or 0),
-            str(transaction.get("checkout_url") or ""),
-        ),
+        menus.paykita_card(int(order["id"]), int(method.get("id") or 0)),
         photo=image,
     )
 
@@ -851,11 +925,66 @@ async def _check_paykita_payment(
         return
 
     settings = await db.get_settings()
-    ok, message, _transaction = await paykita_service.check_and_settle(
+    ok, message, transaction = await paykita_service.check_and_settle(
+        context.bot, db, settings, "smm", order_id
+    )
+    await helpers.safe_answer(query, message, show_alert=True)
+    status = str((transaction or {}).get("status") or "").lower()
+    if ok:
+        await _show_order_detail(update, context, order_id)
+        return
+    if transaction is None or status in ("expired", "cancelled", "canceled"):
+        fresh = await db.fetchone(
+            "SELECT * FROM orders WHERE id = ? AND user_telegram_id = ?",
+            (order_id, int(update.effective_user.id)),
+        )
+        if fresh is not None and fresh["payment_status"] in PAYABLE_STATUSES:
+            await _show_payment_card(update, context, fresh)
+            return
+    await _show_order_detail(update, context, order_id)
+
+
+async def _cancel_paykita(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    order_id: int,
+    method_id: int = 0,
+) -> None:
+    """Tombol Batalkan Pembayaran: tutup QRIS aktif lalu hapus tampilannya."""
+
+    query = update.callback_query
+    db = get_db(context)
+    order = await db.fetchone(
+        "SELECT * FROM orders WHERE id = ? AND user_telegram_id = ?",
+        (order_id, int(update.effective_user.id)),
+    )
+    if not order:
+        await helpers.safe_answer(query, "Pesanan tidak ditemukan.", True)
+        return
+
+    settings = await db.get_settings()
+    ok, message = await paykita_service.cancel_transaction(
         context.bot, db, settings, "smm", order_id
     )
     await helpers.safe_answer(query, message, show_alert=not ok)
-    await _show_order_detail(update, context, order_id)
+    if not ok:
+        await _show_order_detail(update, context, order_id)
+        return
+
+    # Layar QRIS lama diganti layar pilihan pembayaran (pesan lama dihapus),
+    # lalu satu catatan sementara ditampilkan sesuai pengaturan auto hapus.
+    fresh = await db.fetchone(
+        "SELECT * FROM orders WHERE id = ? AND user_telegram_id = ?",
+        (order_id, int(update.effective_user.id)),
+    )
+    if fresh is not None:
+        await _show_payment_card(update, context, fresh)
+    await helpers.temp(
+        update,
+        context,
+        "❌ Pembayaran QRIS dibatalkan. Gambar QRIS lama sudah tidak berlaku.\n"
+        "Tekan <b>💳 PEMBAYARAN OTOMATIS</b> untuk membuat QRIS baru.",
+    )
 
 
 async def _show_order_payment(
@@ -1360,7 +1489,7 @@ def order_detail_text(
     if order.get("paid_at"):
         lines.append(f"Dibayar Pada: {fmt_dt(order['paid_at'])}")
     if order.get("provider_order_id"):
-        lines.append(f"ID Pesanan Provider: <code>{esc(order['provider_order_id'])}</code>")
+        lines.append(f"ID Pesanan: <code>{esc(order['provider_order_id'])}</code>")
     if order.get("admin_note"):
         lines.append(f"Catatan Admin: {helpers.clip_html(order['admin_note'], 200)}")
     if has_proof:
@@ -1602,10 +1731,8 @@ async def cb_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         text = (
             "📞 <b>Hubungi Admin</b>\n\n"
             "<blockquote>"
-            f"Kontak: <b>{esc(contact or 'Belum diatur')}</b>",
-        )
-        text += (
-            "\n\nSilakan hubungi admin untuk kendala pembayaran, pesanan, atau "
+            f"Kontak: <b>{esc(contact or 'Belum diatur')}</b>\n\n"
+            "Silakan hubungi admin untuk kendala pembayaran, pesanan, atau "
             "pertanyaan lainnya.</blockquote>"
         )
         await helpers.render(
@@ -1696,6 +1823,16 @@ async def cb_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await _check_paykita_payment(update, context, int(parts[1]), method)
         return
 
+    if action == "pkc" and len(parts) >= 2 and parts[1].isdigit():
+        method = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
+        await _cancel_paykita(update, context, int(parts[1]), method)
+        return
+
+    if action == "pmo" and len(parts) >= 3 and parts[1].isdigit():
+        group = "m" if parts[2] == "m" else "a"
+        await _show_payment_group(update, context, int(parts[1]), group)
+        return
+
     await helpers.safe_answer(query)
 
     if action == "pm" and len(parts) >= 2 and parts[1].isdigit():
@@ -1775,14 +1912,17 @@ async def cb_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def fallback_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if context.user_data.get("state") == "await_proof":
-        await update.effective_message.reply_text(
+        await helpers.temp(
+            update,
+            context,
             "📸 Silakan kirim <b>FOTO</b> bukti transfer (bukan teks) untuk "
             "invoice yang sedang menunggu pembayaran.",
-            reply_markup=menus.cancel_draft(),
-            parse_mode=ParseMode.HTML,
+            menus.cancel_draft(),
         )
         return
-    await update.effective_message.reply_text(
+    await helpers.temp(
+        update,
+        context,
         "Gunakan tombol menu di bawah ini untuk bernavigasi.",
-        reply_markup=menus.main_menu(is_admin(update.effective_user.id)),
+        menus.main_menu(is_admin(update.effective_user.id)),
     )

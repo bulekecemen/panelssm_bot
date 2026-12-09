@@ -1,7 +1,7 @@
 """Riwayat perubahan status pesanan (SMM & nokos).
 
 Setiap transisi status penting dicatat di tabel ``order_status_history`` agar
-panel admin dapat menelusuri siapa yang mengubah status dan kapan. Pencatatan
+menu admin dapat menelusuri siapa yang mengubah status dan kapan. Pencatatan
 dilakukan di dalam transaksi yang sama dengan perubahan statusnya sehingga
 riwayat tidak pernah berbeda dengan data pesanan.
 """

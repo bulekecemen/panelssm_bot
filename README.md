@@ -21,7 +21,7 @@ Bot Telegram profesional untuk berjualan layanan **SMM Panel** (followers, likes
 11. [Alur Pembelian & Verifikasi](#11-alur-pembelian--verifikasi)
 12. [Sistem Harga & Markup](#12-sistem-harga--markup)
 13. [Status Pesanan](#13-status-pesanan)
-14. [Panel Admin](#14-panel-admin)
+14. [Menu Admin](#14-panel-admin)
 15. [Notifikasi Otomatis](#15-notifikasi-otomatis)
 16. [Database, Transaksi & Backup](#16-database-transaksi--backup)
 17. [Keamanan](#17-keamanan)
@@ -38,7 +38,7 @@ Bot Telegram profesional untuk berjualan layanan **SMM Panel** (followers, likes
 | Kebutuhan | Implementasi |
 |---|---|
 | Bahasa & library | Python 3, `python-telegram-bot` v21 (async), `httpx`, `aiosqlite`, `python-dotenv` |
-| Struktur | Modular: `handlers/` (pelanggan), `admin/` (panel admin), `services/` (logika bisnis), `keyboards/`, `utils/` |
+| Struktur | Modular: `handlers/` (pelanggan), `admin/` (menu admin), `services/` (logika bisnis), `keyboards/`, `utils/` |
 | Katalog | Ambil kategori & layanan dari API provider, tampilkan nama, ID, harga jual, deskripsi, min/max order, estimasi pengerjaan |
 | Pencarian | Tombol 🔍 Cari Layanan + command `/search` |
 | Harga | Markup global %, markup nominal, markup per kategori, markup per layanan, harga manual per layanan, semua memakai `Decimal` |
@@ -49,7 +49,7 @@ Bot Telegram profesional untuk berjualan layanan **SMM Panel** (followers, likes
 | Tampilan | Tombol berwarna Bot API 9.4 (`style`) dengan bentuk pil seragam: **hijau** untuk aksi utama (beli, konfirmasi, kirim bukti, verifikasi), **biru** untuk navigasi & pilihan, **merah** untuk batal/tutup/hapus/tolak, tanpa warna untuk info sekunder. Aksi utama satu baris sendiri, navigasi 2–3 tombol per baris, tombol keluar di baris bawah; teks penjelas panjang memakai blockquote |
 | Anti-duplikasi | `update_id` Telegram, pembayaran, OTP, bukti foto, dan struk diproses tepat sekali; status pengiriman struk disimpan di SQLite sehingga aman setelah restart |
 | Pembayaran | Manual: transfer bank, QRIS (dengan gambar), e-wallet, lainnya. Tanpa deposit/saldo |
-| Verifikasi | Bukti foto diteruskan ke admin, admin pilih **Verifikasi** / **Tolak**. Foto bukti bisa dibuka lagi dari detail pesanan pelanggan maupun panel admin |
+| Verifikasi | Bukti foto diteruskan ke admin, admin pilih **Verifikasi** / **Tolak**. Foto bukti bisa dibuka lagi dari detail pesanan pelanggan maupun menu admin |
 | Struk | Struk pembelian **PNG** otomatis (desain Canva-inspired, logo & 16 informasi transaksi) setelah pesanan selesai; bisa dibuka lagi dari riwayat |
 | Channel Telegram | Struk & notifikasi toko dikirim otomatis ke channel yang diatur admin dari panel (lihat [bagian 22](#22-struk-pembelian-channel-telegram--kelola-riwayat-chat)) |
 | Kelola chat | Menu admin untuk menghapus riwayat percakapan tersimpan per pengguna / per rentang waktu / semua, tanpa menyentuh data transaksi |
@@ -58,7 +58,7 @@ Bot Telegram profesional untuk berjualan layanan **SMM Panel** (followers, likes
 | Panel admin | Dashboard, statistik, pesanan, verifikasi, layanan, kategori, markup, provider, pembayaran, pengguna, broadcast, pengaturan, laporan, backup |
 | Notifikasi | Ke pelanggan dan admin pada setiap perubahan penting (lihat [bagian 15](#15-notifikasi-otomatis)) |
 | Data | SQLite dengan WAL + transaksi, backup otomatis & manual |
-| Keamanan | Token/API key hanya di `.env`, panel admin berbasis Telegram ID, validasi input, harga dihitung dari database, kunci status atomik |
+| Keamanan | Token/API key hanya di `.env`, menu admin berbasis Telegram ID, validasi input, harga dihitung dari database, kunci status atomik |
 
 ## 2. Struktur Folder
 
@@ -345,9 +345,9 @@ Service memakai `Restart=always`, sehingga bot otomatis hidup lagi setelah crash
 | `HTTP_TIMEOUT` | — | `30` | Timeout request API provider |
 | `BACKUP_INTERVAL_HOURS` | — | `24` | Interval backup otomatis |
 | `BACKUP_KEEP` | — | `14` | Jumlah file backup yang disimpan |
-| `MENU_BANNER` | — | `assets/banner.jpg` | Banner menu utama: URL `https://`, `file_id` Telegram, atau path file lokal. Bisa juga diganti dari **Panel Admin → ⚙️ Pengaturan Bot → 🖼️ Banner Menu** (kirim foto) |
+| `MENU_BANNER` | — | `assets/banner.jpg` | Banner menu utama: URL `https://`, `file_id` Telegram, atau path file lokal. Bisa juga diganti dari **Menu Admin → ⚙️ Pengaturan Bot → 🖼️ Banner Menu** (kirim foto) |
 
-**Penting:** nilai `DEFAULT_MARKUP_*`, `PAYMENT_EXPIRE_MINUTES`, dan `STATUS_SYNC_INTERVAL` hanya dipakai saat database **pertama kali** dibuat. Setelah itu ubah melalui panel admin.
+**Penting:** nilai `DEFAULT_MARKUP_*`, `PAYMENT_EXPIRE_MINUTES`, dan `STATUS_SYNC_INTERVAL` hanya dipakai saat database **pertama kali** dibuat. Setelah itu ubah melalui menu admin.
 
 Jangan pernah membagikan isi `.env` atau meng-commit-nya (sudah masuk `.gitignore`).
 
@@ -356,40 +356,40 @@ Jangan pernah membagikan isi `.env` atau meng-commit-nya (sudah masuk `.gitignor
 1. Jalankan bot, kirim `/start`, lalu `/id` → catat **Telegram ID** kamu.
 2. Isi `ADMIN_IDS` di `.env`, contoh `ADMIN_IDS=123456789` (boleh lebih dari satu, pisahkan koma).
 3. Restart bot.
-4. Kirim `/admin` atau tekan tombol **🛠️ Panel Admin** di menu utama.
+4. Kirim `/admin` atau tekan tombol **🛠️ Menu Admin** di menu utama.
 
 Akses panel dicek pada setiap callback dan setiap input admin — pengguna lain tidak bisa membuka panel meski menekan tombol lama. API key provider selalu ditampilkan tersamarkan.
 
-## 9. Konfigurasi API Provider
+## 9. Konfigurasi API SMM
 
-### 9.1 Menambah provider
+### 9.1 Menambah API SMM
 
-Panel Admin → **🔌 API Provider** → **➕ Tambah Provider**, lalu kirim:
+Menu Admin → **🔌 API SMM** → **➕ Tambah API SMM**, lalu kirim:
 
-Untuk **PusatPanelSMM** cukup API Key dan Secret Key saja:
+Untuk **API SMM bawaan** cukup API Key dan Secret Key saja:
 
 ```
 API_KEY|SECRET_KEY
 ```
 
-Nama (`PusatPanel`), URL (`https://pusatpanelsmm.com/api/json.php`), dan adapter (`pusatpanel`) diisi otomatis.
+Nama (`SMMUtama`), URL (`https://pusatpanelsmm.com/api/json.php`), dan adapter bawaan diisi otomatis.
 
-Untuk provider lain, kirim format lengkap:
+Untuk API SMM lain, kirim format lengkap:
 
 ```
 Nama|URL|API_KEY|SECRET_KEY|adapter|config_json
 ```
 
-- `SECRET_KEY`: hanya untuk provider yang memerlukannya, contohnya **PusatPanelSMM**. Boleh dikosongkan untuk provider lain.
-- `adapter`: `standard` (default), `perfectpanel`, `pusatpanel`, atau `custom`. Jika dikosongkan, URL `pusatpanelsmm.com` otomatis memakai `pusatpanel`.
+- `SECRET_KEY`: hanya untuk API SMM yang memerlukannya. Boleh dikosongkan untuk API SMM lain.
+- `adapter`: `standard` (default), `perfectpanel`, `pusatpanel`, atau `custom`. Jika dikosongkan, URL `pusatpanelsmm.com` otomatis memakai adapter bawaan.
 - `config_json`: opsional, lihat contoh di bawah.
 
 Format lama `Nama|URL|API_KEY|adapter|config_json` tetap didukung.
 
 Setelah tersimpan:
 
-1. Buka provider → **🧪 Tes Koneksi** (membaca saldo dan/atau daftar layanan).
-2. Buka provider → **🔄 Sinkron Layanan** (mengisi kategori & layanan ke database).
+1. Buka API SMM → **🧪 Tes Koneksi** (membaca saldo dan/atau daftar layanan).
+2. Buka API SMM → **🔄 Sinkron Layanan** (mengisi kategori & layanan ke database).
 3. Cek **💰 Cek Saldo** bila endpoint saldo didukung.
 
 ### 9.2 Format API standar yang didukung
@@ -405,9 +405,9 @@ Adapter `standard` mengirim `POST` form-urlencoded:
 
 Respons wajib JSON. Format yang dikenali: array layanan, `{"services": [...]}`, `{"data": [...]}`, atau objek berisi layanan. Error `{"error": "..."}` akan ditampilkan ke admin/pelanggan dengan rapi.
 
-### 9.3 Menyesuaikan provider yang berbeda
+### 9.3 Menyesuaikan API SMM yang berbeda
 
-**Jangan mengasumsikan semua provider identik.** Sesuaikan lewat `config_json` (di menu provider → **🧩 Ubah Adapter/Config**):
+**Jangan mengasumsikan semua API SMM identik.** Sesuaikan lewat `config_json` (di menu API SMM → **🧩 Ubah Adapter/Config**):
 
 ```json
 {
@@ -432,15 +432,15 @@ Pilihan `auth.mode`:
 
 Pilihan lain:
 
-- `"method": "GET"` bila provider memakai GET.
+- `"method": "GET"` bila API SMM memakai GET.
 - `"service_fields"` untuk memetakan nama field respons (`id`, `name`, `rate`, `category`, `min`, `max`, `description`, `avg_time`).
-- `"extra_params"` untuk parameter tambahan yang diwajibkan provider.
+- `"extra_params"` untuk parameter tambahan yang diwajibkan API SMM.
 
-Jika provider memakai bentuk payload yang sama sekali berbeda (bukan form/query standar), tambahkan adapter baru di `services/smm_api.py` lalu daftarkan di `ADAPTERS`. Struktur `SMMAdapter` sudah memisahkan transport (`_request`) dari normalisasi data, sehingga mudah diperluas tanpa menyentuh handler.
+Jika API SMM memakai bentuk payload yang sama sekali berbeda (bukan form/query standar), tambahkan adapter baru di `services/smm_api.py` lalu daftarkan di `ADAPTERS`. Struktur `SMMAdapter` sudah memisahkan transport (`_request`) dari normalisasi data, sehingga mudah diperluas tanpa menyentuh handler.
 
-### 9.4 PusatPanelSMM (api_key + secret_key)
+### 9.4 API SMM bawaan (api_key + secret_key)
 
-Bot sudah menyertakan adapter bawaan **`pusatpanel`** untuk API:
+Bot sudah menyertakan adapter bawaan untuk API:
 
 ```
 POST https://pusatpanelsmm.com/api/json.php
@@ -450,8 +450,8 @@ Respons: {"status": true|false, "data": ...}
 
 Cara menambahkan:
 
-1. Ambil **API KEY** dan **SECRET KEY** di halaman *Profil Saya* PusatPanelSMM.
-2. Panel Admin → **🔌 API Provider** → **➕ Tambah Provider**, lalu kirim cukup:
+1. Ambil **API KEY** dan **SECRET KEY** di halaman *Profil Saya* penyedia.
+2. Menu Admin → **🔌 API SMM** → **➕ Tambah API SMM**, lalu kirim cukup:
 
 ```
 API_KEY|SECRET_KEY
@@ -460,20 +460,20 @@ API_KEY|SECRET_KEY
 Format lengkap berikut juga tetap diterima:
 
 ```
-PusatPanel|https://pusatpanelsmm.com/api/json.php|API_KEY|SECRET_KEY|pusatpanel
+SMMUtama|https://pusatpanelsmm.com/api/json.php|API_KEY|SECRET_KEY|pusatpanel
 ```
 
-3. Buka provider → **🧪 Tes Koneksi** (adapter memanggil `action=profile` untuk saldo dan `action=services` untuk daftar layanan).
-4. Buka provider → **🔄 Sinkron Layanan**.
-5. Kunci bisa diisi lewat tombol, tanpa mengetik format: di daftar provider tekan
-   **🔑 Tambah API Key** atau **🗝️ Tambah Secret Key**, pilih provider, lalu kirim
-   nilainya. Bisa juga dari detail provider (**🔑 Tambah/Perbarui API Key**,
+3. Buka API SMM → **🧪 Tes Koneksi** (adapter memanggil `action=profile` untuk saldo dan `action=services` untuk daftar layanan).
+4. Buka API SMM → **🔄 Sinkron Layanan**.
+5. Kunci bisa diisi lewat tombol, tanpa mengetik format: di daftar API SMM tekan
+   **🔑 Tambah API Key** atau **🗝️ Tambah Secret Key**, pilih API SMM, lalu kirim
+   nilainya. Bisa juga dari detail API SMM (**🔑 Tambah/Perbarui API Key**,
    **🗝️ Tambah/Perbarui Secret Key**). Pesan yang berisi kunci langsung dihapus
    bot setelah disimpan, jadi kunci tidak tertinggal di riwayat chat.
 
 Pemetaan aksi yang dipakai bot:
 
-| Kebutuhan bot | Aksi PusatPanelSMM | Parameter |
+| Kebutuhan bot | Aksi API SMM | Parameter |
 |---|---|---|
 | Daftar layanan | `services` | `api_key`, `secret_key` |
 | Buat pesanan | `order` | `service`, `data` (link/username target), `quantity` |
@@ -483,9 +483,9 @@ Pemetaan aksi yang dipakai bot:
 
 Catatan:
 
-- Field layanan `price` dibaca sebagai harga provider per 1.000 unit, `note` sebagai deskripsi, dan `category` sebagai kategori.
-- Jika provider membalas `{"status": false, "data": {"msg": ...}}`, pesan `msg` ditampilkan apa adanya ke admin/pelanggan dan pesanan ditandai gagal dikirim (tidak pernah dianggap sukses).
-- Secret key disimpan di database dan hanya ditampilkan tersamarkan di panel admin.
+- Field layanan `price` dibaca sebagai harga modal per 1.000 unit, `note` sebagai deskripsi, dan `category` sebagai kategori.
+- Jika API SMM membalas `{"status": false, "data": {"msg": ...}}`, pesan `msg` ditampilkan apa adanya ke admin/pelanggan dan pesanan ditandai gagal dikirim (tidak pernah dianggap sukses).
+- Secret key disimpan di database dan hanya ditampilkan tersamarkan di menu admin.
 
 ### 9.5 Perilaku sinkronisasi
 
@@ -505,14 +505,43 @@ Ada dua mode pembayaran:
   QRIS dinamis lewat API PayKita, menampilkan QR + nominal persis, lalu
   memverifikasi pembayaran otomatis lewat polling tanpa webhook.
 
-Kedua mode tetap berjalan berdampingan dan **dipisah di layar pembeli**: bagian
-**⚡ Bayar Otomatis** hanya berisi metode `paykita`, lalu bagian
-**💳 Bayar Manual** berisi bank/QRIS/e-wallet yang diverifikasi admin. Daftar
-metode di panel admin juga dikelompokkan dengan cara yang sama. `callback_data`
-tetap `pm:<order>:<method>` (SMM) dan `nks:pm:<order>:<method>` (nokos), jadi
-flow manual dan tombol lama tidak berubah.
+Kedua mode tetap berjalan berdampingan dan **dipisah di layar pembeli**. Layar
+pilihan pembayaran hanya memuat dua tombol berurutan:
 
-Panel Admin → **💳 Metode Pembayaran** (tombolnya juga ada di layar
+```
+[ 💳 PEMBAYARAN OTOMATIS ]
+[ 🧾 PEMBAYARAN MANUAL ]
+```
+
+**Pembayaran Otomatis** membuka metode `paykita`: bot langsung membuat QRIS
+dinamis dan mengirim gambarnya lewat `sendPhoto` ke chat (bukan tautan
+browser). Di bawah gambar tampil nama toko, nominal, status, batas waktu, dan
+cara bayar, ditambah tombol **🔄 CEK PEMBAYARAN** dan **❌ BATALKAN PEMBAYARAN**.
+**Pembayaran Manual** membuka bank/QRIS/e-wallet yang diverifikasi admin; bukti
+transfer tetap dikirim ke admin dan pesanan baru diproses setelah disetujui.
+Daftar metode di menu admin juga dikelompokkan dengan cara yang sama.
+`callback_data` baru hanya `pmo:<order>:a|m` (pilih kelompok), `nks:pmo:...`
+untuk nokos, dan `pkc:<order>:<method>` (batalkan pembayaran); flow manual lama
+(`pm:<order>:<method>`, `payproof`, `paydone`, `paycancel`) tidak berubah.
+
+### 10.1 Auto hapus pesan menu
+
+Setiap kali pembeli atau admin berpindah menu, layar baru dikirim lebih dulu,
+lalu pesan layar sebelumnya dihapus. Pengiriman layar untuk satu chat diantrikan
+sehingga hanya ada satu tampilan menu aktif. Bila pesan lama sudah lewat 48 jam
+atau bot tidak punya hak menghapus, kegagalan diabaikan tanpa menghentikan bot.
+
+Pesan sementara (konfirmasi batal, perintah tidak dikenal, info akun, catatan
+pembatalan QRIS) dihapus otomatis setelah **⏱️ Auto Hapus Pesan** di
+**⚙️ Pengaturan Bot** (bawaan 45 detik, `0` = mati). Bukti transfer, struk,
+notifikasi admin, dan data transaksi **tidak** ikut dihapus.
+
+QRIS yang masih aktif tidak dihapus tanpa pembatalan: tombol
+**❌ BATALKAN PEMBAYARAN** memeriksa status ke provider lebih dulu (bila sudah
+dibayar, transaksi diselesaikan, bukan dibatalkan), menutup QRIS di PayKita,
+lalu mengganti tampilan QRIS dengan layar pilihan pembayaran.
+
+Menu Admin → **💳 Metode Pembayaran** (tombolnya juga ada di layar
 **🏦 Rekening Transfer**):
 
 - **📱 Tambah QRIS** — sekali tekan: bot membuat metode QRIS statis bernama
@@ -542,7 +571,7 @@ pembeli diberi tahu untuk menghubungi admin — tidak ada layar QRIS kosong.
 Metode berjenis `paykita` membuat QRIS dinamis dari API
 [PayKita](https://pay.digikita.id) untuk setiap invoice:
 
-1. Panel Admin → **💳 Metode Pembayaran** → **⚡ Tambah QRIS Otomatis**.
+1. Menu Admin → **💳 Metode Pembayaran** → **⚡ Tambah QRIS Otomatis**.
 2. Buka **🔑 PayKita**, isi API key `pk_live_...` dari dashboard PayKita
    (Pengaturan → API Key). Bisa juga lewat `PAYKITA_API_KEY` di `.env`.
    Pesan berisi key dihapus otomatis setelah disimpan.
@@ -569,7 +598,7 @@ Catatan:
 - `PAYKITA_BASE_URL` (bawaan `https://pay.digikita.id/api`) bisa diubah dari
   panel bila endpoint berubah.
 
-- **Batas waktu pembayaran**: Panel Admin → **⚙️ Pengaturan Bot** → **⏰ Batas Bayar** (5–10080 menit).
+- **Batas waktu pembayaran**: Menu Admin → **⚙️ Pengaturan Bot** → **⏰ Batas Bayar** (5–10080 menit).
 - Nominal transfer = total belanja + kode unik 3 digit. Kode unik tetap
   dialokasikan di database walaupun tidak selalu ditampilkan besar-besar.
 
@@ -608,7 +637,7 @@ Pengamanan:
 - Pengiriman provider memakai klaim atomik kedua (`order_status IN ('queued','submission_failed')`).
 - Jika API provider gagal, status menjadi `submission_failed`; admin bisa **🚀 Kirim ke Provider** untuk mencoba lagi (tetap satu kali per percobaan sukses).
 - Setiap transisi status dicatat di `order_status_history` (pelaku, status lama/baru,
-  catatan, waktu) sehingga bot dan panel admin selalu sinkron.
+  catatan, waktu) sehingga bot dan menu admin selalu sinkron.
 
 ## 12. Sistem Harga & Markup
 
@@ -636,7 +665,7 @@ Contoh: harga provider Rp 10.000/1K, markup layanan 5%, markup nominal global Rp
 - pesanan 2.500 unit = 11.250 × 2,5 = **Rp 28.125**
 - modal = 10.000 × 2,5 = Rp 25.000 → keuntungan **Rp 3.125**
 
-Pengaturan tersedia di Panel Admin → **🏷️ Harga & Markup** (global), **📂 Kelola Kategori** (per kategori), **🛍️ Kelola Layanan** (per layanan, termasuk aktif/nonaktif dan reset markup).
+Pengaturan tersedia di Menu Admin → **🏷️ Harga & Markup** (global), **📂 Kelola Kategori** (per kategori), **🛍️ Kelola Layanan** (per layanan, termasuk aktif/nonaktif dan reset markup).
 
 ## 13. Status Pesanan
 
@@ -671,7 +700,7 @@ Pengaturan tersedia di Panel Admin → **🏷️ Harga & Markup** (global), **�
 
 Status provider dinormalisasi otomatis (`In progress` → processing, `Cancelled` → canceled, dll). Pelanggan dapat memperbarui status lewat menu **🔎 Cek Pesanan** → **🔄 Cek Status**; bot juga menyinkronkan otomatis setiap `STATUS_SYNC_INTERVAL` detik.
 
-## 14. Panel Admin
+## 14. Menu Admin
 
 Buka dengan `/admin`. Menu:
 
@@ -704,7 +733,7 @@ Buka dengan `/admin`. Menu:
 
 Semua pengiriman melewati pembatas laju per chat (`utils/throttle.py`): minimal ±1,05 detik antar-pesan ke chat yang sama, sehingga ketukan tombol beruntun tidak memicu HTTP 429. Pesan panjang dipotong dengan `clip_html_text` agar tag/entity HTML tetap valid dan notifikasi tidak hilang karena `BadRequest`.
 
-**Ke channel Telegram (opsional):** pesanan baru, bukti pembayaran masuk, pembayaran berhasil/gagal, pesanan diproses, selesai, gagal, pembelian nomor virtual, dan OTP diterima. Foto bukti transfer dan kode OTP **tidak** dipublikasikan ke channel; struk yang dikirim hanya memuat informasi aman untuk dibagikan. Setiap grup notifikasi bisa dinyalakan/dimatikan dari panel admin.
+**Ke channel Telegram (opsional):** pesanan baru, bukti pembayaran masuk, pembayaran berhasil/gagal, pesanan diproses, selesai, gagal, pembelian nomor virtual, dan OTP diterima. Foto bukti transfer dan kode OTP **tidak** dipublikasikan ke channel; struk yang dikirim hanya memuat informasi aman untuk dibagikan. Setiap grup notifikasi bisa dinyalakan/dimatikan dari menu admin.
 
 ## 16. Database, Transaksi & Backup
 
@@ -725,7 +754,7 @@ Tabel: `users`, `providers`, `categories`, `services`, `payment_methods`,
 - Bukti transfer disimpan sebagai `file_id` Telegram + referensi pesan, pengirim (`sender_id`), nominal, dan waktu; gambar tetap tersedia di chat dan bisa dibuka kembali dari detail pesanan.
 - Struk disimpan di `receipts` (satu baris per transaksi) beserta `file_id` hasil kiriman agar bisa dikirim ulang dari riwayat.
 - **Backup otomatis** setiap `BACKUP_INTERVAL_HOURS` ke `backups/`, menyimpan `BACKUP_KEEP` file terakhir.
-- **Backup manual**: Panel Admin → 💾.
+- **Backup manual**: Menu Admin → 💾.
 - **Restore**:
 
 ```bash
@@ -749,7 +778,7 @@ Selalu hentikan bot sebelum menyalin file database secara manual; gunakan tombol
 
 ## 17. Keamanan
 
-- Token bot & API key hanya di `.env` (tidak pernah dikirim ke pengguna; API key ditampilkan tersamarkan di panel admin).
+- Token bot & API key hanya di `.env` (tidak pernah dikirim ke pengguna; API key ditampilkan tersamarkan di menu admin).
 - Panel admin & semua aksi admin diverifikasi terhadap `ADMIN_IDS` di setiap callback/input.
 - Semua query memakai parameter terikat (anti SQL injection).
 - Input divalidasi: link/username, jumlah (min/max), markup, nominal, harga, URL, JSON config.
@@ -774,7 +803,7 @@ Tersedia pemeriksaan mandiri tanpa Telegram/internet:
 python tools/selfcheck.py
 ```
 
-Hasil pada build ini: **275 pemeriksaan lulus**, mencakup:
+Hasil pada build ini: **286 pemeriksaan lulus**, mencakup:
 
 - perhitungan markup, prioritas markup, harga manual, pembulatan ke atas;
 - validasi link & jumlah;
@@ -798,11 +827,12 @@ Hasil pada build ini: **275 pemeriksaan lulus**, mencakup:
 - pra-verifikasi bukti: nominal yang dicatat admin dari mutasi dibandingkan dengan tagihan berkode (sesuai/kurang/lebih), nominal nol ditolak, pencatatan ditolak setelah lunas, foto bukti yang sama terdeteksi sudah dipakai pesanan SMM **atau** nokos lain (pesanan sendiri tidak dianggap duplikat), bukti tanpa foto ditandai, dan tombol **💵 Catat Nominal Diterima** terpasang di detail pesanan;
 - mode polling menghapus webhook lama lebih dulu agar tidak gagal `409 Conflict`;
 - pesanan berbayar yang macet di `submitting` (SMM) atau `buying` (nokos) karena proses berhenti saat memanggil provider ditandai gagal-kirim setelah 15 menit, admin diberi tahu untuk memeriksa panel provider lebih dulu, tidak ada pengiriman/pembelian ulang otomatis, dan hasil provider yang datang terlambat tetap disimpan agar pesanan tidak dikirim/beli dobel (mekanismenya dipusatkan di `services/recovery.py`);
-- pesanan hasil pemulihan yang ternyata **sudah ada** di provider bisa diisi ID pesanan/nomor-nya dari Panel Admin (tombol **Isi ID Provider** di detail pesanan SMM, **Isi ID Provider** di detail nokos); ID yang tersimpan membuat tombol kirim/beli ulang hilang sehingga pesanan tidak dobel, dengan validasi format, audit log, dan notifikasi pelanggan;
+- pesanan hasil pemulihan yang ternyata **sudah ada** di provider bisa diisi ID pesanan/nomor-nya dari Menu Admin (tombol **Isi ID Provider** di detail pesanan SMM, **Isi ID Provider** di detail nokos); ID yang tersimpan membuat tombol kirim/beli ulang hilang sehingga pesanan tidak dobel, dengan validasi format, audit log, dan notifikasi pelanggan;
 - penghapusan riwayat chat per pengguna/semua **tidak** menghapus pesanan, pembayaran, bukti, atau struk;
-- konsistensi tampilan tombol (bagian `[12b]`): seluruh 342 tombol di `keyboards/` hanya memakai gaya `success`/`primary`/`danger`, tidak ada label yang masih memakai penanda warna 🔵/🟡/🟢/🔴, ketiga warna terpakai sesuai peran, dan tombol netral tetap ada;
+- konsistensi tampilan tombol (bagian `[12b]`): seluruh 356 tombol di `keyboards/` hanya memakai gaya `success`/`primary`/`danger`, tidak ada label yang masih memakai penanda warna 🔵/🟡/🟢/🔴, ketiga warna terpakai sesuai peran, dan tombol netral tetap ada;
 - anti aksi palsu per keyboard (bagian `[12c]`): setiap fungsi di `keyboards/` dipindai dan gagal bila satu keyboard merender `callback_data` yang sama dua kali, sementara cabang `if`/`else` yang saling eksklusif (mis. sakelar layanan Nokos, `return` lebih awal) tidak ikut ditandai;
-- jangkauan pembayaran QRIS (bagian `[12d]`): tombol **💳 Metode Pembayaran** ada di Panel Admin dan layar Rekening Transfer, tombol **📱 Tambah QRIS** tersedia di daftar metode, preset membuat metode `qris` aktif lengkap dengan instruksi, dan menekannya dua kali tidak membuat metode ganda;
+- jangkauan pembayaran QRIS (bagian `[12d]`): tombol **💳 Metode Pembayaran** ada di Menu Admin dan layar Rekening Transfer, tombol **📱 Tambah QRIS** tersedia di daftar metode, preset membuat metode `qris` aktif lengkap dengan instruksi, dan menekannya dua kali tidak membuat metode ganda;
+- pilihan pembayaran (bagian `[12f]`): tombol **💳 PEMBAYARAN OTOMATIS** tampil di atas **🧾 PEMBAYARAN MANUAL** (SMM & nokos), kartu QRIS hanya memuat tombol cek & batal tanpa tautan browser, kata "panel" tidak lagi tampil di label tombol, waktu auto hapus dibaca dengan batas aman, pesan sementara benar-benar dihapus, dan setelah pembayaran dibatalkan transaksi lama ditutup serta QRIS baru bisa dibuat;
 - QRIS otomatis PayKita (bagian `[12e]`): tombol **⚡ Tambah QRIS Otomatis** & **🔑 PayKita** dapat dijangkau dari panel, preset membuat metode `paykita` aktif (idempoten), payload `qris` dirender menjadi PNG (QRIS kosong tidak membuat gambar palsu), transaksi menyimpan nominal/referensi/QRIS dan dipakai ulang selama masih aktif, serta `settle_paid` memverifikasi tepat satu kali, mencatat bukti `qris` dengan nominal PayKita, dan meneruskan pesanan ke provider sekali sebagai aktor sistem;
 
 Selain itu sudah diverifikasi: seluruh file berhasil dikompilasi, semua modul dapat di-import, `build_application()` berhasil mendaftarkan seluruh handler, dan setiap keyboard dapat dirender.
@@ -817,7 +847,7 @@ Selain itu sudah diverifikasi: seluruh file berhasil dikompilasi, semua modul da
 | Peringatan timezone | `pip install tzdata`, lalu set `TIMEZONE=Asia/Jakarta`, restart. |
 | Panel admin tidak bisa dibuka | `ADMIN_IDS` belum diisi / belum restart. Gunakan `/id` untuk melihat ID. |
 | "Belum ada layanan" | Tambahkan provider, tes koneksi, lalu sinkron layanan. |
-| "Format daftar layanan provider tidak dikenali" | Sesuaikan `actions`/`service_fields` di config provider (bagian 9.3). |
+| "Format daftar layanan tidak dikenali" | Sesuaikan `actions`/`service_fields` di config provider (bagian 9.3). |
 | API error 401/403 | API key salah atau IP VPS belum di-whitelist provider. |
 | Harga tidak berubah | Lakukan sinkron layanan; markup admin tidak ditimpa sync. |
 | Pelanggan tidak bisa bayar | Pastikan minimal satu metode pembayaran aktif. |
@@ -852,7 +882,7 @@ memverifikasi pembayaran.
 2. Pilih **negara → layanan → operator**; tersedia tombol 🔍 Cari Produk.
 3. Harga dihitung otomatis: `harga provider (USD) × kurs × (1 + markup)`.
 4. Pelanggan membuat invoice, membayar manual, lalu mengirim foto bukti transfer.
-5. Admin memverifikasi melalui **Panel Admin → 📱 Pesanan Nokos**.
+5. Admin memverifikasi melalui **Menu Admin → 📱 Pesanan Nokos**.
 6. Setelah verifikasi, bot membeli nomor dari provider dan mengirim nomornya ke pelanggan.
 7. Pelanggan menekan **🔄 Cek SMS** (bot juga memantau SMS otomatis tiap 60 detik),
    lalu **✅ Selesai** setelah kode diterima.
@@ -861,12 +891,12 @@ memverifikasi pembayaran.
 
 | Pengaturan | Default | Keterangan |
 |---|---|---|
-| `nokos_enabled` | `1` | Aktif/nonaktif layanan (tombol di panel admin) |
+| `nokos_enabled` | `1` | Aktif/nonaktif layanan (tombol di menu admin) |
 | `nokos_api_key` | kosong | Token API penyedia nomor virtual, bisa juga lewat `.env` `FIVESIM_API_KEY` |
 | `nokos_kurs` | `16000` | Kurs rupiah per 1 USD |
 | `nokos_markup_percent` | `35` | Markup jual di atas modal |
 
-Semua pengaturan di atas dapat diubah dari **Panel Admin → Pengaturan Bot →
+Semua pengaturan di atas dapat diubah dari **Menu Admin → Pengaturan Bot →
 📱 Nokos**. Tombol **🧪 Tes Koneksi Provider** menampilkan saldo akun provider.
 
 > Pastikan saldo akun provider mencukupi. Jika saldo habis atau nomor sedang kosong,
@@ -905,12 +935,12 @@ UNIQUE_CODE_MAX=999
 ```
 
 Nilai rekening di `.env` hanya **bawaan awal**. Setelah bot berjalan, semuanya
-dapat diubah dari panel admin (tersimpan di tabel `settings`, menang atas
+dapat diubah dari menu admin (tersimpan di tabel `settings`, menang atas
 `.env`).
 
-### 21.3 Mengubah rekening dari Panel Admin
+### 21.3 Mengubah rekening dari Menu Admin
 
-**Panel Admin → 🏦 Rekening Transfer**:
+**Menu Admin → 🏦 Rekening Transfer**:
 
 - **🏦 Nama Bank**, **🔢 No. Rekening**, **👤 Nama Pemilik Rekening**;
 - **🔻 Kode Unik Min** / **🔺 Kode Unik Max** (rentang kode unik yang dialokasikan);
@@ -980,7 +1010,7 @@ membuktikan dana benar-benar masuk.
 | 6 | Tombol "Saya sudah bayar" tanpa foto bukti | status `awaiting_verification`, **bukan** lunas |
 | 7 | Metode dinonaktifkan admin | hilang dari daftar metode pembeli |
 
-Uji otomatis: `python tools/selfcheck.py` (275 pemeriksaan, termasuk alokasi
+Uji otomatis: `python tools/selfcheck.py` (286 pemeriksaan, termasuk alokasi
 kode unik dan anti-duplikasi verifikasi).
 
 ### 21.7 Batasan jujur
@@ -1035,7 +1065,7 @@ Jika pembeli **belum pernah menekan `/start`**, foto struk tidak bisa dikirim Te
 ### 22.2a Konfigurasi struk di `.env`
 
 ```
-STORE_NAME=PENELSSMSTORE      # nama pada struk (kosong = nama bot di panel admin)
+STORE_NAME=PENELSSMSTORE      # nama pada struk (kosong = nama bot di menu admin)
 ACCENT_COLOR=#7C5CFC          # warna aksen struk
 RECEIPT_FONT=DejaVuSans.ttf   # font TrueType
 RECEIPT_WATERMARK=@ownerakszyn # watermark tipis di seluruh gambar (kosong = mati)
@@ -1064,7 +1094,7 @@ dibuat (…)`.
 
 #### Membuat struk untuk transaksi lama
 
-Transaksi yang sudah `paid` + `completed` **sebelum** fitur struk aktif tidak punya baris `receipts`. Panel Admin → **🧾 Buat Struk Transaksi Lama** menampilkan jumlah transaksi tersebut, lalu tombol konfirmasi membuat struknya (maksimal 50 per sekali jalan; tekan lagi bila masih ada sisa).
+Transaksi yang sudah `paid` + `completed` **sebelum** fitur struk aktif tidak punya baris `receipts`. Menu Admin → **🧾 Buat Struk Transaksi Lama** menampilkan jumlah transaksi tersebut, lalu tombol konfirmasi membuat struknya (maksimal 50 per sekali jalan; tekan lagi bila masih ada sisa).
 
 Mekanisme ini aman dijalankan berulang:
 
@@ -1075,7 +1105,7 @@ Mekanisme ini aman dijalankan berulang:
 
 ### 22.3 Mengatur channel Telegram
 
-Panel Admin → **📢 Pengaturan Channel Telegram**:
+Menu Admin → **📢 Pengaturan Channel Telegram**:
 
 | Fitur | Tombol |
 |---|---|
@@ -1123,7 +1153,7 @@ Notifikasi pembayaran memakai kunci idempoten (`processed_events`) sehingga tida
 
 ### 22.5 Kelola riwayat chat
 
-Panel Admin → **🧹 Kelola Chat Bot** menampilkan jumlah pesan tersimpan, jumlah pengguna, dan rentang waktunya. Tersedia:
+Menu Admin → **🧹 Kelola Chat Bot** menampilkan jumlah pesan tersimpan, jumlah pengguna, dan rentang waktunya. Tersedia:
 
 - **🗑️ Hapus Chat Pengguna** — masukkan Telegram ID atau `@username`; bot menampilkan jumlah pesan yang akan dihapus, meminta konfirmasi, lalu menghapus pesan bot sendiri di Telegram secara **massal** (`delete_messages`, 100 pesan per panggilan) untuk pengguna itu sebelum mengosongkan riwayatnya di database, dan melaporkan berhasil/gagal beserta alasannya.
 - **🧹 Bersihkan Riwayat Chat** — pilih 7/30/90 hari; bot menampilkan jumlah pesan yang akan dihapus dan meminta konfirmasi, lalu menghapus pesan bot yang lebih lama dari batas itu di Telegram secara **massal** (`delete_messages`, 100 pesan per panggilan) untuk pengguna terdampak sebelum mengosongkan baris lama di database, dan melaporkan berhasil/gagal beserta alasannya.
@@ -1164,11 +1194,11 @@ Yang dicatat adalah pesan masuk pengguna, layar/menu bot (dengan `message_id` bi
 10. Hapus semua riwayat → backup dibuat, pesan bot yang tercatat dicoba dihapus di Telegram **untuk semua pengguna**, laporan berhasil/gagal tampil, `orders/payments/receipts` tidak berubah.
 11. Dari akun pelanggan, buka 🧹 Hapus Riwayat Chat Saya → konfirmasi, pesan bot di chat itu dicoba dihapus, laporan tampil, dan riwayat pengguna lain tidak berubah.
 12. Panggil ulang verifikasi/struk → tidak ada pesan atau struk kedua.
-13. Panel Admin → 🧾 Buat Struk Transaksi Lama → struk transaksi lama dibuat, tombol yang sama ditekan dua kali tidak menambah struk.
+13. Menu Admin → 🧾 Buat Struk Transaksi Lama → struk transaksi lama dibuat, tombol yang sama ditekan dua kali tidak menambah struk.
 
 ### 22.8 Batasan yang jujur
 
-- Uji langsung ke Telegram/provider nokos membutuhkan token bot, API key provider, rekening nyata, dan channel sungguhan; lingkungan pengembangan ini memverifikasi lewat `python tools/selfcheck.py` (275 pemeriksaan), skrip integrasi DB, dan objek keyboard, bukan aplikasi Telegram asli. Panggilan API PayKita diuji dengan klien palsu — transaksi LIVE sungguhan membutuhkan API key dan QRIS merchant aktif.
+- Uji langsung ke Telegram/provider nokos membutuhkan token bot, API key provider, rekening nyata, dan channel sungguhan; lingkungan pengembangan ini memverifikasi lewat `python tools/selfcheck.py` (286 pemeriksaan), skrip integrasi DB, dan objek keyboard, bukan aplikasi Telegram asli. Panggilan API PayKita diuji dengan klien palsu — transaksi LIVE sungguhan membutuhkan API key dan QRIS merchant aktif.
 - Semua pembayaran diverifikasi manual oleh admin. Bot tidak membaca mutasi rekening bank, jadi admin harus mencocokkan nominal bukti dengan mutasi rekening sungguhan sebelum menekan Verifikasi. Jangan pernah menganggap screenshot sebagai bukti lunas.
 - Telegram membatasi penghapusan pesan bot (48 jam). Pesan yang lebih lama tetap ada di chat pengguna meski baris database-nya sudah dihapus.
 - Perubahan channel hanya berlaku untuk transaksi **berikutnya**; struk lama yang sudah ditandai `skipped` tidak dikirim ulang ke channel baru.

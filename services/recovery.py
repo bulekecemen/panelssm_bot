@@ -8,8 +8,8 @@ supaya hanya satu proses yang berhasil, catat audit, lalu beri tahu admin dan
 channel.
 
 TIDAK ada pengiriman/beli ulang otomatis: provider mungkin sudah menerima
-pesanan pertama. Admin harus memeriksa panel provider lebih dulu dan, bila
-pesanan ternyata sudah ada, mengisi ID provider lewat Panel Admin agar pesanan
+pesanan pertama. Admin harus memeriksa dashboard provider lebih dulu dan, bila
+pesanan ternyata sudah ada, mengisi ID provider lewat Menu Admin agar pesanan
 tidak dikirim ulang.
 """
 

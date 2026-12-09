@@ -34,12 +34,12 @@ async def sync_provider_services(db: Database, provider_id: int) -> "dict[str, A
 
     provider = await db.fetchone("SELECT * FROM providers WHERE id = ?", (provider_id,))
     if not provider:
-        raise ProviderError("Provider tidak ditemukan.")
+        raise ProviderError("API SMM tidak ditemukan.")
 
     adapter = get_adapter(provider)
     raw_services = await adapter.fetch_services()
     if not raw_services:
-        raise ProviderError("Provider tidak mengembalikan layanan.")
+        raise ProviderError("API SMM tidak mengembalikan layanan.")
 
     stamp = utc_iso()
     created = 0

@@ -70,6 +70,10 @@ SETTING_HINTS = {
     "bank_account_holder": "Kirim nama pemilik rekening persis seperti di buku tabungan.",
     "unique_code_min": "Kirim batas bawah kode unik 3 digit (1 - 999).",
     "unique_code_max": "Kirim batas atas kode unik 3 digit (1 - 999, harus di atas batas bawah).",
+    "notice_autodelete_seconds": (
+        "Kirim lama tampil pesan sementara dalam detik (0 = jangan hapus "
+        "otomatis, 5 - 600)."
+    ),
 }
 
 KIND_LABELS = {
@@ -333,11 +337,11 @@ async def _show_dashboard(
     settings = await db.get_settings()
     warnings: "list[str]" = []
     if not data["providers"]:
-        warnings.append("⚠️ Belum ada API provider aktif — buka 🔌 API Provider.")
+        warnings.append("⚠️ Belum ada API SMM aktif — buka 🔌 API SMM.")
     if not data["methods"]:
         warnings.append("⚠️ Belum ada metode pembayaran aktif — buka 💳 Metode Pembayaran.")
     if not data["services_active"]:
-        warnings.append("ℹ️ Belum ada layanan aktif — lakukan sinkronisasi provider.")
+        warnings.append("ℹ️ Belum ada layanan aktif — lakukan sinkronisasi layanan.")
 
     text = (
         f"📊 <b>Dashboard {esc(settings.get('bot_name'))}</b>\n\n"
@@ -351,7 +355,7 @@ async def _show_dashboard(
         f"🛍️ Layanan Aktif: <b>{data['services_active']}</b>"
         f" (total {data['services_total']})\n"
         f"📂 Kategori: <b>{data['categories']}</b>\n"
-        f"🔌 Provider Aktif: <b>{data['providers']}</b>\n"
+        f"🔌 API SMM Aktif: <b>{data['providers']}</b>\n"
         f"💳 Metode Pembayaran: <b>{data['methods']}</b>\n"
     )
     if warnings:
@@ -438,7 +442,7 @@ async def _show_report(
         f"👥 Pengguna baru: <b>{data['new_users']}</b>",
         "",
         f"💰 Total pendapatan: <b>{format_rupiah(data['revenue'])}</b>",
-        f"🧮 Modal provider: {format_rupiah(data['cost'])}",
+        f"🧮 Modal: {format_rupiah(data['cost'])}",
         f"📈 Keuntungan bersih: <b>{format_rupiah(data['profit'])}</b>",
         f"📊 Rata-rata transaksi: {format_rupiah(data['average'])}",
     ]
@@ -549,13 +553,13 @@ async def _show_order(
         f"Pelanggan: {esc(order.get('user_name') or '-')} "
         f"(@{esc(order.get('user_username') or '-')}) — <code>{order['user_telegram_id']}</code>",
         f"Layanan: {esc(order['service_name'])}",
-        f"ID Layanan Provider: <code>{esc(order['provider_service_id'])}</code>",
-        f"Provider: {esc(order.get('provider_name') or '-')}",
+        f"ID Layanan: <code>{esc(order['provider_service_id'])}</code>",
+        f"Sumber: {esc(order.get('provider_name') or '-')}",
         f"Target: {esc(order['target'])}",
         f"Jumlah: {int(order['quantity']):,}".replace(",", ".")
         + f"\nHarga Jual / 1K: {format_price(order['unit_price'])}",
         f"Total: <b>{format_rupiah(order['total_price'])}</b>",
-        f"Modal Provider: {format_rupiah(order['provider_cost'])}",
+        f"Modal: {format_rupiah(order['provider_cost'])}",
         f"Keuntungan: <b>{format_rupiah(profit)}</b>",
         "",
         f"Status Pembayaran: <b>{order_service.payment_label(order['payment_status'])}</b>",
@@ -566,11 +570,11 @@ async def _show_order(
     if order.get("paid_at"):
         lines.append(f"Dibayar: {fmt_dt(order['paid_at'])}")
     if order.get("provider_order_id"):
-        lines.append(f"ID Provider: <code>{esc(order['provider_order_id'])}</code>")
+        lines.append(f"ID Pesanan: <code>{esc(order['provider_order_id'])}</code>")
     if order.get("submitted_at"):
         lines.append(f"Dikirim: {fmt_dt(order['submitted_at'])}")
     if order.get("provider_message"):
-        lines.append(f"Pesan Provider: {helpers.clip_html(order['provider_message'], 200)}")
+        lines.append(f"Pesan Sistem: {helpers.clip_html(order['provider_message'], 200)}")
     if order.get("admin_note"):
         lines.append(f"Catatan Admin: {helpers.clip_html(order['admin_note'], 200)}")
     if payments:
@@ -753,11 +757,11 @@ async def _show_service(
     text = (
         "🛍️ <b>Detail Layanan</b>\n\n"
         f"Nama: <b>{esc(service['name'])}</b>\n"
-        f"ID Provider: <code>{esc(service['provider_service_id'])}</code>\n"
+        f"ID Layanan: <code>{esc(service['provider_service_id'])}</code>\n"
         f"Kategori: {esc(service.get('category_name') or '-')}\n"
-        f"Provider ID: {service['provider_id']}\n"
+        f"ID API SMM: {service['provider_id']}\n"
         f"Tipe: {esc(service.get('type') or '-')}\n"
-        f"Harga Provider / 1K: {format_price(service['provider_rate'])}\n"
+        f"Harga Modal / 1K: {format_price(service['provider_rate'])}\n"
         f"Harga Jual / 1K: <b>{format_price(unit)}</b>\n"
         f"Markup Aktif: {percent}% + {format_rupiah(fixed)}\n"
         f"Markup Layanan: {service.get('markup_percent') or '-'}% / "
@@ -804,7 +808,7 @@ async def _show_categories(
         "FROM categories c ORDER BY c.sort_order ASC, c.name COLLATE NOCASE ASC"
     )
     if not rows:
-        text = "📂 <b>Kelola Kategori</b>\n\nBelum ada kategori. Sinkronkan provider terlebih dahulu."
+        text = "📂 <b>Kelola Kategori</b>\n\nBelum ada kategori. Sinkronkan layanan terlebih dahulu."
         await helpers.render(update.callback_query, text, admin_kb.back_admin("adm:prov"))
         return
     pages = max(1, math.ceil(len(rows) / PER_PAGE))
@@ -840,7 +844,7 @@ async def _show_category(
     text = (
         "📂 <b>Detail Kategori</b>\n\n"
         f"Nama: <b>{esc(category['name'])}</b>\n"
-        f"Provider: {esc(category.get('provider_name') or '-')}\n"
+        f"Sumber: {esc(category.get('provider_name') or '-')}\n"
         f"Jumlah Layanan: {int(category['total'])} "
         f"(aktif {int(category['active'])})\n"
         f"Markup Persen: {category.get('markup_percent') or '— global —'}\n"
@@ -900,7 +904,7 @@ async def _show_pricing(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         "2. Markup layanan\n"
         "3. Markup kategori\n"
         "4. Markup global\n\n"
-        "Rumus: harga jual = harga provider × (1 + persen/100) + nominal.\n"
+        "Rumus: harga jual = harga modal × (1 + persen/100) + nominal.\n"
         "Total pesanan = harga jual ÷ 1000 × jumlah (dibulatkan ke atas)."
     )
     await helpers.render(update.callback_query, text, admin_kb.pricing_menu())
@@ -914,22 +918,22 @@ async def _show_providers(
     rows = await db.fetchall("SELECT * FROM providers ORDER BY id ASC")
     if not rows:
         text = (
-            "🔌 <b>API Provider</b>\n\n"
-            "Belum ada provider. Tekan ➕ Tambah Provider untuk menambahkan API SMM Panel."
+            "🔌 <b>API SMM</b>\n\n"
+            "Belum ada API SMM. Tekan ➕ Tambah API SMM untuk menambahkan sumber layanan."
         )
         await helpers.render(update.callback_query, text, admin_kb.providers_list([], 0, 1))
         return
     pages = max(1, math.ceil(len(rows) / PER_PAGE))
     page = max(0, min(page, pages - 1))
     page_rows = rows[page * PER_PAGE : (page + 1) * PER_PAGE]
-    lines = ["🔌 <b>API Provider</b>", f"Total: {len(rows)} provider", ""]
+    lines = ["🔌 <b>API SMM</b>", f"Total: {len(rows)} sumber", ""]
     for row in rows:
         lines.append(
             f"{'🟢' if row['is_active'] else '🔴'} {esc(row['name'])}"
             + (" ⭐" if row["is_default"] else "")
         )
     lines.append("")
-    lines.append("Pilih provider untuk tes koneksi, sinkron layanan, atau ubah konfigurasi.")
+    lines.append("Pilih API SMM untuk tes koneksi, sinkron layanan, atau ubah konfigurasi.")
     await helpers.render(
         update.callback_query, "\n".join(lines), admin_kb.providers_list(page_rows, page, pages)
     )
@@ -942,14 +946,14 @@ async def _show_provider(
     provider = await db.fetchone("SELECT * FROM providers WHERE id = ?", (provider_id,))
     if not provider:
         await helpers.render(
-            update.callback_query, "Provider tidak ditemukan.", admin_kb.back_admin("adm:prov")
+            update.callback_query, "API SMM tidak ditemukan.", admin_kb.back_admin("adm:prov")
         )
         return
     service_count = await db.scalar(
         "SELECT COUNT(*) FROM services WHERE provider_id = ?", (provider_id,), default=0
     )
     text = (
-        "🔌 <b>Detail Provider</b>\n\n"
+        "🔌 <b>Detail API SMM</b>\n\n"
         f"Nama: <b>{esc(provider['name'])}</b>\n"
         f"Adapter: {esc(provider['adapter'])}\n"
         f"API URL: <code>{esc(provider['api_url'])}</code>\n"
@@ -972,7 +976,7 @@ async def _test_provider(
     provider = await db.fetchone("SELECT * FROM providers WHERE id = ?", (provider_id,))
     if not provider:
         await helpers.render(
-            update.callback_query, "Provider tidak ditemukan.", admin_kb.back_admin("adm:prov")
+            update.callback_query, "API SMM tidak ditemukan.", admin_kb.back_admin("adm:prov")
         )
         return
     adapter = get_adapter(provider)
@@ -981,7 +985,7 @@ async def _test_provider(
     except ProviderError as exc:
         report = {"ok": False, "balance_error": str(exc)}
 
-    lines = ["🧪 <b>Hasil Tes Koneksi</b>", f"Provider: {esc(provider['name'])}", ""]
+    lines = ["🧪 <b>Hasil Tes Koneksi</b>", f"Nama: {esc(provider['name'])}", ""]
     if report.get("services") is not None:
         lines.append(f"✅ Layanan terbaca: {report['services']}")
     if report.get("services_error"):
@@ -1002,7 +1006,7 @@ async def _test_provider(
     await helpers.render(
         update.callback_query,
         "\n".join(lines),
-        admin_kb.back_admin(f"adm:prov:d:{provider_id}", "⬅️ Detail Provider"),
+        admin_kb.back_admin(f"adm:prov:d:{provider_id}", "⬅️ Detail API SMM"),
     )
 
 
@@ -1016,7 +1020,7 @@ async def _sync_provider(
         await helpers.render(
             update.callback_query,
             f"❌ Sinkronisasi gagal: {esc(exc)}",
-            admin_kb.back_admin(f"adm:prov:d:{provider_id}", "⬅️ Detail Provider"),
+            admin_kb.back_admin(f"adm:prov:d:{provider_id}", "⬅️ Detail API SMM"),
         )
         return
     await db.audit(
@@ -1033,7 +1037,7 @@ async def _sync_provider(
     await helpers.render(
         update.callback_query,
         text,
-        admin_kb.back_admin(f"adm:prov:d:{provider_id}", "⬅️ Detail Provider"),
+        admin_kb.back_admin(f"adm:prov:d:{provider_id}", "⬅️ Detail API SMM"),
     )
 
 
@@ -1044,7 +1048,7 @@ async def _provider_balance(
     provider = await db.fetchone("SELECT * FROM providers WHERE id = ?", (provider_id,))
     if not provider:
         await helpers.render(
-            update.callback_query, "Provider tidak ditemukan.", admin_kb.back_admin("adm:prov")
+            update.callback_query, "API SMM tidak ditemukan.", admin_kb.back_admin("adm:prov")
         )
         return
     adapter = get_adapter(provider)
@@ -1054,7 +1058,7 @@ async def _provider_balance(
         await helpers.render(
             update.callback_query,
             f"❌ Gagal mengambil saldo: {esc(exc)}",
-            admin_kb.back_admin(f"adm:prov:d:{provider_id}", "⬅️ Detail Provider"),
+            admin_kb.back_admin(f"adm:prov:d:{provider_id}", "⬅️ Detail API SMM"),
         )
         return
     await db.execute(
@@ -1063,10 +1067,10 @@ async def _provider_balance(
     )
     await helpers.render(
         update.callback_query,
-        f"💰 <b>Saldo Provider</b>\n\n"
-        f"Provider: {esc(provider['name'])}\n"
+        f"💰 <b>Saldo API SMM</b>\n\n"
+        f"Nama: {esc(provider['name'])}\n"
         f"Saldo: <b>{format_rupiah(info['balance'])}</b> {esc(info.get('currency') or '')}",
-        admin_kb.back_admin(f"adm:prov:d:{provider_id}", "⬅️ Detail Provider"),
+        admin_kb.back_admin(f"adm:prov:d:{provider_id}", "⬅️ Detail API SMM"),
     )
 
 
@@ -1450,7 +1454,10 @@ async def _show_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         f"👤 Atas Nama: <b>{esc(bank['account_holder'] or 'Belum diisi')}</b>\n"
         f"➕ Kode Unik: <b>{bank['code_min']}-{bank['code_max']}</b>\n"
         f"⏰ Batas Bayar: <b>{bank['expire_minutes']} menit</b>\n"
-        f"🔄 Interval Sinkron Status: <b>{esc(settings.get('status_sync_interval'))} detik</b>\n\n"
+        f"🔄 Interval Sinkron Status: <b>{esc(settings.get('status_sync_interval'))} detik</b>\n"
+        f"⏱️ Auto Hapus Pesan: <b>"
+        f"{helpers.auto_delete_seconds(settings) or 'Mati'}"
+        f"{' detik' if helpers.auto_delete_seconds(settings) else ''}</b>\n\n"
         f"📝 Info Toko:\n<pre>{esc(helpers.clip(settings.get('store_info'), 400))}</pre>\n\n"
         f"📖 Panduan:\n<pre>{esc(helpers.clip(settings.get('guide_text'), 500))}</pre>"
     )
@@ -1542,7 +1549,7 @@ async def _show_receipt_backfill(
 async def cb_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     if not is_admin(update.effective_user.id if update.effective_user else None):
-        await helpers.safe_answer(query, "Akses ditolak. Panel ini hanya untuk admin.", True)
+        await helpers.safe_answer(query, "Akses ditolak. Menu ini hanya untuk admin.", True)
         return
     await helpers.safe_answer(query)
     context.user_data.pop("admin_input", None)
@@ -1755,8 +1762,8 @@ async def _route(
         context.user_data["state"] = "admin_input"
         await helpers.render(
             update.callback_query,
-            "🔵 <b>Isi ID Pesanan Provider</b>\n\n"
-            "Pakai aksi ini bila pesanan ternyata SUDAH ada di panel provider "
+            "🔵 <b>Isi ID Pesanan</b>\n\n"
+            "Pakai aksi ini bila pesanan ternyata SUDAH ada di dashboard provider "
             "(hasil pemulihan pesanan macet). ID yang disimpan membuat pesanan "
             "tidak bisa dikirim ulang, jadi tidak terjadi pesanan dobel.\n\n"
             "Kirim ID pesanan provider, contoh: <code>12345678</code>.\n"
@@ -1879,7 +1886,7 @@ async def _route(
             f"Pesan akan dikirim ke <b>{count}</b> pengguna aktif.\n\n"
             "Kirim teks pesan sekarang (boleh memakai HTML dasar: <b>, <i>, <code>).\n"
             "Broadcast diproses di latar belakang, jadi kamu tetap bisa memakai "
-            "panel admin sambil menunggu.",
+            "menu admin sambil menunggu.",
             admin_kb.back_admin(),
         )
         return
@@ -2010,7 +2017,7 @@ async def _route_services(
         context.user_data["state"] = "admin_input"
         await helpers.render(
             update.callback_query,
-            "🔍 Kirim kata kunci untuk mencari layanan (nama atau ID provider).",
+            "🔍 Kirim kata kunci untuk mencari layanan (nama atau ID layanan).",
             admin_kb.back_admin("adm:svc:0:all"),
         )
         return
@@ -2118,11 +2125,11 @@ async def _show_key_picker(
     label = "API Key" if kind == "key" else "Secret Key"
     text = (
         f"🔑 <b>Tambah/Perbarui {label}</b>\n\n"
-        "Pilih provider di bawah, lalu kirim nilainya sebagai pesan biasa. "
+        "Pilih API SMM di bawah, lalu kirim nilainya sebagai pesan biasa. "
         "Pesan berisi kunci akan dihapus otomatis setelah disimpan."
     )
     if not rows:
-        text += "\n\nBelum ada provider. Tambahkan provider dulu lewat tombol ➕ Tambah Provider."
+        text += "\n\nBelum ada API SMM. Tambahkan dulu lewat tombol ➕ Tambah API SMM."
     await helpers.render(
         update.callback_query, text, admin_kb.provider_key_picker(rows, kind)
     )
@@ -2143,21 +2150,21 @@ async def _route_providers(
         context.user_data["state"] = "admin_input"
         await helpers.render(
             update.callback_query,
-            "➕ <b>Tambah Provider</b>\n\n"
-            "Pintasan PusatPanelSMM — cukup kirim API Key dan Secret Key:\n"
+            "➕ <b>Tambah API SMM</b>\n\n"
+            "Pintasan API SMM bawaan — cukup kirim API Key dan Secret Key:\n"
             "<code>API_KEY|SECRET_KEY</code>\n"
             "(nama, URL, dan adapter diisi otomatis)\n\n"
-            "Format lengkap (provider lain):\n"
+            "Format lengkap (API SMM lain):\n"
             "<code>Nama|URL|API_KEY|SECRET_KEY|adapter|config_json</code>\n\n"
-            "• SECRET_KEY hanya untuk provider yang memerlukannya (PusatPanelSMM).\n"
+            "• SECRET_KEY hanya untuk API SMM yang memerlukannya.\n"
             "• adapter opsional: <code>standard</code>, <code>perfectpanel</code>, "
-            "<code>pusatpanel</code>, <code>custom</code>.\n"
-            "• URL pusatpanelsmm.com otomatis memakai adapter <code>pusatpanel</code>.\n"
+            "atau <code>custom</code>.\n"
+            "• URL <code>pusatpanelsmm.com</code> otomatis memakai adapter bawaan.\n"
             "• config_json opsional, contoh:\n"
             '<code>{"actions": {"services": "services", "add": "order"}}</code>\n\n'
-            "Contoh PusatPanelSMM:\n"
-            "<code>PusatPanel|https://pusatpanelsmm.com/api/json.php|API_KEY|SECRET_KEY|pusatpanel</code>\n\n"
-            "Contoh minimal:\n<code>TokoPanel|https://panel.com/api/v2|abc123</code>",
+            "Contoh API SMM bawaan:\n"
+            "<code>SMMUtama|https://pusatpanelsmm.com/api/json.php|API_KEY|SECRET_KEY|pusatpanel</code>\n\n"
+            "Contoh minimal:\n<code>TokoSMM|https://smm.com/api/v2|abc123</code>",
             admin_kb.back_admin("adm:prov"),
         )
         return
@@ -2186,20 +2193,20 @@ async def _route_providers(
         return
     if action in ("url", "key", "secret", "cfg"):
         kind_map = {
-            "url": ("provider_url", "Kirim URL API provider (https://...)."),
+            "url": ("provider_url", "Kirim URL API SMM (https://...)."),
             "key": (
                 "provider_key",
-                "Kirim API Key provider yang baru. Pesan berisi kunci akan "
+                "Kirim API Key yang baru. Pesan berisi kunci akan "
                 "dihapus otomatis setelah disimpan.",
             ),
             "secret": (
                 "provider_secret",
-                "Kirim SECRET KEY provider yang baru. Pesan berisi kunci akan "
+                "Kirim SECRET KEY yang baru. Pesan berisi kunci akan "
                 "dihapus otomatis setelah disimpan.",
             ),
             "cfg": (
                 "provider_config",
-                "Kirim nama adapter saja (<code>standard</code> / <code>pusatpanel</code>) "
+                "Kirim nama adapter saja (<code>standard</code> / <code>perfectpanel</code>) "
                 "atau JSON config lengkap.",
             ),
         }
@@ -2208,8 +2215,8 @@ async def _route_providers(
         context.user_data["state"] = "admin_input"
         await helpers.render(
             update.callback_query,
-            f"✏️ <b>Ubah Provider</b>\n\n{hint}",
-            admin_kb.back_admin(f"adm:prov:d:{provider_id}", "⬅️ Detail Provider"),
+            f"✏️ <b>Ubah API SMM</b>\n\n{hint}",
+            admin_kb.back_admin(f"adm:prov:d:{provider_id}", "⬅️ Detail API SMM"),
         )
         return
     if action == "def":
@@ -2496,14 +2503,14 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         config_raw = "{}"
         if len(parts) == 1:
             await fail(
-                "Format salah. Untuk PusatPanelSMM cukup: API_KEY|SECRET_KEY\n"
-                "Untuk provider lain: Nama|URL|API_KEY|SECRET_KEY|adapter|config_json",
+                "Format salah. Untuk API SMM bawaan cukup: API_KEY|SECRET_KEY\n"
+                "Untuk API SMM lain: Nama|URL|API_KEY|SECRET_KEY|adapter|config_json",
                 admin_kb.back_admin("adm:prov"),
             )
             return True
         if len(parts) == 2:
             # Pintasan PusatPanelSMM: cukup API key + secret key.
-            name, url, api_key = "PusatPanel", PUSATPANEL_URL, parts[0]
+            name, url, api_key = "SMMUtama", PUSATPANEL_URL, parts[0]
             api_secret, adapter = parts[1], "pusatpanel"
         else:
             name, url, api_key = parts[0], parts[1], parts[2]
@@ -2524,7 +2531,7 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             if not adapter:
                 adapter = _detect_adapter(url)
         if not name or len(name) > 80:
-            await fail("Nama provider tidak valid.")
+            await fail("Nama API SMM tidak valid.")
             return True
         if not _valid_url(url):
             await fail("URL API tidak valid (harus http:// atau https://).")
@@ -2539,8 +2546,8 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             return True
         if adapter == "pusatpanel" and len(api_secret) < 4:
             await fail(
-                "Adapter PusatPanelSMM membutuhkan SECRET KEY.\n"
-                "Format: Nama|URL|API_KEY|SECRET_KEY|pusatpanel"
+                "Adapter API SMM bawaan membutuhkan SECRET KEY.\n"
+                "Format: Nama|URL|API_KEY|SECRET_KEY|adapter"
             )
             return True
         try:
@@ -2568,7 +2575,7 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             ),
         )
         await done(
-            "Provider ditambahkan. Lakukan Tes Koneksi lalu Sinkron Layanan.",
+            "API SMM ditambahkan. Lakukan Tes Koneksi lalu Sinkron Layanan.",
             admin_kb.back_admin("adm:prov"),
         )
         return True
@@ -2579,7 +2586,7 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             "SELECT * FROM providers WHERE id = ?", (provider_id,)
         )
         if not provider:
-            await fail("Provider tidak ditemukan.")
+            await fail("API SMM tidak ditemukan.")
             return True
         if kind == "provider_url":
             if not _valid_url(text):
@@ -2603,7 +2610,7 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                 update,
                 context,
                 f"{label} provider",
-                admin_kb.back_admin(f"adm:prov:d:{provider_id}", "⬅️ Detail Provider"),
+                admin_kb.back_admin(f"adm:prov:d:{provider_id}", "⬅️ Detail API SMM"),
             )
             return True
         else:
@@ -2636,7 +2643,7 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                 )
             message = "Konfigurasi provider diperbarui."
         await done(
-            message, admin_kb.back_admin(f"adm:prov:d:{provider_id}", "⬅️ Detail Provider")
+            message, admin_kb.back_admin(f"adm:prov:d:{provider_id}", "⬅️ Detail API SMM")
         )
         return True
 
@@ -2925,6 +2932,15 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                 await fail("Nama pemilik rekening harus 2 - 80 karakter.")
                 return True
             await db.set_setting(key, text)
+        elif key == "notice_autodelete_seconds":
+            if not text.isdigit():
+                await fail("Auto hapus harus angka bulat 0 - 600 detik.")
+                return True
+            value = int(text)
+            if value < 0 or value > 600:
+                await fail("Auto hapus harus angka 0 - 600 detik (0 = mati).")
+                return True
+            await db.set_setting(key, str(value))
         elif key == "status_sync_interval":
             value = validators.parse_positive_int(text, 60, 86400)
             if value is None:

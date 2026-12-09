@@ -6,7 +6,7 @@ Alur inti:
    hanya dipakai satu order aktif, sehingga nominal ``total + kode`` unik.
 2. Pembeli mentransfer **manual** ke rekening toko, lalu mengirim foto bukti
    lewat bot atau menekan tombol "Saya sudah transfer".
-3. Admin memeriksa bukti tersebut di Panel Admin dan memutuskan
+3. Admin memeriksa bukti tersebut di Menu Admin dan memutuskan
    verifikasi/tolak. Tidak ada pencocokan mutasi rekening otomatis, sehingga
    status lunas selalu berasal dari keputusan admin.
 
@@ -42,7 +42,7 @@ def _int_setting(
 
 
 def bank_config(settings: Mapping[str, Any]) -> dict[str, Any]:
-    """Rekening tujuan & aturan kode unik (dapat diubah dari panel admin)."""
+    """Rekening tujuan & aturan kode unik (dapat diubah dari menu admin)."""
 
     name = str(settings.get("bank_name") or BANK_NAME or "BCA").strip() or "BCA"
     number = str(

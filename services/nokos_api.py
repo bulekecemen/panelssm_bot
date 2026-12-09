@@ -79,7 +79,7 @@ class NokosProviderClient:
     ) -> Any:
         if auth and not self.api_key:
             raise NokosError(
-                "API key provider belum diatur. Buka Panel Admin → Nokos untuk mengisinya."
+                "API key provider belum diatur. Buka Menu Admin → Nokos untuk mengisinya."
             )
 
         url = f"{self.base_url}/{path.lstrip('/')}"
@@ -96,7 +96,7 @@ class NokosProviderClient:
             ) as client:
                 response = await client.get(url, params=params or None, headers=headers)
         except httpx.TimeoutException as exc:
-            raise NokosError("Provider tidak merespons (timeout).") from exc
+            raise NokosError("Sistem tidak merespons (timeout).") from exc
         except httpx.HTTPError as exc:
             raise NokosError(f"Gagal menghubungi provider: {exc}") from exc
 
@@ -104,7 +104,7 @@ class NokosProviderClient:
         if response.status_code >= 400:
             raise NokosError(self._status_error(response.status_code, text))
         if not text:
-            raise NokosError("Provider membalas dengan respons kosong.")
+            raise NokosError("Sistem membalas dengan respons kosong.")
 
         try:
             return response.json()
@@ -116,25 +116,25 @@ class NokosProviderClient:
         if status_code == 401:
             return "API key provider tidak valid atau sudah kedaluwarsa."
         if status_code == 404:
-            return friendly_error(text) if text else "Data tidak ditemukan di provider."
+            return friendly_error(text) if text else "Data tidak ditemukan."
         if status_code == 429:
-            return "Terlalu banyak permintaan ke provider. Coba lagi beberapa saat."
+            return "Terlalu banyak permintaan. Coba lagi beberapa saat."
         if status_code == 503:
-            return "Provider sedang sibuk. Coba lagi beberapa saat."
-        return friendly_error(text) or f"Provider membalas HTTP {status_code}."
+            return "Sistem sedang sibuk. Coba lagi beberapa saat."
+        return friendly_error(text) or f"Sistem membalas HTTP {status_code}."
 
     # --------------------------------------------------------------- profil
     async def profile(self) -> "dict[str, Any]":
         data = await self._request("user/profile", auth=True)
         if not isinstance(data, dict):
-            raise NokosError("Format profil provider tidak dikenali.")
+            raise NokosError("Format profil tidak dikenali.")
         return data
 
     # -------------------------------------------------------------- katalog
     async def countries(self) -> "dict[str, Any]":
         data = await self._request("guest/countries")
         if not isinstance(data, dict):
-            raise NokosError("Format daftar negara provider tidak dikenali.")
+            raise NokosError("Format daftar negara tidak dikenali.")
         return data
 
     async def products(
@@ -143,7 +143,7 @@ class NokosProviderClient:
         path = f"guest/products/{quote(str(country), safe='')}/{quote(str(operator), safe='')}"
         data = await self._request(path)
         if not isinstance(data, dict):
-            raise NokosError("Format daftar layanan provider tidak dikenali.")
+            raise NokosError("Format daftar layanan tidak dikenali.")
         return data
 
     async def prices(
@@ -156,7 +156,7 @@ class NokosProviderClient:
             params["product"] = str(product)
         data = await self._request("guest/prices", params=params or None)
         if not isinstance(data, dict):
-            raise NokosError("Format daftar harga provider tidak dikenali.")
+            raise NokosError("Format daftar harga tidak dikenali.")
         return data
 
     # ------------------------------------------------------------ pembelian
@@ -171,7 +171,7 @@ class NokosProviderClient:
         )
         data = await self._request(path, auth=True)
         if not isinstance(data, dict):
-            raise NokosError("Provider tidak mengembalikan data nomor.")
+            raise NokosError("Sistem tidak mengembalikan data nomor.")
         return data
 
     async def check(self, order_id: str) -> "dict[str, Any]":
@@ -179,7 +179,7 @@ class NokosProviderClient:
             f"user/check/{quote(str(order_id), safe='')}", auth=True
         )
         if not isinstance(data, dict):
-            raise NokosError("Provider tidak mengembalikan data pesanan.")
+            raise NokosError("Sistem tidak mengembalikan data pesanan.")
         return data
 
     async def finish(self, order_id: str) -> "dict[str, Any]":

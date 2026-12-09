@@ -130,7 +130,7 @@ async def _show_order(
         f"(@{esc(order.get('user_username') or '-')}) — <code>{order['user_telegram_id']}</code>",
         f"Layanan: {esc(order['product_text'])} — {esc(order['country_text'])}",
         f"Operator: {esc(order['operator'])}",
-        f"Harga Provider: <b>${esc(order['provider_price'])}</b>",
+        f"Harga Dasar: <b>${esc(order['provider_price'])}</b>",
         f"Modal: {format_rupiah(order['provider_cost'])}",
         f"Total Bayar: <b>{format_rupiah(order['total_price'])}</b>",
         "",
@@ -147,13 +147,13 @@ async def _show_order(
     if order.get("expires_at"):
         lines.append(f"Aktif Sampai: {fmt_dt(order['expires_at'])}")
     if order.get("provider_order_id"):
-        lines.append(f"ID Provider: <code>{esc(order['provider_order_id'])}</code>")
+        lines.append(f"ID Pesanan: <code>{esc(order['provider_order_id'])}</code>")
     if order.get("sms_code"):
         lines.append(f"Kode SMS: <b>{esc(order['sms_code'])}</b>")
     if order.get("sms_text"):
         lines.append(f"Pesan SMS: {helpers.clip_html(order['sms_text'], 300)}")
     if order.get("provider_message"):
-        lines.append(f"Pesan Provider: {helpers.clip_html(order['provider_message'], 200)}")
+        lines.append(f"Pesan Sistem: {helpers.clip_html(order['provider_message'], 200)}")
     if order.get("admin_note"):
         lines.append(f"Catatan Admin: {helpers.clip_html(order['admin_note'], 200)}")
     if order.get("method_label"):
@@ -222,11 +222,11 @@ async def _show_settings(
             f"Kurs USD → IDR: <b>{esc(settings.get('nokos_kurs') or '16000')}</b>",
             f"Markup: <b>{esc(settings.get('nokos_markup_percent') or '0')}%</b>",
             "",
-            "Contoh perhitungan: harga provider $0,05 × kurs 16.000 = Rp 800 modal. "
+            "Contoh perhitungan: harga dasar $0,05 × kurs 16.000 = Rp 800 modal. "
             "Dengan markup 35%, harga jual menjadi Rp 1.080.",
             "",
             "Dapatkan API key dari akun penyedia nomor virtual yang dipakai. "
-            "Pastikan saldo akun provider mencukupi sebelum menerima pesanan.",
+            "Pastikan saldo akun API SMM mencukupi sebelum menerima pesanan.",
         ]
     )
     kb = admin_kb.nokos_settings(enabled)
@@ -241,7 +241,7 @@ async def _test_connection(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     settings = await db.get_settings()
     if not nokos_service.is_configured(settings):
         await _show_settings(
-            update, context, "⚠️ Isi API key provider terlebih dahulu."
+            update, context, "⚠️ Isi API key terlebih dahulu."
         )
         return
     try:
@@ -256,7 +256,7 @@ async def _test_connection(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return
     balance = report.get("balance")
     lines = [
-        f"✅ Koneksi provider berhasil. Saldo: <b>{esc(balance)}</b> • "
+        f"✅ Koneksi berhasil. Saldo: <b>{esc(balance)}</b> • "
         f"Rating: {esc(report.get('rating') or '-')}",
     ]
     if report.get("countries"):
@@ -395,8 +395,8 @@ async def route(
         context.user_data["state"] = "admin_input"
         await helpers.render(
             update.callback_query,
-            "🔵 <b>Isi ID Provider & Nomor</b>\n\n"
-            "Pakai aksi ini bila nomor ternyata SUDAH terbeli di provider (hasil "
+            "🔵 <b>Isi ID Pesanan & Nomor</b>\n\n"
+            "Pakai aksi ini bila nomor ternyata SUDAH terbeli di sistem (hasil "
             "pemulihan pembelian macet). Data yang disimpan membuat nomor tidak "
             "bisa dibeli ulang, jadi tidak ada pembelian dobel.\n\n"
             "Kirim dengan format <code>ID|NOMOR</code>, contoh: "
@@ -441,7 +441,7 @@ async def route(
             update.callback_query,
             "⛔ <b>Batalkan Pesanan Nokos</b>\n\n"
             "Kirim alasan pembatalan. Nomor (bila sudah dibeli) akan dicoba "
-            "dibatalkan di provider.\n"
+            "dibatalkan di sistem.\n"
             "Kirim <b>-</b> untuk alasan default.",
             admin_kb.back_admin(f"adm:nks:d:{order_id}", "⬅️ Detail Pesanan"),
         )
@@ -452,7 +452,7 @@ async def route(
             key = args[2]
             prompts = {
                 "nokos_api_key": (
-                    "🔑 <b>API Key Provider</b>\n\n"
+                    "🔑 <b>API Key</b>\n\n"
                     "Kirim token API dari akun penyedia nomor virtual.\n"
                     "Pesan berisi key akan dihapus otomatis setelah disimpan.\n"
                     "Kirim <b>-</b> untuk mengosongkan."
@@ -522,7 +522,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> boo
         if text == "-":
             await db.set_setting("nokos_api_key", "")
             await db.audit(uid, "nokos_api_key_reset")
-            await done("API key provider dikosongkan.")
+            await done("API key dikosongkan.")
             return True
         if len(text) < 10 or any(ch.isspace() for ch in text):
             await fail("API key tidak valid. Tempel token penyedia tanpa spasi.")
@@ -536,7 +536,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> boo
         await _finish_secret_input(
             update,
             context,
-            "API key provider",
+            "API key",
             admin_kb.back_admin("adm:nks:set", "⚙️ Pengaturan"),
         )
         return True
