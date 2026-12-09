@@ -62,6 +62,12 @@ SETTING_HINTS = {
     "menu_tagline": "Kirim tagline di bawah nama toko (contoh: ⭐ Trusted & High Quality Product).",
     "store_info": "Kirim deskripsi singkat toko untuk tampilan menu utama.",
     "contact_admin": "Kirim username admin (contoh: @adminkamu) atau ID Telegram.",
+    "contact_links": (
+        "Kirim kontak tambahan, satu per baris, format Label|URL.\n"
+        "Contoh:\nWhatsApp|https://wa.me/628123456789\n"
+        "Instagram|https://instagram.com/tokomu\n"
+        "Maksimal 6 kontak. Kirim - untuk mengosongkan."
+    ),
     "guide_text": "Kirim teks panduan pembelian (boleh beberapa baris).",
     "payment_expire_minutes": "Kirim masa berlaku nominal berkode dalam menit (5 - 1440).",
     "status_sync_interval": "Kirim interval sinkronisasi status dalam detik (60 - 86400).",
@@ -1450,6 +1456,7 @@ async def _show_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         f"⭐ Tagline Menu: <b>{esc(settings.get('menu_tagline'))}</b>\n"
         f"🖼️ Banner Menu: <b>{banner_status}</b>\n"
         f"📞 Kontak Admin: <b>{esc(settings.get('contact_admin'))}</b>\n"
+        f"🔗 Kontak Tambahan: <b>{len(helpers.read_contact_links(settings.get('contact_links')))} tautan</b>\n"
         f"🏦 Rekening: <b>{esc(bank['bank_name'])} {esc(mutations_service.mask_account(bank['account_number']))}</b>\n"
         f"👤 Atas Nama: <b>{esc(bank['account_holder'] or 'Belum diisi')}</b>\n"
         f"➕ Kode Unik: <b>{bank['code_min']}-{bank['code_max']}</b>\n"
@@ -2932,6 +2939,22 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                 await fail("Nama pemilik rekening harus 2 - 80 karakter.")
                 return True
             await db.set_setting(key, text)
+        elif key == "contact_links":
+            if text.strip() == "-":
+                await db.set_setting(key, "")
+                await done(
+                    "Kontak tambahan dikosongkan.",
+                    admin_kb.back_admin("adm:set", "⬅️ Pengaturan"),
+                )
+                return True
+            error = helpers.check_contact_links(text)
+            if error:
+                await fail(error)
+                return True
+            links = helpers.read_contact_links(text)
+            await db.set_setting(
+                key, "\n".join(f"{label}|{url}" for label, url in links)
+            )
         elif key == "notice_autodelete_seconds":
             if not text.isdigit():
                 await fail("Auto hapus harus angka bulat 0 - 600 detik.")

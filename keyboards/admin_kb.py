@@ -576,6 +576,13 @@ def settings_menu() -> InlineKeyboardMarkup:
                 btn("♻️ Reset Banner", "adm:set:banner_reset", style="danger"),
             ],
             [btn("📞 Kontak Admin", "adm:set:k:contact_admin", style="primary")],
+            [
+                btn(
+                    "🔗 Kontak Tambahan (WA/IG)",
+                    "adm:set:k:contact_links",
+                    style="primary",
+                )
+            ],
             [btn("📖 Panduan Pembelian", "adm:set:k:guide_text", style="primary")],
             [btn("⚙️ Nokos", "adm:nks:set", style="primary")],
             [btn("⚡ QRIS Otomatis (PayKita)", "adm:pk", style="primary")],

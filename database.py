@@ -375,6 +375,8 @@ DEFAULT_SETTINGS = {
         "social media marketing: followers, likes, views, komentar, dan lainnya."
     ),
     "contact_admin": "@admin_penelssmstore",
+    # Kontak tambahan (WhatsApp, Instagram, dll): satu baris ``Label|URL``.
+    "contact_links": "",
     "guide_text": (
         "PANDUAN PEMBELIAN\n"
         "1. Pilih menu Beli Layanan / Kategori Layanan.\n"

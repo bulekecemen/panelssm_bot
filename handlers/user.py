@@ -577,20 +577,115 @@ async def handle_link_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return
 
     settings = await db.get_settings()
+    minimum = int(service["min_order"])
     draft["target"] = target
+    draft["quantity"] = minimum
     context.user_data["draft"] = draft
     context.user_data["state"] = "await_qty"
     unit = pricing.service_unit_price(service, settings)
+    total = pricing.order_total(unit, minimum)
     await update.effective_message.reply_text(
-        "✅ Target disimpan.\n\n"
-        "Langkah 2 dari 3\n"
-        f"Kirim <b>jumlah pesanan</b>.\n\n"
-        f"Harga: {format_price(unit)} / 1.000\n"
+        _quantity_text(service, draft, minimum, unit, total),
+        reply_markup=menus.quantity_pad(),
+        parse_mode=ParseMode.HTML,
+    )
+
+
+def _quantity_step(minimum: int) -> int:
+    """Langkah tombol ➖/➕: sepersepuluh jumlah minimal, minimal 1."""
+
+    return max(1, int(minimum) // 10)
+
+
+def _quantity_text(
+    service: Mapping[str, Any],
+    draft: Mapping[str, Any],
+    quantity: int,
+    unit: int,
+    total: int,
+) -> str:
+    return (
+        "🛒 <b>Atur Jumlah</b>\n\n"
+        f"Layanan: <b>{esc(service['name'])}</b>\n"
+        f"Target: {esc(draft.get('target') or '-')}\n"
+        f"Harga / 1.000: {format_price(unit)}\n"
+        f"Jumlah: <b>{quantity:,}".replace(",", ".")
+        + "</b>\n"
+        f"Total: <b>{format_rupiah(total)}</b>\n"
         f"Minimal: {int(service['min_order']):,}".replace(",", ".")
         + f" • Maksimal: {int(service['max_order']):,}".replace(",", ".")
-        + "\nContoh: <code>1000</code>",
-        reply_markup=menus.cancel_draft(),
-        parse_mode=ParseMode.HTML,
+        + "\n\nLangkah 2 dari 3\n"
+        "Tekan tombol ➖ / ➕, atau kirim angka sendiri."
+    )
+
+
+def _summary_text(
+    service: Mapping[str, Any],
+    draft: Mapping[str, Any],
+    quantity: int,
+    unit: int,
+    total: int,
+    settings: Mapping[str, Any],
+) -> str:
+    return (
+        "🧾 <b>Ringkasan Pembelian</b>\n\n"
+        f"Layanan: <b>{esc(service['name'])}</b>\n"
+        f"ID Layanan: <code>{esc(service['provider_service_id'])}</code>\n"
+        f"Target: {esc(draft['target'])}\n"
+        f"Jumlah: {quantity:,}".replace(",", ".")
+        + f"\nHarga / 1.000: {format_price(unit)}\n"
+        f"<b>Total Bayar: {format_rupiah(total)}</b>\n\n"
+        f"Batas pembayaran: {mutations.expire_minutes(settings)} menit "
+        "setelah pesanan dikonfirmasi (termasuk kode unik 3 digit).\n\n"
+        "Tekan <b>Konfirmasi Pesanan</b> untuk membuat invoice."
+    )
+
+
+async def _change_quantity(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, change: str
+) -> None:
+    db = get_db(context)
+    query = update.callback_query
+    draft = context.user_data.get("draft") or {}
+    service = await catalog.get_service(db, int(draft.get("service_id") or 0))
+    if not service or not draft.get("target"):
+        context.user_data.clear()
+        await helpers.render(
+            query,
+            "Sesi pembelian berakhir. Silakan mulai lagi dari menu.",
+            menus.back_menu(),
+        )
+        return
+
+    minimum = int(service["min_order"])
+    maximum = int(service["max_order"])
+    step = _quantity_step(minimum)
+    quantity = max(minimum, min(maximum, int(draft.get("quantity") or minimum)))
+    if change == "plus":
+        quantity = min(maximum, quantity + step)
+    elif change == "minus":
+        quantity = max(minimum, quantity - step)
+
+    settings = await db.get_settings()
+    unit = pricing.service_unit_price(service, settings)
+    total = pricing.order_total(unit, quantity)
+    draft["quantity"] = quantity
+    context.user_data["draft"] = draft
+
+    if change == "ok":
+        context.user_data["state"] = "await_confirm"
+        await helpers.render(
+            query,
+            _summary_text(service, draft, quantity, unit, total, settings),
+            menus.confirm_order(int(service["id"])),
+        )
+        return
+
+    context.user_data["state"] = "await_qty"
+    await helpers.render(
+        query,
+        _quantity_text(service, draft, quantity, unit, total),
+        menus.quantity_pad(),
     )
 
 
@@ -621,21 +716,8 @@ async def handle_qty_text(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     draft["quantity"] = int(quantity)
     context.user_data["draft"] = draft
     context.user_data["state"] = "await_confirm"
-
-    text = (
-        "🧾 <b>Ringkasan Pembelian</b>\n\n"
-        f"Layanan: <b>{esc(service['name'])}</b>\n"
-        f"ID Layanan: <code>{esc(service['provider_service_id'])}</code>\n"
-        f"Target: {esc(draft['target'])}\n"
-        f"Jumlah: {int(quantity):,}".replace(",", ".")
-        + f"\nHarga / 1.000: {format_price(unit)}\n"
-        f"<b>Total Bayar: {format_rupiah(total)}</b>\n\n"
-        f"Batas pembayaran: {mutations.expire_minutes(settings)} menit "
-        "setelah pesanan dikonfirmasi (termasuk kode unik 3 digit).\n\n"
-        "Tekan <b>Konfirmasi Pesanan</b> untuk membuat invoice."
-    )
     await update.effective_message.reply_text(
-        text,
+        _summary_text(service, draft, int(quantity), unit, total, settings),
         reply_markup=menus.confirm_order(int(service["id"])),
         parse_mode=ParseMode.HTML,
     )
@@ -1728,16 +1810,29 @@ async def cb_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         settings = await db.get_settings()
         contact = str(settings.get("contact_admin") or "").strip()
         url = _contact_url(contact)
-        text = (
-            "📞 <b>Hubungi Admin</b>\n\n"
-            "<blockquote>"
-            f"Kontak: <b>{esc(contact or 'Belum diatur')}</b>\n\n"
-            "Silakan hubungi admin untuk kendala pembayaran, pesanan, atau "
-            "pertanyaan lainnya.</blockquote>"
+        links = helpers.read_contact_links(settings.get("contact_links"))
+        lines = [
+            "📞 <b>Hubungi Admin</b>",
+            "",
+            "<blockquote>",
+            f"Kontak: <b>{esc(contact or 'Belum diatur')}</b>",
+        ]
+        for label, link in links:
+            lines.append(f"{esc(label)}: <code>{esc(link)}</code>")
+        lines.extend(
+            [
+                "",
+                "Silakan hubungi admin untuk kendala pembayaran, pesanan, atau "
+                "pertanyaan lainnya.</blockquote>",
+            ]
         )
         await helpers.render(
-            query, text, menus.contact_admin(url) if url else menus.back_menu()
+            query,
+            "\n".join(lines),
+            menus.contact_admin(url, links) if (url or links) else menus.back_menu(),
         )
+    elif action in ("qty_minus", "qty_plus", "qty_ok"):
+        await _change_quantity(update, context, action.split("_", 1)[1])
     elif action == "search":
         context.user_data["state"] = "await_search"
         await helpers.render(

@@ -42,7 +42,7 @@ Bot Telegram profesional untuk berjualan layanan **SMM Panel** (followers, likes
 | Katalog | Ambil kategori & layanan dari API provider, tampilkan nama, ID, harga jual, deskripsi, min/max order, estimasi pengerjaan |
 | Pencarian | Tombol 🔍 Cari Layanan + command `/search` |
 | Harga | Markup global %, markup nominal, markup per kategori, markup per layanan, harga manual per layanan, semua memakai `Decimal` |
-| Pembelian | Kategori → layanan → detail → link target → jumlah → validasi → ringkasan → konfirmasi → invoice |
+| Pembelian | Kategori → layanan → detail → link target → jumlah (tombol ➖/➕ atau ketik) → validasi → ringkasan → konfirmasi → invoice |
 | Nokos | Nomor virtual via API penyedia nomor: negara → layanan → operator → invoice → verifikasi admin → nomor dibeli otomatis → kode SMS dipantau (lihat [bagian 20](#20-layanan-nokos-nomor-virtual)) |
 | Bendera negara | Setiap negara provider nokos diberi emoji bendera menurut ISO 3166-1 alpha-2 (`utils/flags.py`); kode tak dikenal memakai 🌐 |
 | Platform | Empat tombol hijau di paling atas daftar layanan, urut **Instagram → TikTok → Telegram → WhatsApp**. Tiap tombol membuka sub-kategori platform itu + daftar gabungannya dengan pagination |
@@ -608,7 +608,7 @@ Catatan:
 2. Memilih layanan.
 3. Bot menampilkan detail (harga/1K, min/max, estimasi, deskripsi).
 4. Pelanggan memasukkan link/username target.
-5. Pelanggan memasukkan jumlah pesanan.
+5. Pelanggan mengatur jumlah pesanan dengan tombol **➖ / ➕**, atau mengetik angka. Langkah tombol: sepersepuluh jumlah minimal.
 6. Bot memvalidasi link dan jumlah (min/max layanan).
 7. Bot menampilkan ringkasan pembelian.
 8. Pelanggan menekan **Konfirmasi Pesanan**.
@@ -719,7 +719,7 @@ Buka dengan `/admin`. Menu:
   **🖼️ Riwayat Bukti**.
 - **👥 Kelola Pengguna** — daftar, jumlah pesanan, total pembayaran, blokir/buka blokir.
 - **📢 Broadcast** — kirim pesan ke semua pengguna aktif dengan jeda anti flood. Proses berjalan di latar belakang (bot tetap melayani pengguna lain), progres & ringkasan dikirim ke chat admin, dan pesan yang HTML-nya ditolak Telegram otomatis dikirim ulang sebagai teks biasa.
-- **⚙️ Pengaturan Bot** — nama toko, tagline menu, info toko, banner menu (kirim foto atau URL), kontak admin, panduan, batas bayar, interval sinkron status (langsung diterapkan).
+- **⚙️ Pengaturan Bot** — nama toko, tagline menu, info toko, banner menu (kirim foto atau URL), kontak admin, kontak tambahan (WhatsApp, Instagram, dll — satu baris `Label|URL`, maksimal 6), panduan, batas bayar, interval sinkron status (langsung diterapkan).
 - **💾 Backup** — backup manual database.
 - Pada detail pesanan: verifikasi/tolak, **🖼️ Lihat Bukti Pembayaran** (buka foto ukuran penuh), kirim ulang ke provider, sinkron status, ubah status manual (pending/processing/completed/partial/canceled/failed), dan batalkan pesanan dengan alasan.
 - **📢 Pengaturan Channel Telegram** — tambah/ubah/hapus channel, aktif/nonaktif struk, notifikasi pesanan, notifikasi pembayaran, format caption, tes koneksi, dan cek izin bot.
@@ -973,6 +973,13 @@ nomor/detail akun sebagai teks. Semua teks metode berasal dari database.
 Tombol: **📤 Kirim Bukti Pembayaran**, **✅ Saya sudah bayar** (menandai menunggu
 verifikasi, **bukan** lunas), **📞 Hubungi Admin**, **❌ Batalkan order**
 (melepas kode unik), **⬅️ Ganti Metode**, dan **🔎 Cek Pesanan**.
+
+Layar **📞 Hubungi Admin** menampilkan tombol **💬 Chat Admin** (Telegram) dan
+satu tombol untuk setiap kontak tambahan, misalnya **🔗 WhatsApp**. Admin mengisi
+kontak tambahan di **⚙️ Pengaturan Bot → 🔗 Kontak Tambahan (WA/IG)**, satu
+kontak per baris: `Label|URL` (contoh: `WhatsApp|https://wa.me/628123456789`).
+Hanya URL `http://` atau `https://` yang diterima, maksimal 6 kontak. Kirim `-`
+untuk mengosongkan daftar.
 
 ### 21.5 Alur verifikasi manual
 

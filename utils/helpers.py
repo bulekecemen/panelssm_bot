@@ -32,6 +32,9 @@ MAX_MESSAGE = 3800
 MAX_CAPTION = 1000
 # Lama tampil bawaan pesan sementara (detik). 0 = tidak dihapus otomatis.
 DEFAULT_NOTICE_SECONDS = 45
+MAX_CONTACT_LINKS = 6
+CONTACT_LABEL_MAX = 24
+CONTACT_URL_MAX = 300
 
 _TAG_RE = re.compile(r"</?[a-zA-Z][^>]*>")
 _VOID_TAGS = {"br", "hr", "wbr"}
@@ -433,6 +436,55 @@ async def _record_screen(chat_id: int, text: str, message: Any) -> None:
         )
     except Exception:  # noqa: BLE001 - pencatatan bersifat opsional
         logger.debug("Gagal mencatat layar bot ke riwayat chat.", exc_info=True)
+
+
+def _contact_entry(line: str) -> "tuple[tuple[str, str] | None, str | None]":
+    """Baca satu baris ``Label|URL``; kembalikan entri atau pesan kesalahan."""
+
+    if "|" not in line:
+        return None, (
+            "Format harus Label|URL, contoh: "
+            "WhatsApp|https://wa.me/628123456789."
+        )
+    label, url = (part.strip() for part in line.split("|", 1))
+    if not label or len(label) > CONTACT_LABEL_MAX:
+        return None, f"Label harus 1 - {CONTACT_LABEL_MAX} karakter."
+    if len(url) > CONTACT_URL_MAX:
+        return None, f"URL maksimal {CONTACT_URL_MAX} karakter."
+    if any(char.isspace() for char in url):
+        return None, "URL tidak boleh berisi spasi."
+    if not url.lower().startswith(("http://", "https://")):
+        return None, "URL harus dimulai dengan http:// atau https://."
+    return (label, url), None
+
+
+def read_contact_links(raw: Any) -> "list[tuple[str, str]]":
+    """Entri kontak yang valid untuk tombol; baris rusak dilewati."""
+
+    links: "list[tuple[str, str]]" = []
+    for line in str(raw or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        entry, _error = _contact_entry(line)
+        if entry is not None:
+            links.append(entry)
+    return links[:MAX_CONTACT_LINKS]
+
+
+def check_contact_links(raw: Any) -> "str | None":
+    """Pesan kesalahan kontak tambahan, atau ``None`` bila semua baris valid."""
+
+    lines = [line.strip() for line in str(raw or "").splitlines() if line.strip()]
+    if not lines:
+        return "Kirim minimal satu kontak dengan format Label|URL."
+    if len(lines) > MAX_CONTACT_LINKS:
+        return f"Maksimal {MAX_CONTACT_LINKS} kontak tambahan."
+    for line in lines:
+        _entry, error = _contact_entry(line)
+        if error:
+            return error
+    return None
 
 
 async def safe_answer(query, text: str = "", show_alert: bool = False) -> None:

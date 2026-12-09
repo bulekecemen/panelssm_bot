@@ -201,6 +201,18 @@ def cancel_draft() -> InlineKeyboardMarkup:
     return kb([[danger("❌ Tutup", "m:home")]])
 
 
+def quantity_pad() -> InlineKeyboardMarkup:
+    """Tombol kurang/tambah jumlah saat pelanggan mengatur pesanan."""
+
+    return kb(
+        [
+            [primary("➖", "m:qty_minus"), primary("➕", "m:qty_plus")],
+            [success("✅ Lanjut", "m:qty_ok")],
+            [danger("❌ Tutup", "m:home")],
+        ]
+    )
+
+
 def delete_chat_confirm() -> InlineKeyboardMarkup:
     """Konfirmasi pengguna menghapus riwayat chat-nya sendiri."""
 
@@ -459,10 +471,13 @@ def platform_services(
     return kb(rows)
 
 
-def contact_admin(url: str) -> InlineKeyboardMarkup:
-    return kb(
-        [
-            [InlineKeyboardButton("💬 Chat Admin", url=url)],
-            [neutral("🏠 Menu Utama", "m:home")],
-        ]
-    )
+def contact_admin(
+    url: "str | None", links: Sequence[tuple[str, str]] = ()
+) -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
+    if url:
+        rows.append([InlineKeyboardButton("💬 Chat Admin", url=url)])
+    for label, link in links:
+        rows.append([InlineKeyboardButton(_clip_button_text(f"🔗 {label}"), url=link)])
+    rows.append([neutral("🏠 Menu Utama", "m:home")])
+    return kb(rows)
