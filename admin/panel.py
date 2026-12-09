@@ -25,6 +25,7 @@ from services import (
     mutations as mutations_service,
     notify,
     orders as order_service,
+    paykita as paykita_service,
     pricing,
     receipts,
 )
@@ -74,9 +75,98 @@ SETTING_HINTS = {
 KIND_LABELS = {
     "bank": "🏦 Bank",
     "qris": "📱 QRIS",
+    "paykita": "⚡ QRIS Otomatis (PayKita)",
     "ewallet": "💳 E-Wallet",
     "other": "💠 Lainnya",
 }
+
+# QRIS statis siap pakai: admin cukup mengunggah gambar QR miliknya sendiri,
+# tidak ada data rekening/QR yang ditanam di kode.
+QRIS_DEFAULT_LABEL = "QRIS All Payment"
+QRIS_DEFAULT_DETAILS = (
+    "Scan gambar QRIS di pesan ini dengan aplikasi bank atau e-wallet "
+    "(GoPay, OVO, DANA, ShopeePay, BCA mobile, dan lainnya)."
+)
+QRIS_DEFAULT_INSTRUCTIONS = (
+    "1. Buka aplikasi bank/e-wallet, pilih menu Scan QRIS.\n"
+    "2. Scan gambar QRIS di atas, lalu masukkan nominal bayar TEPAT seperti "
+    "yang tertera (termasuk kode unik bila ada).\n"
+    "3. Simpan bukti pembayaran, lalu tekan tombol Kirim Bukti Pembayaran.\n"
+    "Pembayaran diverifikasi manual oleh admin."
+)
+
+
+# QRIS otomatis: gambar & nominal dibuat dari API PayKita untuk setiap invoice.
+PAYKITA_DEFAULT_LABEL = "QRIS Otomatis (PayKita)"
+PAYKITA_DEFAULT_DETAILS = (
+    "QRIS dinamis dari PayKita. Gambar QR dan nominal bayar dibuat otomatis "
+    "untuk setiap invoice; pembayaran terverifikasi tanpa menunggu admin."
+)
+PAYKITA_DEFAULT_INSTRUCTIONS = (
+    "1. Buka aplikasi bank/e-wallet, pilih menu Scan QRIS.\n"
+    "2. Scan gambar QRIS di atas. Nominal sudah terisi otomatis, jangan diubah.\n"
+    "3. Setelah membayar, tunggu beberapa detik lalu tekan tombol "
+    "Cek Status Pembayaran.\n"
+    "Pembayaran diverifikasi otomatis oleh sistem."
+)
+
+
+async def create_paykita_method(db) -> "tuple[int, bool]":
+    """Pastikan ada satu metode QRIS otomatis; kembalikan ``(id, baru)``."""
+
+    existing = await db.fetchone(
+        "SELECT id FROM payment_methods WHERE kind = 'paykita' "
+        "ORDER BY sort_order, id LIMIT 1"
+    )
+    if existing:
+        return int(existing["id"]), False
+    order = int(await db.scalar("SELECT COUNT(*) FROM payment_methods", default=0))
+    await db.execute(
+        "INSERT INTO payment_methods(kind, label, details, instructions, is_active, "
+        "sort_order, created_at) VALUES('paykita', ?, ?, ?, 1, ?, ?)",
+        (
+            PAYKITA_DEFAULT_LABEL,
+            PAYKITA_DEFAULT_DETAILS,
+            PAYKITA_DEFAULT_INSTRUCTIONS,
+            order,
+            utc_iso(),
+        ),
+    )
+    method_id = int(
+        await db.scalar(
+            "SELECT id FROM payment_methods ORDER BY id DESC LIMIT 1", default=0
+        )
+    )
+    return method_id, True
+
+
+async def create_qris_method(db) -> "tuple[int, bool]":
+    """Pastikan ada satu metode QRIS; kembalikan ``(id, baru_dibuat)``."""
+
+    existing = await db.fetchone(
+        "SELECT id FROM payment_methods WHERE kind = 'qris' "
+        "ORDER BY sort_order, id LIMIT 1"
+    )
+    if existing:
+        return int(existing["id"]), False
+    order = int(await db.scalar("SELECT COUNT(*) FROM payment_methods", default=0))
+    await db.execute(
+        "INSERT INTO payment_methods(kind, label, details, instructions, is_active, "
+        "sort_order, created_at) VALUES('qris', ?, ?, ?, 1, ?, ?)",
+        (
+            QRIS_DEFAULT_LABEL,
+            QRIS_DEFAULT_DETAILS,
+            QRIS_DEFAULT_INSTRUCTIONS,
+            order,
+            utc_iso(),
+        ),
+    )
+    method_id = int(
+        await db.scalar(
+            "SELECT id FROM payment_methods ORDER BY id DESC LIMIT 1", default=0
+        )
+    )
+    return method_id, True
 
 PROVIDER_ADAPTERS = ("standard", "perfectpanel", "pusatpanel", "custom")
 
@@ -1044,6 +1134,156 @@ async def _show_proof_history(
 
 
 # -------------------------------------------------------- metode pembayaran
+async def _add_qris_method(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """Tombol 📱 Tambah QRIS: buat metodenya lalu langsung minta gambar QR."""
+
+    db = get_db(context)
+    method_id, created = await create_qris_method(db)
+    if not created:
+        await helpers.render(
+            update.callback_query,
+            "📱 <b>QRIS sudah terdaftar</b>\n\n"
+            "Metode QRIS sudah ada. Unggah atau ganti gambar QR-nya lewat detail "
+            "metode agar pembeli bisa scan.",
+            admin_kb.back_admin(f"adm:pm:d:{method_id}", "⬅️ Detail QRIS"),
+        )
+        return
+    await db.audit(
+        update.effective_user.id, "payment_method_added", f"qris:{method_id}"
+    )
+    context.user_data["admin_input"] = {"kind": "pm_image", "id": method_id}
+    context.user_data["state"] = "admin_input"
+    await helpers.render(
+        update.callback_query,
+        "📱 <b>QRIS ditambahkan</b>\n\n"
+        "Sekarang kirim FOTO/gambar QRIS statis toko (screenshot QR dari aplikasi "
+        "bank/e-wallet). Gambar ini yang tampil ke pembeli.\n\n"
+        "Bisa juga diunggah nanti lewat detail metode → 🖼️ Ganti Gambar QRIS.",
+        admin_kb.back_admin(f"adm:pm:d:{method_id}", "⬅️ Detail Metode"),
+    )
+
+
+async def _add_paykita_method(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """Tombol ⚡ Tambah QRIS Otomatis: aktifkan metode berbasis PayKita."""
+
+    db = get_db(context)
+    method_id, created = await create_paykita_method(db)
+    settings = await db.get_settings()
+    configured = paykita_service.is_configured(settings)
+    if created:
+        await db.audit(
+            update.effective_user.id, "payment_method_added", f"paykita:{method_id}"
+        )
+    lines = [
+        "⚡ <b>QRIS Otomatis (PayKita)</b>",
+        "",
+        (
+            "Metode berhasil ditambahkan dan langsung aktif."
+            if created
+            else "Metode QRIS otomatis sudah terdaftar."
+        ),
+    ]
+    if configured:
+        lines.extend(
+            [
+                "",
+                "API key sudah tersimpan. Pembeli akan mendapat QRIS dinamis "
+                "beserta nominal persis untuk setiap invoice.",
+            ]
+        )
+    else:
+        lines.extend(
+            [
+                "",
+                "⚠️ <b>API key PayKita belum diisi.</b> Tekan tombol 🔑 PayKita, "
+                "lalu tempel API key <code>pk_live_...</code> dari "
+                "pay.digikita.id → Pengaturan → API Key.",
+                "Pastikan juga QRIS statis sudah aktif di akun merchant PayKita.",
+            ]
+        )
+    await helpers.render(
+        update.callback_query,
+        "\n".join(lines),
+        admin_kb.back_admin(f"adm:pm:d:{method_id}", "⬅️ Detail Metode"),
+    )
+
+
+async def _show_paykita(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """Panel pengaturan QRIS otomatis PayKita."""
+
+    db = get_db(context)
+    settings = await db.get_settings()
+    key = paykita_service.api_key(settings)
+    if key:
+        masked = f"{key[:8]}…{key[-4:]}" if len(key) > 14 else "Tersimpan ✅"
+    else:
+        masked = "Belum diisi"
+    methods = int(
+        await db.scalar(
+            "SELECT COUNT(*) FROM payment_methods WHERE kind = 'paykita'", default=0
+        )
+    )
+    text = (
+        "⚡ <b>QRIS Otomatis (PayKita)</b>\n\n"
+        f"🔑 API Key: <b>{esc(masked)}</b>\n"
+        f"🌐 Base URL: <code>{esc(paykita_service.base_url(settings))}</code>\n"
+        f"📱 Metode aktif: <b>{methods}</b>\n"
+        f"Status: <b>{'Siap ✅' if key else 'Belum siap ❌'}</b>\n\n"
+        "Bot membuat order LIVE lewat API PayKita, menampilkan QRIS dinamis, "
+        "lalu memeriksa status pembayaran setiap 30 detik. Tidak perlu webhook "
+        "atau domain publik.\n\n"
+        "API key diambil dari pay.digikita.id → Pengaturan → API Key "
+        "(<code>pk_live_...</code>). Jangan bagikan key ini."
+    )
+    await helpers.render(
+        update.callback_query, text, admin_kb.paykita_menu(bool(key))
+    )
+
+
+async def _test_paykita(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """Uji API key & langganan PayKita tanpa membuat transaksi."""
+
+    db = get_db(context)
+    settings = await db.get_settings()
+    back = admin_kb.back_admin("adm:pk", "⬅️ PayKita")
+    try:
+        data = await paykita_service.token_status(settings)
+    except paykita_service.PayKitaError as exc:
+        await helpers.render(
+            update.callback_query,
+            "❌ <b>Koneksi PayKita gagal</b>\n\n"
+            f"Kode: <code>{esc(exc.code)}</code>\n"
+            f"Pesan: {esc(exc.message)}",
+            back,
+        )
+        return
+    project = data.get("project")
+    if not isinstance(project, dict):
+        project = {}
+    access = "Aktif ✅" if data.get("api_access") else "Tidak aktif ❌"
+    text = (
+        "✅ <b>Koneksi PayKita Berhasil</b>\n\n"
+        f"Project: <b>{esc(project.get('name') or '-')}</b>\n"
+        f"Langganan: <b>{esc(data.get('subscription') or '-')}</b>\n"
+        f"Berlaku sampai: {esc(data.get('expires_at') or '-')}\n"
+        f"Akses API: <b>{access}</b>"
+    )
+    if not data.get("api_access"):
+        text += (
+            "\n\n⚠️ Akses API belum aktif. Perpanjang langganan merchant di "
+            "dashboard PayKita agar QRIS otomatis bisa membuat order."
+        )
+    await helpers.render(update.callback_query, text, back)
+
+
 async def _show_methods(
     update: Update, context: ContextTypes.DEFAULT_TYPE, page: int = 0
 ) -> None:
@@ -1055,7 +1295,9 @@ async def _show_methods(
         text = (
             "💳 <b>Metode Pembayaran</b>\n\n"
             "Belum ada metode pembayaran. Tambahkan minimal satu agar pelanggan "
-            "dapat membayar."
+            "dapat membayar: tekan <b>⚡ Tambah QRIS Otomatis</b> untuk QRIS "
+            "dinamis PayKita, <b>📱 Tambah QRIS</b> untuk QRIS statis, atau "
+            "<b>➕ Tambah Metode</b> untuk bank/e-wallet."
         )
         await helpers.render(
             update.callback_query, text, admin_kb.payment_methods_list([], 0, 1)
@@ -1065,12 +1307,21 @@ async def _show_methods(
     page = max(0, min(page, pages - 1))
     page_rows = rows[page * PER_PAGE : (page + 1) * PER_PAGE]
     lines = ["💳 <b>Metode Pembayaran</b>", f"Total: {len(rows)} metode", ""]
-    for row in rows:
-        lines.append(
-            f"{'🟢' if row['is_active'] else '🔴'} {KIND_LABELS.get(row['kind'], row['kind'])} "
-            f"— {esc(row['label'])}"
-        )
-    lines.append("")
+    automatic = [row for row in rows if row["kind"] == "paykita"]
+    manual = [row for row in rows if row["kind"] != "paykita"]
+    if automatic:
+        lines.append("⚡ <b>Otomatis (PayKita)</b>")
+        for row in automatic:
+            lines.append(f"{'🟢' if row['is_active'] else '🔴'} {esc(row['label'])}")
+        lines.append("")
+    if manual:
+        lines.append("💳 <b>Manual (Transfer/QRIS)</b>")
+        for row in manual:
+            lines.append(
+                f"{'🟢' if row['is_active'] else '🔴'} "
+                f"{KIND_LABELS.get(row['kind'], row['kind'])} — {esc(row['label'])}"
+            )
+        lines.append("")
     lines.append("Pilih metode untuk mengubah detail atau mengganti gambar QRIS.")
     await helpers.render(
         update.callback_query, "\n".join(lines), admin_kb.payment_methods_list(page_rows, page, pages)
@@ -1090,16 +1341,34 @@ async def _show_method(
         )
         return
     instructions = str(method.get("instructions") or "").strip()
+    image_status = "Ada ✅" if method.get("image_file_id") else "Tidak ada"
     text = (
         "💳 <b>Detail Metode Pembayaran</b>\n\n"
         f"Jenis: {KIND_LABELS.get(method['kind'], esc(method['kind']))}\n"
         f"Label: <b>{esc(method['label'])}</b>\n"
         f"Detail:\n<pre>{esc(helpers.clip(method['details'], 900))}</pre>\n"
         f"Instruksi:\n<pre>{esc(helpers.clip(instructions or '-', 500))}</pre>\n"
-        f"Gambar QRIS: {'Ada ✅' if method.get('image_file_id') else 'Tidak ada'}\n"
+        f"Gambar QRIS: {image_status}\n"
         f"Status: <b>{'Aktif' if method['is_active'] else 'Nonaktif'}</b>\n"
         f"Urutan: {method['sort_order']}"
     )
+    if method["kind"] == "qris" and not method.get("image_file_id"):
+        text += (
+            "\n\n⚠️ <b>Gambar QRIS belum diunggah.</b> Pembeli belum bisa scan; "
+            "kirim foto QRIS lewat tombol 🖼️ Ganti Gambar QRIS."
+        )
+    if method["kind"] == "paykita":
+        settings = await db.get_settings()
+        if paykita_service.is_configured(settings):
+            text += (
+                "\n\n⚡ Gambar QR & nominal dibuat otomatis dari API PayKita "
+                "untuk setiap invoice. Pembayaran diverifikasi otomatis."
+            )
+        else:
+            text += (
+                "\n\n⚠️ <b>API key PayKita belum diisi.</b> Pembeli belum bisa "
+                "mendapat QR otomatis. Buka 🔑 PayKita untuk mengisinya."
+            )
     await helpers.render(update.callback_query, text, admin_kb.payment_method_actions(method))
 
 
@@ -1619,6 +1888,54 @@ async def _route(
         await _show_bank_panel(update, context)
         return
 
+    if section == "pk":
+        action = args[0] if args else "home"
+        if action == "key":
+            context.user_data["admin_input"] = {"kind": "paykita_key"}
+            context.user_data["state"] = "admin_input"
+            await helpers.render(
+                update.callback_query,
+                "🔑 <b>API Key PayKita</b>\n\n"
+                "Kirim API key <code>pk_live_...</code> dari dashboard PayKita "
+                "(Pengaturan → API Key).\n\n"
+                "Pesan berisi key akan dihapus otomatis setelah disimpan.",
+                admin_kb.back_admin("adm:pk", "⬅️ PayKita"),
+            )
+            return
+        if action == "url":
+            context.user_data["admin_input"] = {"kind": "paykita_url"}
+            context.user_data["state"] = "admin_input"
+            await helpers.render(
+                update.callback_query,
+                "🌐 <b>Base URL PayKita</b>\n\n"
+                "Kirim base URL API. Bawaan: "
+                "<code>https://pay.digikita.id/api</code>\n"
+                "Ketik <code>-</code> untuk kembali ke bawaan.",
+                admin_kb.back_admin("adm:pk", "⬅️ PayKita"),
+            )
+            return
+        if action == "test":
+            await _test_paykita(update, context)
+            return
+        if action == "cara":
+            await helpers.render(
+                update.callback_query,
+                "📖 <b>Cara Mendapatkan API Key PayKita</b>\n\n"
+                "1. Buka <a href=\"https://pay.digikita.id\">pay.digikita.id</a> "
+                "dan masuk ke akun merchant.\n"
+                "2. Buat/pilih Project untuk bot ini.\n"
+                "3. Aktifkan langganan, lalu buka Pengaturan → API Key.\n"
+                "4. Salin key <code>pk_live_...</code> dan kirim ke bot ini lewat "
+                "tombol 🔑 Isi / Ganti API Key.\n"
+                "5. Pastikan QRIS statis sudah terpasang dan status pembayaran "
+                "otomatis siap di akun merchant.\n\n"
+                "Jangan pernah menempelkan API key ke chat selain lewat menu ini.",
+                admin_kb.back_admin("adm:pk", "⬅️ PayKita"),
+            )
+            return
+        await _show_paykita(update, context)
+        return
+
     if section == "set":
         if args and args[0] == "banner":
             context.user_data["admin_input"] = {"kind": "menu_banner"}
@@ -1931,6 +2248,13 @@ async def _route_methods(
     if args[0].isdigit():
         await _show_methods(update, context, int(args[0]))
         return
+    if args[0] == "qris":
+        await _add_qris_method(update, context)
+        return
+    if args[0] == "pkadd":
+        await _add_paykita_method(update, context)
+        return
+
     if args[0] == "add":
         context.user_data["admin_input"] = {"kind": "pm_add"}
         context.user_data["state"] = "admin_input"
@@ -2057,6 +2381,47 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     from admin import channel_panel
 
     if await channel_panel.handle_text(update, context):
+        return True
+
+    # ------------------------------------------------------------- PayKita
+    if kind == "paykita_key":
+        key = text.strip()
+        if not key.startswith("pk_") or len(key) < 12 or " " in key:
+            await fail(
+                "API key tidak valid. Salin key <code>pk_live_...</code> dari "
+                "dashboard PayKita tanpa spasi.",
+                admin_kb.back_admin("adm:pk", "⬅️ PayKita"),
+            )
+            return True
+        await db.set_setting("paykita_api_key", key)
+        await db.audit(uid, "paykita_api_key", "diubah")
+        await _finish_secret_input(
+            update,
+            context,
+            "API key PayKita",
+            admin_kb.back_admin("adm:pk", "⬅️ PayKita"),
+        )
+        return True
+
+    if kind == "paykita_url":
+        if text == "-":
+            await db.set_setting("paykita_base_url", "https://pay.digikita.id/api")
+            await done(
+                "Base URL PayKita kembali ke bawaan.",
+                admin_kb.back_admin("adm:pk", "⬅️ PayKita"),
+            )
+            return True
+        if not _valid_url(text):
+            await fail(
+                "URL tidak valid. Contoh: <code>https://pay.digikita.id/api</code>",
+                admin_kb.back_admin("adm:pk", "⬅️ PayKita"),
+            )
+            return True
+        await db.set_setting("paykita_base_url", text.rstrip("/"))
+        await done(
+            "Base URL PayKita disimpan.",
+            admin_kb.back_admin("adm:pk", "⬅️ PayKita"),
+        )
         return True
 
     # ------------------------------------------------------------- markup

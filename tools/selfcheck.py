@@ -38,10 +38,12 @@ from services import (  # noqa: E402
     nokos as nokos_service,
     notify as notify_service,
     orders as order_service,
+    paykita as paykita_service,
     pricing,
     receipts,
     smm_api,
 )
+from admin import panel as admin_panel  # noqa: E402
 from keyboards import admin_kb  # noqa: E402
 from telegram.error import Forbidden, TelegramError  # noqa: E402
 from utils import flags, helpers, throttle, validators  # noqa: E402
@@ -187,6 +189,147 @@ def _button_specs(directory: Path = KEYBOARD_DIR) -> "list[tuple[str, str | None
     return specs
 
 
+def _static_text(node: "ast.AST | None") -> "str | None":
+    """Nilai string harfiah saja; ``None`` bila label/callback dinamis."""
+
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    return None
+
+
+# Callback data berada di argumen ke berapa untuk tiap pembuat tombol.
+BUTTON_CALLBACK_ARG = {name: 1 for name in BUTTON_FACTORY_NAMES}
+BUTTON_CALLBACK_ARG["_toggle"] = 2  # sakelar channel: (aktif, label, callback)
+
+
+def _block_terminates(stmts: "list[ast.stmt]") -> bool:
+    """True bila blok selalu berhenti sendiri (return/raise/break/continue)."""
+
+    if not stmts:
+        return False
+    last = stmts[-1]
+    if isinstance(last, (ast.Return, ast.Raise, ast.Continue, ast.Break)):
+        return True
+    if isinstance(last, ast.If):
+        return _block_terminates(last.body) and _block_terminates(last.orelse)
+    return False
+
+
+def _same_screen_buttons(source: str) -> "list[tuple[str, str, str, tuple]]":
+    """Tombol ber-callback tetap beserta cabang if/else tempat ia dirender.
+
+    Tiap rekaman: ``(fungsi, label, callback, cabang)``; ``cabang`` memetakan
+    ``id(node if) -> nomor cabang`` (0 = body, 1 = else). Dua tombol hanya bisa
+    tampil bersamaan bila cabangnya tidak saling bertentangan.
+    """
+
+    records: "list[tuple[str, str, str, tuple]]" = []
+
+    def walk(
+        stmts: "list[ast.stmt]", branch: "dict[int, int]", func: str
+    ) -> None:
+        current = branch
+        for stmt in stmts:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue  # fungsi bersarang diperiksa saat gilirannya sendiri
+            if isinstance(stmt, ast.If):
+                walk(stmt.body, {**current, id(stmt): 0}, func)
+                walk(stmt.orelse, {**current, id(stmt): 1}, func)
+                body_ends = _block_terminates(stmt.body)
+                else_ends = _block_terminates(stmt.orelse)
+                if body_ends and not else_ends:
+                    # Body berhenti (return/raise); sisanya hanya jalan saat
+                    # kondisinya salah, jadi setara cabang else.
+                    current = {**current, id(stmt): 1}
+                elif else_ends and not body_ends:
+                    current = {**current, id(stmt): 0}
+                elif body_ends and else_ends:
+                    return  # sisa blok tidak terjangkau
+                continue
+            if isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
+                # Isi loop tetap diperiksa: satu tombol statis di dalam loop
+                # memang dirender berulang dan itu duplikat sungguhan.
+                walk(stmt.body, current, func)
+                walk(stmt.orelse, current, func)
+                continue
+            if isinstance(stmt, (ast.With, ast.AsyncWith)):
+                walk(stmt.body, current, func)
+                continue
+            if isinstance(stmt, ast.Try):
+                walk(stmt.body, current, func)
+                for handler in stmt.handlers:
+                    walk(handler.body, current, func)
+                walk(stmt.orelse, current, func)
+                walk(stmt.finalbody, current, func)
+                continue
+            for call in ast.walk(stmt):
+                if not isinstance(call, ast.Call):
+                    continue
+                name = getattr(call.func, "id", None) or getattr(
+                    call.func, "attr", None
+                )
+                index = BUTTON_CALLBACK_ARG.get(name or "")
+                if index is None or len(call.args) <= index:
+                    continue
+                callback = _static_text(call.args[index])
+                if not callback:
+                    continue
+                label = _static_text(call.args[0]) or "<dinamis>"
+                records.append(
+                    (func, label, callback, tuple(sorted(current.items())))
+                )
+
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            walk(node.body, {}, node.name)
+    return records
+
+
+def _same_screen_duplicates(source: str) -> "list[tuple[str, str, str, str]]":
+    """Pasangan tombol ber-callback sama yang bisa tampil di layar yang sama."""
+
+    records = _same_screen_buttons(source)
+    duplicates: "list[tuple[str, str, str, str]]" = []
+    for position, (func, label, callback, branch) in enumerate(records):
+        for other_func, other_label, other_callback, other_branch in records[
+            position + 1 :
+        ]:
+            if other_func != func or other_callback != callback:
+                continue
+            branches = dict(branch)
+            if any(
+                key in branches and branches[key] != value
+                for key, value in other_branch
+            ):
+                continue  # dua cabang if/else: tidak pernah tampil bersamaan
+            duplicates.append((func, callback, label, other_label))
+    return duplicates
+
+
+def _keyboard_duplicates(
+    directory: Path = KEYBOARD_DIR,
+) -> "list[tuple[str, str, str, str]]":
+    """Aksi ganda per keyboard, dengan nama file dan fungsinya."""
+
+    found: "list[tuple[str, str, str, str]]" = []
+    for path in sorted(directory.glob("*.py")):
+        source = path.read_text(encoding="utf-8")
+        for func, callback, label, other in _same_screen_duplicates(source):
+            found.append((f"{path.name}::{func}", callback, label, other))
+    return found
+
+
+def _markup_callbacks(markup) -> "set[str]":
+    """Callback_data dari satu ``InlineKeyboardMarkup`` yang benar-benar dirender."""
+
+    return {
+        str(button["callback_data"])
+        for row in markup.to_dict()["inline_keyboard"]
+        for button in row
+        if button.get("callback_data")
+    }
+
+
 def _unrouted_callbacks(root: Path = ROOT) -> "list[tuple[str, str]]":
     """Callback keyboard yang tidak punya cabang handler mana pun."""
 
@@ -214,6 +357,7 @@ def _unrouted_callbacks(root: Path = ROOT) -> "list[tuple[str, str]]":
         "pay",
         "paydone",
         "paycancel",
+        "pk",
     }
 
     missing: "list[tuple[str, str]]" = []
@@ -1043,6 +1187,239 @@ async def run() -> None:
         check(
             colored == BUTTON_STYLE_ALLOWED and neutral_count > 0,
             f"tiga warna dipakai sesuai peran + {neutral_count} tombol netral",
+        )
+
+        # ---------------------- tidak ada dua tombol dengan aksi yang sama
+        print("\n[12c] Satu keyboard tidak memuat aksi ganda")
+        same_screen = [
+            record
+            for path in sorted(KEYBOARD_DIR.glob("*.py"))
+            for record in _same_screen_buttons(path.read_text(encoding="utf-8"))
+        ]
+        duplicates = _keyboard_duplicates()
+        check(
+            len(same_screen) >= 150,
+            f"{len(same_screen)} tombol ber-callback tetap diperiksa per layar",
+        )
+        check(
+            not duplicates,
+            "tidak ada callback_data yang dirender dua kali di keyboard yang sama",
+        )
+        for where, callback, first, second in duplicates:
+            print(f"     ❌ {where}: {callback} dipakai '{first}' dan '{second}'")
+        toggle_sample = (
+            "def sakelar(aktif):\n"
+            "    if aktif:\n"
+            "        rows = [btn('✅ Aktifkan', 'adm:set:toggle')]\n"
+            "    else:\n"
+            "        rows = [btn('🚫 Nonaktifkan', 'adm:set:toggle')]\n"
+            "    return rows\n"
+        )
+        fake_sample = (
+            "def palsu():\n"
+            "    return [btn('🔄 Kembali', 'm:home'), btn('❌ Tutup', 'm:home')]\n"
+        )
+        check(
+            not _same_screen_duplicates(toggle_sample)
+            and len(_same_screen_duplicates(fake_sample)) == 1,
+            "cabang if/else dilewati, tombol kembar tetap tertangkap",
+        )
+
+        # -------------------------------------- metode QRIS dari panel admin
+        print("\n[12d] Pembayaran QRIS bisa dijangkau dan disiapkan dari panel")
+        check(
+            "adm:pm" in _markup_callbacks(admin_kb.admin_home())
+            and "adm:pm" in _markup_callbacks(admin_kb.bank_menu()),
+            "tombol Metode Pembayaran ada di Panel Admin & layar Rekening Transfer",
+        )
+        check(
+            "adm:pm:qris"
+            in _markup_callbacks(admin_kb.payment_methods_list([], 0, 1)),
+            "tombol 📱 Tambah QRIS ada di daftar metode pembayaran",
+        )
+        qris_db = Database(str(Path(tmp) / "qris.db"))
+        await qris_db.connect()
+        qris_id, qris_created = await admin_panel.create_qris_method(qris_db)
+        qris_row = await qris_db.fetchone(
+            "SELECT * FROM payment_methods WHERE id = ?", (qris_id,)
+        )
+        check(
+            qris_created
+            and qris_row is not None
+            and qris_row["kind"] == "qris"
+            and int(qris_row["is_active"]) == 1
+            and "qris" in str(qris_row["instructions"]).lower(),
+            "tambah QRIS membuat metode qris aktif lengkap dengan instruksi",
+        )
+        qris_again, qris_again_created = await admin_panel.create_qris_method(qris_db)
+        check(
+            not qris_again_created and qris_again == qris_id,
+            "tambah QRIS berulang tidak membuat metode ganda",
+        )
+        await qris_db.close()
+
+        # ------------------------------------ QRIS otomatis PayKita
+        print("\n[12e] QRIS otomatis PayKita: metode, QR, & verifikasi otomatis")
+        paykita_buttons = _markup_callbacks(admin_kb.payment_methods_list([], 0, 1))
+        check(
+            {"adm:pk", "adm:pm:pkadd"} <= paykita_buttons
+            and "adm:pk" in _markup_callbacks(admin_kb.settings_menu()),
+            "tombol QRIS otomatis & pengaturan PayKita bisa dijangkau admin",
+        )
+        pk_db = Database(str(Path(tmp) / "paykita.db"))
+        await pk_db.connect()
+        pk_method_id, pk_created = await admin_panel.create_paykita_method(pk_db)
+        pk_method_row = await pk_db.fetchone(
+            "SELECT * FROM payment_methods WHERE id = ?", (pk_method_id,)
+        )
+        check(
+            pk_created
+            and pk_method_row is not None
+            and pk_method_row["kind"] == "paykita"
+            and int(pk_method_row["is_active"]) == 1
+            and "otomatis" in str(pk_method_row["instructions"]).lower(),
+            "tambah QRIS otomatis membuat metode paykita aktif dengan instruksi",
+        )
+        pk_again_id, pk_again_created = await admin_panel.create_paykita_method(pk_db)
+        check(
+            not pk_again_created and pk_again_id == pk_method_id,
+            "tambah QRIS otomatis berulang tidak membuat metode ganda",
+        )
+        await pk_db.close()
+
+        original_receipt_dir = paykita_service.RECEIPT_DIR
+        paykita_service.RECEIPT_DIR = Path(tmp) / "receipts"
+        try:
+            qr_path = paykita_service.qr_image("INV-UJI-QR", "0002010102TESTQR")
+            check(
+                qr_path is not None
+                and qr_path.is_file()
+                and qr_path.suffix == ".png"
+                and qr_path.stat().st_size > 0,
+                "QRIS dinamis PayKita dirender menjadi gambar PNG",
+            )
+            check(
+                paykita_service.qr_image("INV-UJI-QR", "") is None,
+                "QRIS kosong tidak menghasilkan gambar palsu",
+            )
+        finally:
+            paykita_service.RECEIPT_DIR = original_receipt_dir
+
+        await db.set_setting("paykita_api_key", "pk_live_uji_selfcheck")
+        pk_settings = await db.get_settings()
+        pk_order = await order_service.create_order(
+            db, user, service, 1000, "https://x.com/paykita", settings
+        )
+        pk_method = {"id": 77, "label": "QRIS Otomatis (PayKita)"}
+        fake_calls: "list[dict]" = []
+
+        async def fake_create(settings_, base_amount, reference, ttl_seconds):
+            fake_calls.append(
+                {
+                    "base": int(base_amount),
+                    "reference": str(reference),
+                    "ttl": int(ttl_seconds),
+                }
+            )
+            return {
+                "id": f"pay_uji_{len(fake_calls)}",
+                "pay_amount": int(base_amount) + 123,
+                "qris": "0002010102TESTQR",
+                "checkout_url": "https://pay.digikita.id/pay/pay_uji",
+                "status": "pending",
+                "expires_at": utc_iso(helpers.now_utc() + timedelta(minutes=10)),
+            }
+
+        original_create = paykita_service.create_qris_order
+        paykita_service.create_qris_order = fake_create
+        try:
+            pk_trx = await paykita_service.ensure_transaction(
+                db, "smm", pk_order, pk_settings, pk_method
+            )
+            pk_trx_again = await paykita_service.ensure_transaction(
+                db, "smm", pk_order, pk_settings, pk_method
+            )
+        finally:
+            paykita_service.create_qris_order = original_create
+        check(
+            pk_trx["paykita_id"] == "pay_uji_1"
+            and int(pk_trx["pay_amount"]) == int(pk_order["total_price"]) + 123
+            and str(pk_trx["qris"]).startswith("000201")
+            and fake_calls
+            and fake_calls[0]["reference"] == pk_order["invoice"],
+            "transaksi PayKita menyimpan nominal, QRIS, & referensi invoice",
+        )
+        check(
+            len(fake_calls) == 1 and pk_trx_again["id"] == pk_trx["id"],
+            "transaksi QRIS yang masih aktif dipakai ulang, bukan dibuat dobel",
+        )
+
+        approved: "list[tuple[int, int]]" = []
+
+        async def fake_approve(bot_, db_, order_id_, admin_id_):
+            approved.append((int(order_id_), int(admin_id_)))
+            return True, "terkirim"
+
+        original_approve = order_service.approve_payment
+        order_service.approve_payment = fake_approve
+        try:
+            settled = await paykita_service.settle_paid(
+                bot, db, pk_trx, {"status": "paid", "pay_amount": pk_trx["pay_amount"]}
+            )
+            settled_again = await paykita_service.settle_paid(
+                bot, db, pk_trx, {"status": "paid", "pay_amount": pk_trx["pay_amount"]}
+            )
+        finally:
+            order_service.approve_payment = original_approve
+        pk_after = await db.fetchone(
+            "SELECT * FROM orders WHERE id = ?", (int(pk_order["id"]),)
+        )
+        pk_payment = await db.fetchone(
+            "SELECT * FROM payments WHERE order_id = ? ORDER BY id DESC LIMIT 1",
+            (int(pk_order["id"]),),
+        )
+        check(
+            settled
+            and not settled_again
+            and pk_after["payment_status"] == "awaiting_verification",
+            "settle_paid memverifikasi QRIS tepat satu kali (idempoten)",
+        )
+        check(
+            pk_payment is not None
+            and str(pk_payment["proof_type"]) == "qris"
+            and int(pk_payment["amount"]) == int(pk_trx["pay_amount"]),
+            "bukti pembayaran QRIS tercatat dengan nominal dari PayKita",
+        )
+        check(
+            approved == [(int(pk_order["id"]), 0)],
+            "pesanan QRIS diteruskan ke provider sekali sebagai aktor sistem",
+        )
+
+        async def fake_pending(settings_, paykita_id_):
+            return {"id": paykita_id_, "status": "pending"}
+
+        original_fetch = paykita_service.fetch_order
+        paykita_service.fetch_order = fake_pending
+        try:
+            pending_order = await order_service.create_order(
+                db, user, service, 1000, "https://x.com/paykita-2", settings
+            )
+            original_create = paykita_service.create_qris_order
+            paykita_service.create_qris_order = fake_create
+            try:
+                await paykita_service.ensure_transaction(
+                    db, "smm", pending_order, pk_settings, pk_method
+                )
+            finally:
+                paykita_service.create_qris_order = original_create
+            ok_check, message_check, _ = await paykita_service.check_and_settle(
+                bot, db, pk_settings, "smm", int(pending_order["id"])
+            )
+        finally:
+            paykita_service.fetch_order = original_fetch
+        check(
+            not ok_check and "belum terdeteksi" in message_check,
+            "cek status menjelaskan pembayaran belum terdeteksi",
         )
 
         # -------------------------------------- notifikasi panjang & throttle
@@ -2425,7 +2802,6 @@ async def run() -> None:
 
         # ---------------- pra-verifikasi bukti: selisih nominal & bukti bekas
         print("\n[22] Pra-verifikasi bukti: selisih nominal & bukti bekas")
-        from admin import panel as admin_panel
 
         precheck_order = await order_service.create_order(
             db, user, service, 1000, "https://x.com/precheck", settings

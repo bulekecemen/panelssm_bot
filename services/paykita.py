@@ -1,0 +1,539 @@
+"""QRIS otomatis lewat PayKita (pay.digikita.id).
+
+Alur:
+
+1. Pembeli memilih metode berjenis ``paykita``. Bot membuat order lewat
+   ``POST /api/orders`` dan menampilkan QRIS dinamis beserta nominal persis
+   dari response (``pay_amount``).
+2. Job ``paykita_sync`` memeriksa ``GET /api/orders/:id`` secara berkala.
+3. Saat status menjadi ``paid``, pembayaran diverifikasi otomatis tanpa admin,
+   lalu pesanan diteruskan ke provider seperti pembayaran manual yang disetujui.
+
+Bot memakai polling, bukan webhook, karena hosting VPS/Pterodactyl/Termux
+umumnya tidak punya domain HTTPS publik yang bisa menerima callback.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from pathlib import Path
+from typing import Any, Mapping
+
+import httpx
+
+from config import HTTP_TIMEOUT, PAYKITA_API_KEY, PAYKITA_BASE_URL, RECEIPT_DIR
+from database import Database
+from utils.helpers import esc, format_rupiah, now_utc, parse_dt, utc_iso
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_BASE_URL = "https://pay.digikita.id/api"
+# Status pesanan yang masih boleh dilunasi otomatis.
+PAYABLE_STATUSES = ("pending_payment", "rejected", "resend_requested")
+# Status PayKita yang menutup transaksi tanpa pembayaran.
+CLOSED_STATUSES = ("expired", "cancelled", "canceled")
+STATUS_LABELS = {
+    "pending": "Menunggu pembayaran",
+    "paid": "Lunas",
+    "expired": "Kedaluwarsa",
+    "cancelled": "Dibatalkan",
+    "canceled": "Dibatalkan",
+}
+
+
+class PayKitaError(Exception):
+    """Kegagalan API PayKita dengan kode & pesan yang aman ditampilkan."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def api_key(settings: Mapping[str, Any]) -> str:
+    return str(settings.get("paykita_api_key") or PAYKITA_API_KEY or "").strip()
+
+
+def base_url(settings: Mapping[str, Any]) -> str:
+    raw = str(settings.get("paykita_base_url") or PAYKITA_BASE_URL or "").strip()
+    return (raw or DEFAULT_BASE_URL).rstrip("/")
+
+
+def is_configured(settings: Mapping[str, Any]) -> bool:
+    """True bila API key PayKita sudah tersedia (panel admin atau .env)."""
+
+    return bool(api_key(settings))
+
+
+async def _call(
+    settings: Mapping[str, Any],
+    method: str,
+    path: str,
+    payload: "Mapping[str, Any] | None" = None,
+) -> "dict[str, Any]":
+    """Panggil satu endpoint PayKita dan kembalikan ``data``-nya."""
+
+    key = api_key(settings)
+    if not key:
+        raise PayKitaError(
+            "no_api_key",
+            "API key PayKita belum diisi. Buka Panel Admin → Metode Pembayaran → "
+            "⚡ PayKita.",
+        )
+    url = f"{base_url(settings)}{path}"
+    try:
+        async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
+            response = await client.request(
+                method,
+                url,
+                headers={"x-api-key": key, "content-type": "application/json"},
+                json=dict(payload) if payload is not None else None,
+            )
+    except httpx.HTTPError as exc:
+        logger.warning("PayKita tidak dapat dihubungi: %s", exc)
+        raise PayKitaError(
+            "network_error",
+            "Server PayKita tidak dapat dihubungi. Coba lagi beberapa saat.",
+        ) from exc
+
+    try:
+        body = response.json()
+    except ValueError as exc:
+        raise PayKitaError(
+            "invalid_response", "PayKita mengirim balasan yang tidak dikenali."
+        ) from exc
+    if not isinstance(body, dict) or not body.get("ok"):
+        error = body.get("error") if isinstance(body, dict) else None
+        code = str((error or {}).get("code") or f"http_{response.status_code}")
+        message = str(
+            (error or {}).get("message") or "Permintaan PayKita gagal diproses."
+        )
+        raise PayKitaError(code, message)
+    data = body.get("data")
+    return dict(data) if isinstance(data, dict) else {}
+
+
+# ------------------------------------------------------------------ endpoint
+async def token_status(settings: Mapping[str, Any]) -> "dict[str, Any]":
+    return await _call(settings, "GET", "/token/status")
+
+
+async def create_qris_order(
+    settings: Mapping[str, Any],
+    base_amount: int,
+    reference: str,
+    ttl_seconds: int,
+) -> "dict[str, Any]":
+    """Buat order LIVE; provider mengikuti QRIS aktif milik merchant."""
+
+    return await _call(
+        settings,
+        "POST",
+        "/orders",
+        {
+            "base_amount": int(base_amount),
+            "reference": str(reference)[:120],
+            "ttl_seconds": max(60, min(86400, int(ttl_seconds))),
+        },
+    )
+
+
+async def fetch_order(settings: Mapping[str, Any], paykita_id: str) -> "dict[str, Any]":
+    return await _call(settings, "GET", f"/orders/{paykita_id}")
+
+
+async def cancel_order(
+    settings: Mapping[str, Any], paykita_id: str
+) -> "dict[str, Any]":
+    return await _call(settings, "POST", f"/orders/{paykita_id}/cancel")
+
+
+# --------------------------------------------------------------- transaksi
+# Kunci per pesanan agar dua ketukan beruntun tidak membuat dua order PayKita.
+_LOCKS: "dict[tuple[str, int], asyncio.Lock]" = {}
+
+
+def _order_lock(order_kind: str, order_id: int) -> asyncio.Lock:
+    key = (order_kind, int(order_id))
+    lock = _LOCKS.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _LOCKS[key] = lock
+    return lock
+
+
+async def ensure_transaction(
+    db: Database,
+    order_kind: str,
+    order: Mapping[str, Any],
+    settings: Mapping[str, Any],
+    method: Mapping[str, Any],
+) -> "dict[str, Any]":
+    """Ambil transaksi PayKita yang aktif; buat baru bila belum ada/kedaluwarsa."""
+
+    lock = _order_lock(order_kind, int(order.get("id") or 0))
+    async with lock:
+        return await _ensure_transaction(db, order_kind, order, settings, method)
+
+
+async def _ensure_transaction(
+    db: Database,
+    order_kind: str,
+    order: Mapping[str, Any],
+    settings: Mapping[str, Any],
+    method: Mapping[str, Any],
+) -> "dict[str, Any]":
+    """Isi ``ensure_transaction`` (dipanggil sambil memegang kunci pesanan).
+
+    Satu pesanan hanya punya satu baris ``paykita_orders``. Transaksi baru
+    menimpa baris lama sehingga tidak pernah ada dua QR aktif sekaligus.
+    """
+
+    order_id = int(order["id"])
+    existing = await db.fetchone(
+        "SELECT * FROM paykita_orders WHERE order_kind = ? AND order_id = ? "
+        "AND status = 'pending'",
+        (order_kind, order_id),
+    )
+    if existing is not None:
+        expires = parse_dt(existing.get("expires_at"))
+        if expires is None or expires > now_utc():
+            return dict(existing)
+
+    base_amount = int(order.get("total_price") or 0)
+    if base_amount <= 0:
+        raise PayKitaError("invalid_amount", "Total pesanan tidak valid.")
+
+    ttl = 15 * 60
+    deadline = parse_dt(order.get("payment_deadline"))
+    if deadline is not None:
+        ttl = int((deadline - now_utc()).total_seconds())
+
+    data = await create_qris_order(
+        settings, base_amount, str(order["invoice"]), ttl
+    )
+    paykita_id = str(data.get("id") or "").strip()
+    if not paykita_id:
+        raise PayKitaError(
+            "invalid_response", "PayKita tidak mengembalikan ID transaksi."
+        )
+
+    now = utc_iso()
+    pay_amount = int(data.get("pay_amount") or base_amount)
+    expires_at = str(data.get("expires_at") or "").strip() or None
+    if expires_at and expires_at.endswith("Z"):
+        # Python < 3.11 belum mengenal sufiks Z pada fromisoformat.
+        expires_at = expires_at[:-1] + "+00:00"
+    await db.execute(
+        """
+        INSERT INTO paykita_orders(
+            order_kind, order_id, paykita_id, reference, base_amount,
+            pay_amount, qris, checkout_url, status, method_id, method_label,
+            expires_at, created_at, updated_at
+        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)
+        ON CONFLICT(order_kind, order_id) DO UPDATE SET
+            paykita_id  = excluded.paykita_id,
+            reference   = excluded.reference,
+            base_amount = excluded.base_amount,
+            pay_amount  = excluded.pay_amount,
+            qris        = excluded.qris,
+            checkout_url= excluded.checkout_url,
+            status      = 'pending',
+            method_id   = excluded.method_id,
+            method_label= excluded.method_label,
+            expires_at  = excluded.expires_at,
+            created_at  = excluded.created_at,
+            updated_at  = excluded.updated_at
+        """,
+        (
+            order_kind,
+            order_id,
+            paykita_id,
+            str(order["invoice"]),
+            base_amount,
+            pay_amount,
+            str(data.get("qris") or "") or None,
+            str(data.get("checkout_url") or "") or None,
+            int(method.get("id") or 0) or None,
+            str(method.get("label") or "QRIS Otomatis (PayKita)"),
+            expires_at,
+            now,
+            now,
+        ),
+    )
+    row = await db.fetchone(
+        "SELECT * FROM paykita_orders WHERE order_kind = ? AND order_id = ?",
+        (order_kind, order_id),
+    )
+    if row is None:  # pragma: no cover - proteksi tambahan
+        raise PayKitaError("database_error", "Transaksi QRIS gagal disimpan.")
+    return dict(row)
+
+
+def qr_image(invoice: str, qris_text: Any) -> "Path | None":
+    """Simpan QRIS dinamis sebagai PNG agar bisa dikirim sebagai foto."""
+
+    text = str(qris_text or "").strip()
+    if not text:
+        return None
+    try:
+        import qrcode
+
+        folder = Path(RECEIPT_DIR) / "qris"
+        folder.mkdir(parents=True, exist_ok=True)
+        safe = "".join(ch for ch in str(invoice) if ch.isalnum() or ch in "-_")
+        path = folder / f"{safe or 'qris'}.png"
+        qrcode.make(text).save(path)
+        return path
+    except Exception:  # noqa: BLE001 - QR opsional, teks tetap tampil
+        logger.warning("Gagal membuat gambar QRIS untuk %s", invoice, exc_info=True)
+        return None
+
+
+def _order_table(order_kind: str) -> str:
+    return "nokos_orders" if order_kind == "nokos" else "orders"
+
+
+async def settle_paid(
+    bot,
+    db: Database,
+    row: Mapping[str, Any],
+    data: "Mapping[str, Any] | None" = None,
+) -> bool:
+    """Tandai transaksi PayKita lunas lalu verifikasi pesanannya otomatis."""
+
+    from services import nokos as nokos_service
+    from services import notify, orders as order_service
+
+    now = utc_iso()
+    order_kind = str(row.get("order_kind") or "smm")
+    order_id = int(row.get("order_id") or 0)
+    table = _order_table(order_kind)
+    pay_amount = int(
+        (data or {}).get("pay_amount") or row.get("pay_amount") or 0
+    )
+    method_label = str(row.get("method_label") or "QRIS Otomatis (PayKita)")
+    method_id = int(row.get("method_id") or 0) or None
+
+    late_order: "dict[str, Any] | None" = None
+    async with db.transaction() as conn:
+        cursor = await conn.execute(
+            "UPDATE paykita_orders SET status = 'paid', pay_amount = ?, "
+            "updated_at = ? WHERE id = ? AND status = 'pending'",
+            (pay_amount, now, int(row["id"])),
+        )
+        claimed = cursor.rowcount == 1
+        await cursor.close()
+        if not claimed:
+            return False
+
+        cursor = await conn.execute(
+            f"SELECT * FROM {table} WHERE id = ?", (order_id,)
+        )
+        found = await cursor.fetchone()
+        await cursor.close()
+        if found is None:
+            return False
+        order = dict(found)
+
+        if order["payment_status"] == "paid":
+            return False
+        if order["payment_status"] in ("expired", "canceled"):
+            logger.warning(
+                "Pembayaran PayKita masuk setelah pesanan %s ditutup.",
+                order["invoice"],
+            )
+            await conn.execute(
+                "INSERT INTO audit_log(actor_id, action, detail, created_at) "
+                "VALUES(?, ?, ?, ?)",
+                (
+                    0,
+                    "paykita_paid_late",
+                    f"{order['invoice']} amount={pay_amount} status={order['payment_status']}",
+                    now,
+                ),
+            )
+            # Notifikasi dikirim setelah transaksi selesai agar lock database
+            # tidak ditahan selama panggilan Telegram API.
+            late_order = order
+
+        if order["payment_status"] != "awaiting_verification":
+            cursor = await conn.execute(
+                f"UPDATE {table} SET payment_status = 'awaiting_verification', "
+                "order_status = 'waiting_verification', admin_note = NULL, "
+                "updated_at = ? WHERE id = ? AND payment_status IN "
+                "('pending_payment', 'rejected', 'resend_requested')",
+                (now, order_id),
+            )
+            changed = cursor.rowcount == 1
+            await cursor.close()
+            if not changed:
+                return False
+
+            payments_table = "nokos_payments" if order_kind == "nokos" else "payments"
+            attempt = int(
+                await _scalar_conn(
+                    conn,
+                    f"SELECT COUNT(*) FROM {payments_table} WHERE order_id = ?",
+                    (order_id,),
+                )
+            ) + 1
+            if order_kind == "nokos":
+                await conn.execute(
+                    "INSERT INTO nokos_payments(order_id, method_id, method_label, "
+                    "amount, proof_type, attempt, status, submitted_at) "
+                    "VALUES(?, ?, ?, ?, 'qris', ?, 'waiting', ?)",
+                    (
+                        order_id,
+                        method_id,
+                        method_label[:120],
+                        pay_amount,
+                        attempt,
+                        now,
+                    ),
+                )
+            else:
+                await conn.execute(
+                    "INSERT INTO payments(order_id, method_id, method_label, "
+                    "amount, proof_type, attempt, status, submitted_at) "
+                    "VALUES(?, ?, ?, ?, 'qris', ?, 'waiting', ?)",
+                    (
+                        order_id,
+                        method_id,
+                        method_label[:120],
+                        pay_amount,
+                        attempt,
+                        now,
+                    ),
+                )
+
+        await conn.execute(
+            "INSERT INTO audit_log(actor_id, action, detail, created_at) "
+            "VALUES(?, ?, ?, ?)",
+            (
+                0,
+                "paykita_paid",
+                f"{order['invoice']} amount={pay_amount} "
+                f"paykita={row.get('paykita_id')}",
+                now,
+            ),
+        )
+
+    if late_order is not None:
+        await notify.notify_admins(
+            bot,
+            "⚠️ <b>Pembayaran QRIS masuk setelah invoice ditutup</b>\n\n"
+            f"Invoice: <code>{esc(late_order['invoice'])}</code>\n"
+            f"Nominal: <b>{format_rupiah(pay_amount)}</b>\n"
+            f"Status pesanan: {esc(late_order['payment_status'])}\n\n"
+            "Periksa dashboard PayKita dan tindak lanjuti manual "
+            "(refund atau buat pesanan baru).",
+        )
+        return False
+
+    if order_kind == "nokos":
+        ok, message = await nokos_service.approve_payment(bot, db, order_id, 0)
+    else:
+        ok, message = await order_service.approve_payment(bot, db, order_id, 0)
+
+    await notify.notify_admins(
+        bot,
+        "⚡ <b>QRIS Otomatis Lunas</b>\n\n"
+        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+        f"Nominal: <b>{format_rupiah(pay_amount)}</b>\n"
+        f"ID PayKita: <code>{esc(row.get('paykita_id'))}</code>\n"
+        f"Status verifikasi: {'✅ dikirim ke provider' if ok else '⚠️ perlu dicek'}"
+        + ("" if ok else f"\nAlasan: {esc(message)}"),
+    )
+    return ok
+
+
+async def _scalar_conn(conn, sql: str, params: "tuple[Any, ...]" = ()) -> Any:
+    cursor = await conn.execute(sql, params)
+    row = await cursor.fetchone()
+    await cursor.close()
+    return row[0] if row is not None else 0
+
+
+async def check_and_settle(
+    bot,
+    db: Database,
+    settings: Mapping[str, Any],
+    order_kind: str,
+    order_id: int,
+) -> "tuple[bool, str, dict[str, Any] | None]":
+    """Periksa status satu transaksi sekarang (dipakai tombol pembeli)."""
+
+    row = await db.fetchone(
+        "SELECT * FROM paykita_orders WHERE order_kind = ? AND order_id = ? "
+        "ORDER BY id DESC LIMIT 1",
+        (order_kind, order_id),
+    )
+    if row is None:
+        return False, "Transaksi QRIS belum dibuat. Buka kembali info pembayaran.", None
+    if str(row["status"]) == "paid":
+        return False, "Pembayaran QRIS ini sudah lunas.", dict(row)
+    if not is_configured(settings):
+        return False, "QRIS otomatis belum diaktifkan admin.", dict(row)
+    try:
+        data = await fetch_order(settings, str(row["paykita_id"]))
+    except PayKitaError as exc:
+        return False, exc.message, dict(row)
+
+    status = str(data.get("status") or "pending").lower()
+    if status == "paid":
+        settled = await settle_paid(bot, db, row, data)
+        return (
+            True,
+            "Pembayaran diterima. Pesanan sedang diproses."
+            if settled
+            else "Pembayaran sudah tercatat sebelumnya.",
+            dict(row),
+        )
+    if status in CLOSED_STATUSES:
+        await db.execute(
+            "UPDATE paykita_orders SET status = ?, updated_at = ? WHERE id = ?",
+            (status, utc_iso(), int(row["id"])),
+        )
+        label = STATUS_LABELS.get(status, status)
+        return False, f"Transaksi QRIS {label.lower()}. Silakan buat ulang.", dict(row)
+    return False, "Pembayaran belum terdeteksi. Tunggu sebentar lalu cek lagi.", dict(row)
+
+
+async def poll_pending(bot, db: Database, limit: int = 10) -> int:
+    """Periksa transaksi QRIS yang masih menunggu pembayaran."""
+
+    settings = await db.get_settings()
+    if not is_configured(settings):
+        return 0
+    rows = await db.fetchall(
+        "SELECT * FROM paykita_orders WHERE status = 'pending' "
+        "ORDER BY id ASC LIMIT ?",
+        (limit,),
+    )
+    settled = 0
+    for row in rows:
+        expires = parse_dt(row.get("expires_at"))
+        if expires is not None and expires < now_utc():
+            await db.execute(
+                "UPDATE paykita_orders SET status = 'expired', updated_at = ? "
+                "WHERE id = ? AND status = 'pending'",
+                (utc_iso(), int(row["id"])),
+            )
+            continue
+        try:
+            data = await fetch_order(settings, str(row["paykita_id"]))
+        except PayKitaError as exc:
+            logger.info("Cek status PayKita %s gagal: %s", row["paykita_id"], exc.message)
+            continue
+        status = str(data.get("status") or "pending").lower()
+        if status == "paid":
+            if await settle_paid(bot, db, row, data):
+                settled += 1
+        elif status in CLOSED_STATUSES:
+            await db.execute(
+                "UPDATE paykita_orders SET status = ?, updated_at = ? WHERE id = ?",
+                (status, utc_iso(), int(row["id"])),
+            )
+    return settled

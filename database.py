@@ -26,6 +26,8 @@ from config import (
     DEFAULT_MARKUP_PERCENT,
     PAYMENT_EXPIRE_MINUTES,
     PAYMENT_TIMEOUT_MINUTES,
+    PAYKITA_API_KEY,
+    PAYKITA_BASE_URL,
     STATUS_SYNC_INTERVAL,
     UNIQUE_CODE_MAX,
     UNIQUE_CODE_MIN,
@@ -113,6 +115,27 @@ CREATE TABLE IF NOT EXISTS payment_methods (
     is_active          INTEGER NOT NULL DEFAULT 1,
     sort_order         INTEGER NOT NULL DEFAULT 0,
     created_at         TEXT NOT NULL
+);
+
+-- Transaksi QRIS otomatis PayKita. Satu pesanan hanya punya satu baris;
+-- transaksi baru menimpa baris lama agar tidak ada dua QR aktif sekaligus.
+CREATE TABLE IF NOT EXISTS paykita_orders (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_kind    TEXT NOT NULL DEFAULT 'smm',
+    order_id      INTEGER NOT NULL,
+    paykita_id    TEXT NOT NULL UNIQUE,
+    reference     TEXT,
+    base_amount   INTEGER NOT NULL DEFAULT 0,
+    pay_amount    INTEGER NOT NULL DEFAULT 0,
+    qris          TEXT,
+    checkout_url  TEXT,
+    status        TEXT NOT NULL DEFAULT 'pending',
+    method_id     INTEGER,
+    method_label  TEXT NOT NULL DEFAULT '',
+    expires_at    TEXT,
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL,
+    UNIQUE (order_kind, order_id)
 );
 
 CREATE TABLE IF NOT EXISTS orders (
@@ -382,6 +405,9 @@ DEFAULT_SETTINGS = {
     "payment_expire_minutes": PAYMENT_EXPIRE_MINUTES,
     "unique_code_min": UNIQUE_CODE_MIN,
     "unique_code_max": UNIQUE_CODE_MAX,
+    # QRIS otomatis PayKita (API key dapat diubah dari panel admin).
+    "paykita_api_key": PAYKITA_API_KEY,
+    "paykita_base_url": PAYKITA_BASE_URL,
     # Channel Telegram untuk struk & notifikasi toko (diatur dari panel admin).
     "channel_id": "",
     "channel_receipts_enabled": "1",

@@ -18,6 +18,7 @@ from services import (
     mutations,
     nokos as nokos_service,
     notify,
+    paykita as paykita_service,
     receipts,
 )
 from services.nokos_api import NokosError
@@ -564,12 +565,24 @@ async def _show_payment_card(
     ]
     if code:
         lines.append(f"Kode Unik: <b>+{code}</b>")
-        lines.append(f"Nominal Transfer: <b>{format_rupiah(_pay_amount(order))}</b>")
+        lines.append(f"Nominal Bayar: <b>{format_rupiah(_pay_amount(order))}</b>")
     lines.append(f"Batas Bayar: {fmt_dt(order.get('payment_deadline'))}")
     lines.append("")
+    automatic = [row for row in methods if str(row.get("kind") or "") == "paykita"]
+    manual = [row for row in methods if str(row.get("kind") or "") != "paykita"]
+    if automatic:
+        lines.append("⚡ <b>Bayar Otomatis</b>")
+        lines.append("QRIS PayKita. Pembayaran dicek sistem tanpa menunggu admin.")
+    if manual:
+        if automatic:
+            lines.append("")
+        lines.append("💳 <b>Bayar Manual</b>")
+        lines.append("Transfer bank/QRIS. Admin memeriksa bukti pembayaran.")
     if methods:
-        lines.append("Pilih metode di bawah untuk melihat rekening/QRIS.")
-        lines.append("Setelah membayar, kirim foto bukti transfer ke bot ini.")
+        lines.append("")
+        lines.append("Pilih salah satu tombol di bawah.")
+        if manual:
+            lines.append("Setelah membayar manual, kirim foto bukti pembayaran ke bot ini.")
     else:
         lines.append(
             "Belum ada metode pembayaran aktif. Tekan <b>📞 Hubungi Admin</b>."
@@ -585,13 +598,22 @@ async def _show_payment_card_method(
 ) -> None:
     """Kartu detail satu metode pembayaran nokos."""
 
+    if str(method.get("kind") or "") == "paykita":
+        await _show_paykita_card(update, context, order, method)
+        return
+
     code = int(order.get("unique_code") or 0)
+    is_qris = str(method.get("kind") or "") == "qris"
+    amount_label = "Nominal Bayar" if is_qris else "Nominal Transfer"
     details = str(method.get("details") or "-").strip()
     instructions = str(method.get("instructions") or "").strip()
     if not instructions:
         instructions = (
-            "Transfer persis sesuai nominal di atas, termasuk kode unik. "
-            "Setelah membayar, tekan tombol Kirim Bukti Transfer."
+            "Scan gambar QRIS di atas, masukkan nominal bayar persis seperti yang "
+            "tertera, lalu kirim foto bukti pembayaran."
+            if is_qris
+            else "Transfer persis sesuai nominal di atas, termasuk kode unik. "
+            "Setelah membayar, tekan tombol Kirim Bukti Pembayaran."
         )
     text = (
         f"💳 <b>{esc(method.get('label') or 'Pembayaran')}</b>\n\n"
@@ -602,18 +624,127 @@ async def _show_payment_card_method(
     if code:
         text += (
             f"Kode Unik: <b>+{code}</b>\n"
-            f"Nominal Transfer: <b>{format_rupiah(_pay_amount(order))}</b>\n"
+            f"{amount_label}: <b>{format_rupiah(_pay_amount(order))}</b>\n"
         )
     text += (
         f"Batas Bayar: {fmt_dt(order.get('payment_deadline'))}\n\n"
         f"{esc(instructions)}"
     )
+    if is_qris and not method.get("image_file_id"):
+        text += (
+            "\n\n⚠️ Gambar QRIS belum diunggah admin. Tekan "
+            "<b>📞 Hubungi Admin</b> untuk meminta gambar QRIS."
+        )
     await _render(
         update,
         text,
         nokos_kb.payment_card(int(order["id"]), int(method.get("id") or 0)),
         photo=method.get("image_file_id") or None,
     )
+
+
+async def _show_paykita_card(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    order: Mapping[str, Any],
+    method: Mapping[str, Any],
+) -> None:
+    """QRIS dinamis PayKita untuk pesanan nokos."""
+
+    db = get_db(context)
+    settings = await db.get_settings()
+    back = nokos_kb.back_home("⬅️ Metode Pembayaran", f"nks:pm:{order['id']}")
+    if not paykita_service.is_configured(settings):
+        await _render(
+            update,
+            "⚡ <b>QRIS Otomatis belum aktif</b>\n\n"
+            "Admin belum mengisi API key PayKita. Pilih metode lain atau "
+            "hubungi admin.",
+            back,
+        )
+        return
+
+    try:
+        transaction = await paykita_service.ensure_transaction(
+            db, "nokos", order, settings, method
+        )
+    except paykita_service.PayKitaError as exc:
+        logger.warning(
+            "PayKita gagal membuat order nokos %s: %s", order["invoice"], exc.message
+        )
+        await _render(
+            update,
+            "❌ <b>QRIS otomatis gagal dibuat</b>\n\n"
+            f"{esc(exc.message)}\n\n"
+            f"Kode: <code>{esc(exc.code)}</code>\n"
+            "Coba lagi beberapa saat atau pilih metode pembayaran lain.",
+            back,
+        )
+        return
+
+    amount = int(transaction.get("pay_amount") or order.get("total_price") or 0)
+    text = (
+        "⚡ <b>QRIS Otomatis</b>\n\n"
+        f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+        f"Produk: {esc(order.get('product_text') or '-')} — "
+        f"{esc(order.get('country_text') or '-')}\n"
+        f"Total Belanja: {format_rupiah(order.get('total_price'))}\n"
+        f"<b>Nominal Bayar: {format_rupiah(amount)}</b>\n"
+        f"Berlaku sampai: {fmt_dt(transaction.get('expires_at') or order.get('payment_deadline'))}\n\n"
+        "Scan QRIS di atas, lalu bayar TEPAT sesuai nominal. Nomor virtual "
+        "dibeli otomatis setelah pembayaran terdeteksi.\n\n"
+        f"Kode Transaksi: <code>{esc(transaction.get('paykita_id'))}</code>"
+    )
+    image = paykita_service.qr_image(order["invoice"], transaction.get("qris"))
+    if image is None:
+        text += (
+            "\n\n⚠️ Gambar QR tidak tersedia. Buka tombol "
+            "<b>Buka Halaman Pembayaran</b> di bawah."
+        )
+    await _render(
+        update,
+        text,
+        nokos_kb.paykita_card(
+            int(order["id"]),
+            int(method.get("id") or 0),
+            str(transaction.get("checkout_url") or ""),
+        ),
+        photo=image,
+    )
+
+
+async def _check_paykita_payment(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    order_id: int,
+    method_id: int = 0,
+) -> None:
+    """Cek status pembayaran QRIS otomatis untuk pesanan nokos."""
+
+    query = update.callback_query
+    db = get_db(context)
+    order = await db.fetchone(
+        "SELECT * FROM nokos_orders WHERE id = ? AND user_telegram_id = ?",
+        (order_id, int(update.effective_user.id)),
+    )
+    if not order:
+        await helpers.safe_answer(query, "Pesanan nokos tidak ditemukan.", True)
+        return
+    if order["payment_status"] not in PAYABLE_STATUSES + ("awaiting_verification",):
+        await helpers.safe_answer(
+            query,
+            "Status pembayaran: "
+            f"{nokos_service.payment_label(order['payment_status'])}.",
+            True,
+        )
+        return
+
+    settings = await db.get_settings()
+    ok, message, _transaction = await paykita_service.check_and_settle(
+        context.bot, db, settings, "nokos", order_id
+    )
+    await helpers.safe_answer(query, message, show_alert=not ok)
+    await _show_order_detail(update, context, order_id)
 
 
 async def _mark_transfer_claimed(
@@ -997,6 +1128,11 @@ async def cb_nokos(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     if action == "paycancel" and len(parts) > 2 and parts[2].isdigit():
         await _cancel_order_user(update, context, int(parts[2]))
+        return
+
+    if action == "pk" and len(parts) > 2 and parts[2].isdigit():
+        method = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 0
+        await _check_paykita_payment(update, context, int(parts[2]), method)
         return
 
     if action == "pm" and len(parts) > 2 and parts[2].isdigit():

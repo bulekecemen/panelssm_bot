@@ -496,13 +496,30 @@ Catatan:
 
 ## 10. Konfigurasi Metode Pembayaran
 
-Seluruh pembayaran bersifat **manual**: tidak ada payment gateway, deposit,
-saldo, Telegram Payments, maupun QRIS dinamis. Setelah invoice terbit, pembeli
-memilih salah satu metode aktif yang dikelola admin, melihat rekening/QRIS,
-mentransfer sendiri, lalu mengirim foto bukti ke bot.
+Ada dua mode pembayaran:
 
-Panel Admin → **💳 Metode Pembayaran**:
+- **Manual** (bawaan): tidak ada deposit, saldo, maupun Telegram Payments.
+  Setelah invoice terbit, pembeli memilih metode aktif yang dikelola admin,
+  melihat rekening/QRIS, mentransfer sendiri, lalu mengirim foto bukti ke bot.
+- **QRIS otomatis PayKita** (opsional, lihat bagian di bawah): bot membuat order
+  QRIS dinamis lewat API PayKita, menampilkan QR + nominal persis, lalu
+  memverifikasi pembayaran otomatis lewat polling tanpa webhook.
 
+Kedua mode tetap berjalan berdampingan dan **dipisah di layar pembeli**: bagian
+**⚡ Bayar Otomatis** hanya berisi metode `paykita`, lalu bagian
+**💳 Bayar Manual** berisi bank/QRIS/e-wallet yang diverifikasi admin. Daftar
+metode di panel admin juga dikelompokkan dengan cara yang sama. `callback_data`
+tetap `pm:<order>:<method>` (SMM) dan `nks:pm:<order>:<method>` (nokos), jadi
+flow manual dan tombol lama tidak berubah.
+
+Panel Admin → **💳 Metode Pembayaran** (tombolnya juga ada di layar
+**🏦 Rekening Transfer**):
+
+- **📱 Tambah QRIS** — sekali tekan: bot membuat metode QRIS statis bernama
+  `QRIS All Payment` (detail + instruksi scan siap pakai), lalu langsung meminta
+  **gambar QR toko**. Kirim fotonya dan QRIS langsung tampil di layar pembeli.
+  Tidak ada nomor rekening atau payload QR yang ditanam di kode; gambar QR
+  disimpan sebagai `file_id` milik bot.
 - **➕ Tambah Metode** — format `jenis|label|detail|instruksi`
   (`bank`, `qris`, `ewallet`, `other`). Contoh:
   `bank|BCA 1234567890|a.n. NAMA PEMILIK|Transfer sesuai nominal lalu kirim bukti`.
@@ -513,7 +530,44 @@ Panel Admin → **💳 Metode Pembayaran**:
 - **🗑️ Hapus Metode** — label pada pesanan lama tetap tersimpan.
 
 Semua perubahan langsung dipakai bot tanpa restart karena dibaca dari database.
-Bila belum ada metode aktif, pembeli diarahkan ke **📞 Hubungi Admin**.
+Bila belum ada metode aktif, pembeli diarahkan ke **📞 Hubungi Admin** dan daftar
+metode admin menawarkan **📱 Tambah QRIS**.
+
+Di layar pembeli, metode `qris` menampilkan gambar QR plus **Nominal Bayar**
+(bukan "Nominal Transfer") dan instruksi scan. Bila gambar QR belum diunggah,
+pembeli diberi tahu untuk menghubungi admin — tidak ada layar QRIS kosong.
+
+### QRIS otomatis PayKita (opsional)
+
+Metode berjenis `paykita` membuat QRIS dinamis dari API
+[PayKita](https://pay.digikita.id) untuk setiap invoice:
+
+1. Panel Admin → **💳 Metode Pembayaran** → **⚡ Tambah QRIS Otomatis**.
+2. Buka **🔑 PayKita**, isi API key `pk_live_...` dari dashboard PayKita
+   (Pengaturan → API Key). Bisa juga lewat `PAYKITA_API_KEY` di `.env`.
+   Pesan berisi key dihapus otomatis setelah disimpan.
+3. Pastikan QRIS statis sudah terpasang dan status pembayaran otomatis siap di
+   akun merchant, lalu tekan **🧪 Tes Koneksi**.
+4. Pembeli memilih metode QRIS otomatis: bot memanggil `POST /api/orders`,
+   menampilkan gambar QRIS (dibuat lokal dari payload `qris`), **Nominal Bayar**
+   persis dari `pay_amount`, masa berlaku, dan tombol **🔄 Cek Status
+   Pembayaran** + **🔗 Buka Halaman Pembayaran**.
+5. Job `paykita_sync` memeriksa `GET /api/orders/:id` setiap 30 detik. Saat
+   status `paid`, pesanan langsung ditandai lunas, diteruskan ke provider, dan
+   pembeli/admin diberi notifikasi — tanpa persetujuan admin.
+
+Catatan:
+
+- Bot memakai **polling**, bukan webhook, karena VPS/Termux umumnya tidak punya
+  domain HTTPS publik. Tidak ada port tambahan yang perlu dibuka.
+- Nominal yang ditampilkan selalu `pay_amount` dari PayKita (sudah termasuk fee
+  dan kode unik bila ada). Jangan menghitung ulang nominalnya.
+- Satu pesanan hanya punya satu baris `paykita_orders`; transaksi kedaluwarsa
+  diganti saat pembeli membuka kartu QRIS lagi, sehingga tidak ada dua QR aktif.
+- Pembayaran yang masuk **setelah** invoice kedaluwarsa tidak diproses otomatis;
+  admin diberi tahu untuk menindaklanjuti (refund/pesanan baru).
+- `PAYKITA_BASE_URL` (bawaan `https://pay.digikita.id/api`) bisa diubah dari
+  panel bila endpoint berubah.
 
 - **Batas waktu pembayaran**: Panel Admin → **⚙️ Pengaturan Bot** → **⏰ Batas Bayar** (5–10080 menit).
 - Nominal transfer = total belanja + kode unik 3 digit. Kode unik tetap
@@ -531,7 +585,7 @@ Bila belum ada metode aktif, pembeli diarahkan ke **📞 Hubungi Admin**.
 8. Pelanggan menekan **Konfirmasi Pesanan**.
 9. Bot membuat invoice (`INV-YYYYMMDD-XXXX`) dengan batas waktu.
 10. Pelanggan memilih metode pembayaran (rekening bank atau QRIS tampil di chat).
-11. Pelanggan membayar manual, lalu menekan **📤 Kirim Bukti Transfer** dan mengirim foto.
+11. Pelanggan membayar manual, lalu menekan **📤 Kirim Bukti Pembayaran** dan mengirim foto.
 12. Bukti disimpan dengan ID pesanan, diteruskan ke semua admin bersama ringkasan
     (nama pelanggan, invoice, nominal, metode, waktu, dan nomor bukti ke-berapa).
 13. Admin memeriksa bukti transfer, lalu memilih **Verifikasi**, **Tolak** (dengan
@@ -720,7 +774,7 @@ Tersedia pemeriksaan mandiri tanpa Telegram/internet:
 python tools/selfcheck.py
 ```
 
-Hasil pada build ini: **257 pemeriksaan lulus**, mencakup:
+Hasil pada build ini: **275 pemeriksaan lulus**, mencakup:
 
 - perhitungan markup, prioritas markup, harga manual, pembulatan ke atas;
 - validasi link & jumlah;
@@ -746,7 +800,10 @@ Hasil pada build ini: **257 pemeriksaan lulus**, mencakup:
 - pesanan berbayar yang macet di `submitting` (SMM) atau `buying` (nokos) karena proses berhenti saat memanggil provider ditandai gagal-kirim setelah 15 menit, admin diberi tahu untuk memeriksa panel provider lebih dulu, tidak ada pengiriman/pembelian ulang otomatis, dan hasil provider yang datang terlambat tetap disimpan agar pesanan tidak dikirim/beli dobel (mekanismenya dipusatkan di `services/recovery.py`);
 - pesanan hasil pemulihan yang ternyata **sudah ada** di provider bisa diisi ID pesanan/nomor-nya dari Panel Admin (tombol **Isi ID Provider** di detail pesanan SMM, **Isi ID Provider** di detail nokos); ID yang tersimpan membuat tombol kirim/beli ulang hilang sehingga pesanan tidak dobel, dengan validasi format, audit log, dan notifikasi pelanggan;
 - penghapusan riwayat chat per pengguna/semua **tidak** menghapus pesanan, pembayaran, bukti, atau struk;
-- konsistensi tampilan tombol (bagian `[12b]`): seluruh 321 tombol di `keyboards/` hanya memakai gaya `success`/`primary`/`danger`, tidak ada label yang masih memakai penanda warna 🔵/🟡/🟢/🔴, ketiga warna terpakai sesuai peran, dan tombol netral tetap ada;
+- konsistensi tampilan tombol (bagian `[12b]`): seluruh 342 tombol di `keyboards/` hanya memakai gaya `success`/`primary`/`danger`, tidak ada label yang masih memakai penanda warna 🔵/🟡/🟢/🔴, ketiga warna terpakai sesuai peran, dan tombol netral tetap ada;
+- anti aksi palsu per keyboard (bagian `[12c]`): setiap fungsi di `keyboards/` dipindai dan gagal bila satu keyboard merender `callback_data` yang sama dua kali, sementara cabang `if`/`else` yang saling eksklusif (mis. sakelar layanan Nokos, `return` lebih awal) tidak ikut ditandai;
+- jangkauan pembayaran QRIS (bagian `[12d]`): tombol **💳 Metode Pembayaran** ada di Panel Admin dan layar Rekening Transfer, tombol **📱 Tambah QRIS** tersedia di daftar metode, preset membuat metode `qris` aktif lengkap dengan instruksi, dan menekannya dua kali tidak membuat metode ganda;
+- QRIS otomatis PayKita (bagian `[12e]`): tombol **⚡ Tambah QRIS Otomatis** & **🔑 PayKita** dapat dijangkau dari panel, preset membuat metode `paykita` aktif (idempoten), payload `qris` dirender menjadi PNG (QRIS kosong tidak membuat gambar palsu), transaksi menyimpan nominal/referensi/QRIS dan dipakai ulang selama masih aktif, serta `settle_paid` memverifikasi tepat satu kali, mencatat bukti `qris` dengan nominal PayKita, dan meneruskan pesanan ke provider sekali sebagai aktor sistem;
 
 Selain itu sudah diverifikasi: seluruh file berhasil dikompilasi, semua modul dapat di-import, `build_application()` berhasil mendaftarkan seluruh handler, dan setiap keyboard dapat dirender.
 
@@ -883,14 +940,14 @@ Metode QRIS statis menampilkan gambar QRIS (`payment_methods.image_file_id`)
 yang diunggah admin lewat **🖼️ Ganti Gambar QRIS**; metode e-wallet menampilkan
 nomor/detail akun sebagai teks. Semua teks metode berasal dari database.
 
-Tombol: **📤 Kirim Bukti Transfer**, **✅ Saya sudah bayar** (menandai menunggu
+Tombol: **📤 Kirim Bukti Pembayaran**, **✅ Saya sudah bayar** (menandai menunggu
 verifikasi, **bukan** lunas), **📞 Hubungi Admin**, **❌ Batalkan order**
 (melepas kode unik), **⬅️ Ganti Metode**, dan **🔎 Cek Pesanan**.
 
 ### 21.5 Alur verifikasi manual
 
 1. Pembeli memilih metode, mentransfer sendiri sesuai nominal, lalu mengirim
-   foto bukti lewat **📤 Kirim Bukti Transfer**.
+   foto bukti lewat **📤 Kirim Bukti Pembayaran**.
 2. Bot menyimpan bukti (`file_id`, pengirim, nominal, metode, waktu, nomor
    bukti) lalu meneruskan foto + ringkasannya ke semua admin.
 3. Admin membuka **💳 Verifikasi Pembayaran** atau detail pesanan. Antrean dan
@@ -923,7 +980,7 @@ membuktikan dana benar-benar masuk.
 | 6 | Tombol "Saya sudah bayar" tanpa foto bukti | status `awaiting_verification`, **bukan** lunas |
 | 7 | Metode dinonaktifkan admin | hilang dari daftar metode pembeli |
 
-Uji otomatis: `python tools/selfcheck.py` (257 pemeriksaan, termasuk alokasi
+Uji otomatis: `python tools/selfcheck.py` (275 pemeriksaan, termasuk alokasi
 kode unik dan anti-duplikasi verifikasi).
 
 ### 21.7 Batasan jujur
@@ -941,7 +998,7 @@ kode unik dan anti-duplikasi verifikasi).
 
 1. Pelanggan membuat pesanan → bot menampilkan daftar metode pembayaran aktif.
 2. Pelanggan memilih metode, melihat rekening/QRIS + nominal berkode, lalu transfer sendiri.
-3. Pelanggan menekan **📤 Kirim Bukti Transfer** dan mengirim **foto** bukti ke chat bot.
+3. Pelanggan menekan **📤 Kirim Bukti Pembayaran** dan mengirim **foto** bukti ke chat bot.
 4. Bot menyimpan `file_id` foto, `chat_id` pengirim (`payments.sender_id`), ID pesanan, nominal, metode, tanggal, waktu, dan nomor bukti (`attempt`).
 5. Bot menampilkan kembali foto itu di chat dengan status “Menunggu Verifikasi Admin”, lalu meneruskan foto + ringkasan ke semua admin.
 6. Admin membuka **Daftar Pesanan → detail → 🖼️ Lihat Bukti Pembayaran** atau **🖼️ Riwayat Bukti**, lalu memilih **Verifikasi**, **Tolak**, atau **🔁 Minta Kirim Ulang**.
@@ -1111,7 +1168,7 @@ Yang dicatat adalah pesan masuk pengguna, layar/menu bot (dengan `message_id` bi
 
 ### 22.8 Batasan yang jujur
 
-- Uji langsung ke Telegram/provider nokos membutuhkan token bot, API key provider, rekening nyata, dan channel sungguhan; lingkungan pengembangan ini memverifikasi lewat `python tools/selfcheck.py` (257 pemeriksaan), skrip integrasi DB, dan objek keyboard, bukan aplikasi Telegram asli.
+- Uji langsung ke Telegram/provider nokos membutuhkan token bot, API key provider, rekening nyata, dan channel sungguhan; lingkungan pengembangan ini memverifikasi lewat `python tools/selfcheck.py` (275 pemeriksaan), skrip integrasi DB, dan objek keyboard, bukan aplikasi Telegram asli. Panggilan API PayKita diuji dengan klien palsu — transaksi LIVE sungguhan membutuhkan API key dan QRIS merchant aktif.
 - Semua pembayaran diverifikasi manual oleh admin. Bot tidak membaca mutasi rekening bank, jadi admin harus mencocokkan nominal bukti dengan mutasi rekening sungguhan sebelum menekan Verifikasi. Jangan pernah menganggap screenshot sebagai bukti lunas.
 - Telegram membatasi penghapusan pesan bot (48 jam). Pesan yang lebih lama tetap ada di chat pengguna meski baris database-nya sudah dihapus.
 - Perubahan channel hanya berlaku untuk transaksi **berikutnya**; struk lama yang sudah ditandai `skipped` tidak dikirim ulang ke channel baru.

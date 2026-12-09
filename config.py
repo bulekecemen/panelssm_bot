@@ -103,6 +103,13 @@ FIVESIM_BASE_URL: str = _clean(os.getenv("FIVESIM_BASE_URL"), "https://5sim.net/
 
 PAYMENT_TIMEOUT_MINUTES: int = _env_int("PAYMENT_TIMEOUT_MINUTES", 120)
 
+# QRIS otomatis lewat PayKita (pay.digikita.id). API key juga bisa diisi dari
+# Panel Admin → Metode Pembayaran → ⚡ PayKita; nilai di .env menjadi cadangan.
+PAYKITA_API_KEY: str = _clean(os.getenv("PAYKITA_API_KEY"))
+PAYKITA_BASE_URL: str = _clean(
+    os.getenv("PAYKITA_BASE_URL"), "https://pay.digikita.id/api"
+)
+
 # ----------------------------------------------------- transfer bank pribadi
 # Rekening tujuan transfer. Nilai ini menjadi bawaan; admin bisa mengubahnya
 # dari Panel Admin → Rekening Transfer tanpa restart bot.

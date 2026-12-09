@@ -48,6 +48,7 @@ def admin_home() -> InlineKeyboardMarkup:
                 btn("🏦 Rekening Transfer", "adm:mut", style="primary"),
                 btn("👥 Kelola Pengguna", "adm:users:0", style="primary"),
             ],
+            [btn("💳 Metode Pembayaran (QRIS/Bank/E-Wallet)", "adm:pm", style="primary")],
             [
                 btn("📢 Broadcast Pesan", "adm:bcast", style="primary"),
                 btn("⚙️ Pengaturan Bot", "adm:set", style="primary"),
@@ -235,9 +236,7 @@ def pending_payments_list(rows_data: Sequence[Mapping[str, Any]]) -> InlineKeybo
         ]
         for row in rows_data
     ]
-    if not rows:
-        # Antrean kosong: cukup satu jalan keluar, tanpa tombol yang sama dua kali.
-        return kb([[btn("⬅️ Panel Admin", "adm:home", style="primary")]])
+    # Satu jalan keluar saja, juga saat antrean kosong.
     rows.append([btn("⬅️ Panel Admin", "adm:home", style="primary")])
     return kb(rows)
 
@@ -467,10 +466,17 @@ def payment_methods_list(
         rows.append(nav)
     rows.append(
         [
-            btn("➕ Tambah Metode", "adm:pm:add", style="success"),
-            btn("⬅️ Panel", "adm:home", style="primary"),
+            btn("➕ Tambah Metode", "adm:pm:add", style="primary"),
+            btn("📱 Tambah QRIS", "adm:pm:qris", style="success"),
         ]
     )
+    rows.append(
+        [
+            btn("⚡ Tambah QRIS Otomatis", "adm:pm:pkadd", style="success"),
+            btn("🔑 PayKita", "adm:pk", style="primary"),
+        ]
+    )
+    rows.append([btn("⬅️ Panel", "adm:home", style="primary")])
     return kb(rows)
 
 
@@ -480,22 +486,43 @@ def payment_method_actions(method: Mapping[str, Any]) -> InlineKeyboardMarkup:
         toggle = btn("🚫 Nonaktifkan", f"adm:pm:t:{method_id}", style="danger")
     else:
         toggle = btn("✅ Aktifkan", f"adm:pm:t:{method_id}", style="success")
-    return kb(
+    rows: "list[list[InlineKeyboardButton]]" = [
+        [toggle],
         [
-            [toggle],
-            [
-                btn(
-                    "Ubah Label & Detail",
-                    f"adm:pm:e:{method_id}",
-                    style="primary",
-                )
-            ],
-            [btn("📝 Ubah Instruksi", f"adm:pm:instr:{method_id}", style="primary")],
-            [btn("🖼️ Ganti Gambar QRIS", f"adm:pm:img:{method_id}", style="primary")],
-            [btn("🗑️ Hapus Metode", f"adm:pm:del:{method_id}", style="danger")],
-            [btn("⬅️ Daftar Metode", "adm:pm:0", style="primary")],
-        ]
-    )
+            btn(
+                "Ubah Label & Detail",
+                f"adm:pm:e:{method_id}",
+                style="primary",
+            )
+        ],
+        [btn("📝 Ubah Instruksi", f"adm:pm:instr:{method_id}", style="primary")],
+    ]
+    # QRIS otomatis membuat gambar QR sendiri; unggahan manual tidak berlaku.
+    if str(method.get("kind") or "") != "paykita":
+        rows.append(
+            [btn("🖼️ Ganti Gambar QRIS", f"adm:pm:img:{method_id}", style="primary")]
+        )
+    rows.append([btn("🗑️ Hapus Metode", f"adm:pm:del:{method_id}", style="danger")])
+    rows.append([btn("⬅️ Daftar Metode", "adm:pm:0", style="primary")])
+    return kb(rows)
+
+
+def paykita_menu(configured: bool) -> InlineKeyboardMarkup:
+    """Pengaturan QRIS otomatis PayKita (API key & tes koneksi)."""
+
+    rows: "list[list[InlineKeyboardButton]]" = [
+        [btn("🔑 Isi / Ganti API Key", "adm:pk:key", style="primary")],
+        [btn("🔗 Ubah Base URL", "adm:pk:url", style="primary")],
+        [btn("🧪 Tes Koneksi", "adm:pk:test", style="success")],
+        [btn("📱 Tambah QRIS Otomatis", "adm:pm:pkadd", style="success")],
+    ]
+    if not configured:
+        rows.insert(
+            0,
+            [btn("📖 Cara Mendapatkan API Key", "adm:pk:cara", style="primary")],
+        )
+    rows.append([btn("⬅️ Metode Pembayaran", "adm:pm", style="primary")])
+    return kb(rows)
 
 
 def users_list(
@@ -551,6 +578,7 @@ def settings_menu() -> InlineKeyboardMarkup:
             [btn("📞 Kontak Admin", "adm:set:k:contact_admin", style="primary")],
             [btn("📖 Panduan Pembelian", "adm:set:k:guide_text", style="primary")],
             [btn("⚙️ Nokos", "adm:nks:set", style="primary")],
+            [btn("⚡ QRIS Otomatis (PayKita)", "adm:pk", style="primary")],
             [btn("🏦 Rekening Transfer", "adm:mut", style="primary")],
             [
                 btn(
@@ -583,6 +611,7 @@ def bank_menu() -> InlineKeyboardMarkup:
                 btn("🔻 Kode Unik Min", "adm:set:k:unique_code_min", style="primary"),
                 btn("🔺 Kode Unik Max", "adm:set:k:unique_code_max", style="primary"),
             ],
+            [btn("💳 Metode Pembayaran (QRIS dll)", "adm:pm", style="success")],
             [btn("⚙️ Pengaturan Bot", "adm:set", style="primary")],
         ]
     )

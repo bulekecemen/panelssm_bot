@@ -26,6 +26,32 @@ def countries(
     rows.append([btn("🏠 Menu Utama", "m:home", style="primary")])
     return kb(rows)
 
+def paykita_card(
+    order_id: int, method_id: int = 0, checkout_url: str = ""
+) -> InlineKeyboardMarkup:
+    """Kartu QRIS otomatis untuk pesanan nokos."""
+
+    rows: "list[list[InlineKeyboardButton]]" = [
+        [btn("🔄 Cek Status Pembayaran", f"nks:pk:{order_id}:{method_id}", style="success")]
+    ]
+    if checkout_url:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    "🔗 Buka Halaman Pembayaran", url=str(checkout_url)
+                )
+            ]
+        )
+    rows.append(
+        [
+            btn("⬅️ Ganti Metode", f"nks:pm:{order_id}", style="primary"),
+            btn("🔎 Detail", f"nks:od:{order_id}", style="primary"),
+        ]
+    )
+    rows.append([btn("📞 Hubungi Admin", "m:contact", style="primary")])
+    rows.append([btn("❌ Batalkan order", f"nks:paycancel:{order_id}", style="danger")])
+    return kb(rows)
+
 
 def products(
     rows_data: Sequence[Mapping[str, Any]], page: int, pages: int
@@ -78,12 +104,22 @@ def summary() -> InlineKeyboardMarkup:
 def payment_methods(
     order_id: int, methods: Sequence[Mapping[str, Any]]
 ) -> InlineKeyboardMarkup:
-    """Daftar metode pembayaran aktif untuk pesanan nokos."""
+    """Daftar metode pembayaran aktif untuk pesanan nokos.
 
+    Pembayaran otomatis (PayKita) dan pembayaran manual dipisah; tombol QRIS
+    otomatis tampil lebih dulu dengan gaya hijau.
+    """
+
+    automatic = [row for row in methods if str(row.get("kind") or "") == "paykita"]
+    manual = [row for row in methods if str(row.get("kind") or "") != "paykita"]
     rows: "list[list[InlineKeyboardButton]]" = [
-        [btn(f"💳 {row['label']}", f"nks:pm:{order_id}:{row['id']}", style="primary")]
-        for row in methods
+        [btn(f"⚡ {row['label']}", f"nks:pm:{order_id}:{row['id']}", style="success")]
+        for row in automatic
     ]
+    rows.extend(
+        [btn(f"💳 {row['label']}", f"nks:pm:{order_id}:{row['id']}", style="primary")]
+        for row in manual
+    )
     if not methods:
         rows.append([btn("📞 Hubungi Admin", "m:contact", style="primary")])
     rows.append(
@@ -100,7 +136,13 @@ def payment_card(order_id: int, method_id: int = 0) -> InlineKeyboardMarkup:
 
     return kb(
         [
-            [btn("📤 Kirim Bukti Transfer", f"nks:payproof:{order_id}:{method_id}", style="success")],
+            [
+                btn(
+                    "📤 Kirim Bukti Pembayaran",
+                    f"nks:payproof:{order_id}:{method_id}",
+                    style="success",
+                )
+            ],
             [btn("✅ Saya sudah bayar", f"nks:paydone:{order_id}", style="success")],
             [btn("📞 Hubungi Admin", "m:contact", style="primary")],
             [btn("❌ Batalkan order", f"nks:paycancel:{order_id}", style="danger")],
