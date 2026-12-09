@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -132,6 +133,39 @@ def qr_value(data: Mapping[str, Any]) -> str:
     """String QRIS dari response; URL gambar dipakai bila string tidak ada."""
 
     return _field(data, QR_TEXT_FIELDS) or _field(data, QR_IMAGE_FIELDS)
+
+
+def _expiry_stamp(value: Any) -> "str | None":
+    """Batas waktu PayKita dalam UTC ISO, atau ``None`` bila tidak layak.
+
+    PayKita kadang mengirim waktu tanpa zona, berupa angka epoch, atau waktu
+    yang sudah lewat. Nilai seperti itu tidak disimpan supaya kartu pembayaran
+    tidak menampilkan batas waktu yang salah; pemanggil lalu memakai batas
+    waktu pesanan buatan bot.
+    """
+
+    text = str(value if value is not None else "").strip()
+    if not text:
+        return None
+    dt = parse_dt(text[:-1] + "+00:00" if text.endswith("Z") else text)
+    if dt is None and text.replace(".", "", 1).isdigit():
+        stamp = int(float(text))
+        if stamp > 10_000_000_000:  # milidetik
+            stamp //= 1000
+        try:
+            dt = datetime.fromtimestamp(stamp, timezone.utc)
+        except (OverflowError, OSError, ValueError):  # pragma: no cover
+            dt = None
+    if dt is None:
+        logger.info("Batas waktu PayKita tidak dikenali: %s", text[:40])
+        return None
+    if dt <= now_utc():
+        logger.warning(
+            "Batas waktu PayKita %s sudah lewat; memakai batas waktu pesanan.",
+            text[:40],
+        )
+        return None
+    return utc_iso(dt)
 
 
 # ------------------------------------------------------------------ endpoint
@@ -254,10 +288,7 @@ async def _ensure_transaction(
 
     now = utc_iso()
     pay_amount = int(data.get("pay_amount") or base_amount)
-    expires_at = str(data.get("expires_at") or "").strip() or None
-    if expires_at and expires_at.endswith("Z"):
-        # Python < 3.11 belum mengenal sufiks Z pada fromisoformat.
-        expires_at = expires_at[:-1] + "+00:00"
+    expires_at = _expiry_stamp(data.get("expires_at"))
     await db.execute(
         """
         INSERT INTO paykita_orders(

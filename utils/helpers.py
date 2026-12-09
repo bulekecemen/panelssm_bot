@@ -76,6 +76,13 @@ def fmt_dt(value: Any, fmt: str = "%d/%m/%Y %H:%M") -> str:
     return dt.strftime(fmt) if dt else "-"
 
 
+def fmt_deadline(*values: Any) -> str:
+    """Batas waktu terdekat dari beberapa nilai (yang kosong dilewati)."""
+
+    times = [dt for dt in (local_dt(value) for value in values) if dt is not None]
+    return min(times).strftime("%d/%m/%Y %H:%M") if times else "-"
+
+
 def to_decimal(value: Any, default: str = "0") -> Decimal:
     if isinstance(value, Decimal):
         return value

@@ -26,6 +26,7 @@ from utils import helpers
 from utils.flags import flag_for
 from utils.helpers import (
     esc,
+    fmt_deadline,
     fmt_dt,
     format_rupiah,
     now_utc,
@@ -756,8 +757,8 @@ async def _show_paykita_card(
 
     amount = int(transaction.get("pay_amount") or order.get("total_price") or 0)
     store = str(settings.get("bot_name") or "PENELSSMSTORE").strip() or "PENELSSMSTORE"
-    deadline = fmt_dt(
-        transaction.get("expires_at") or order.get("payment_deadline")
+    deadline = fmt_deadline(
+        transaction.get("expires_at"), order.get("payment_deadline")
     )
     lines = [
         "⚡ <b>QRIS Otomatis</b>",

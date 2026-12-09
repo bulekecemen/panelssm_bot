@@ -26,7 +26,15 @@ from services import (
 )
 from services.orders import is_final_status, order_label, order_progress, payment_label
 from utils import helpers, validators
-from utils.helpers import esc, fmt_dt, format_price, format_rupiah, paginate, utc_iso
+from utils.helpers import (
+    esc,
+    fmt_deadline,
+    fmt_dt,
+    format_price,
+    format_rupiah,
+    paginate,
+    utc_iso,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -945,8 +953,8 @@ async def _show_paykita_card(
 
     amount = int(transaction.get("pay_amount") or order.get("total_price") or 0)
     store = str(settings.get("bot_name") or "PENELSSMSTORE").strip() or "PENELSSMSTORE"
-    deadline = fmt_dt(
-        transaction.get("expires_at") or order.get("payment_deadline")
+    deadline = fmt_deadline(
+        transaction.get("expires_at"), order.get("payment_deadline")
     )
     lines = [
         "⚡ <b>QRIS Otomatis</b>",
