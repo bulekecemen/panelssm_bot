@@ -242,6 +242,15 @@ def main() -> None:
             "Isi Telegram ID admin di .env (gunakan /id pada bot)."
         )
 
+    from services import atlantic as atlantic_service
+
+    if not atlantic_service.qr_dependency_ready():
+        logger.warning(
+            "Paket 'qrcode' belum terpasang: gambar QRIS otomatis tidak bisa "
+            "dibuat. Jalankan: %s lalu restart bot.",
+            atlantic_service.QRCODE_HINT,
+        )
+
     _acquire_instance_lock()
     application = build_application()
     _prepare_event_loop()

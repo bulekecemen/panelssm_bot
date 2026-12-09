@@ -38,6 +38,7 @@ from services import (  # noqa: E402
     nokos as nokos_service,
     notify as notify_service,
     orders as order_service,
+    atlantic as atlantic_service,
     pricing,
     receipts,
     smm_api,
@@ -1258,6 +1259,289 @@ async def run() -> None:
             "tambah QRIS berulang tidak membuat metode ganda",
         )
         await qris_db.close()
+
+        # ------------------------------------ QRIS otomatis Atlantic
+        print("\n[12e] QRIS otomatis Atlantic: metode, QR, & verifikasi otomatis")
+        atlantic_buttons = _markup_callbacks(admin_kb.payment_methods_list([], 0, 1))
+        check(
+            {"adm:pk", "adm:pm:pkadd"} <= atlantic_buttons
+            and "adm:pk" in _markup_callbacks(admin_kb.settings_menu()),
+            "tombol QRIS otomatis & pengaturan Atlantic bisa dijangkau admin",
+        )
+        pk_db = Database(str(Path(tmp) / "atlantic.db"))
+        await pk_db.connect()
+        pk_method_id, pk_created = await admin_panel.create_atlantic_method(pk_db)
+        pk_method_row = await pk_db.fetchone(
+            "SELECT * FROM payment_methods WHERE id = ?", (pk_method_id,)
+        )
+        check(
+            pk_created
+            and pk_method_row is not None
+            and pk_method_row["kind"] == "atlantic"
+            and int(pk_method_row["is_active"]) == 1
+            and "otomatis" in str(pk_method_row["instructions"]).lower(),
+            "tambah QRIS otomatis membuat metode atlantic aktif dengan instruksi",
+        )
+        pk_again_id, pk_again_created = await admin_panel.create_atlantic_method(pk_db)
+        check(
+            not pk_again_created and pk_again_id == pk_method_id,
+            "tambah QRIS otomatis berulang tidak membuat metode ganda",
+        )
+        await pk_db.close()
+
+        original_receipt_dir = atlantic_service.RECEIPT_DIR
+        atlantic_service.RECEIPT_DIR = Path(tmp) / "receipts"
+        try:
+            qr_path = atlantic_service.qr_image("INV-UJI-QR", "0002010102TESTQR")
+            check(
+                qr_path is not None
+                and qr_path.is_file()
+                and qr_path.suffix == ".png"
+                and qr_path.stat().st_size > 0,
+                "QRIS dinamis Atlantic dirender menjadi gambar PNG",
+            )
+            check(
+                atlantic_service.qr_image("INV-UJI-QR", "") is None,
+                "QRIS kosong tidak menghasilkan gambar palsu",
+            )
+        finally:
+            atlantic_service.RECEIPT_DIR = original_receipt_dir
+
+        await db.set_setting("atlantic_api_key", "pk_live_uji_selfcheck")
+        pk_settings = await db.get_settings()
+        pk_order = await order_service.create_order(
+            db, user, service, 1000, "https://x.com/atlantic", settings
+        )
+        pk_method = {"id": 77, "label": "QRIS Otomatis (Atlantic)"}
+        fake_calls: "list[dict]" = []
+
+        async def fake_create(settings_, base_amount, reference, ttl_seconds):
+            fake_calls.append(
+                {
+                    "base": int(base_amount),
+                    "reference": str(reference),
+                    "ttl": int(ttl_seconds),
+                }
+            )
+            return {
+                "id": f"pay_uji_{len(fake_calls)}",
+                "pay_amount": int(base_amount) + 123,
+                "qris": "0002010102TESTQR",
+                "status": "pending",
+                "expires_at": utc_iso(helpers.now_utc() + timedelta(minutes=10)),
+            }
+
+        original_create = atlantic_service.create_qris_order
+        atlantic_service.create_qris_order = fake_create
+        try:
+            pk_trx = await atlantic_service.ensure_transaction(
+                db, "smm", pk_order, pk_settings, pk_method
+            )
+            pk_trx_again = await atlantic_service.ensure_transaction(
+                db, "smm", pk_order, pk_settings, pk_method
+            )
+        finally:
+            atlantic_service.create_qris_order = original_create
+        check(
+            pk_trx["atlantic_id"] == "pay_uji_1"
+            and int(pk_trx["pay_amount"]) == int(pk_order["total_price"]) + 123
+            and str(pk_trx["qris"]).startswith("000201")
+            and fake_calls
+            and fake_calls[0]["reference"] == pk_order["invoice"],
+            "transaksi Atlantic menyimpan nominal, QRIS, & referensi invoice",
+        )
+        check(
+            len(fake_calls) == 1 and pk_trx_again["id"] == pk_trx["id"],
+            "transaksi QRIS yang masih aktif dipakai ulang, bukan dibuat dobel",
+        )
+
+        approved: "list[tuple[int, int]]" = []
+
+        async def fake_approve(bot_, db_, order_id_, admin_id_):
+            approved.append((int(order_id_), int(admin_id_)))
+            return True, "terkirim"
+
+        original_approve = order_service.approve_payment
+        order_service.approve_payment = fake_approve
+        try:
+            settled = await atlantic_service.settle_paid(
+                bot, db, pk_trx, {"status": "paid", "pay_amount": pk_trx["pay_amount"]}
+            )
+            settled_again = await atlantic_service.settle_paid(
+                bot, db, pk_trx, {"status": "paid", "pay_amount": pk_trx["pay_amount"]}
+            )
+        finally:
+            order_service.approve_payment = original_approve
+        pk_after = await db.fetchone(
+            "SELECT * FROM orders WHERE id = ?", (int(pk_order["id"]),)
+        )
+        pk_payment = await db.fetchone(
+            "SELECT * FROM payments WHERE order_id = ? ORDER BY id DESC LIMIT 1",
+            (int(pk_order["id"]),),
+        )
+        check(
+            settled
+            and not settled_again
+            and pk_after["payment_status"] == "awaiting_verification",
+            "settle_paid memverifikasi QRIS tepat satu kali (idempoten)",
+        )
+        check(
+            pk_payment is not None
+            and str(pk_payment["proof_type"]) == "qris"
+            and int(pk_payment["amount"]) == int(pk_trx["pay_amount"]),
+            "bukti pembayaran QRIS tercatat dengan nominal dari Atlantic",
+        )
+        check(
+            approved == [(int(pk_order["id"]), 0)],
+            "pesanan QRIS diteruskan ke provider sekali sebagai aktor sistem",
+        )
+
+        async def fake_pending(settings_, atlantic_id_):
+            return {"id": atlantic_id_, "status": "pending"}
+
+        original_fetch = atlantic_service.fetch_order
+        atlantic_service.fetch_order = fake_pending
+        try:
+            pending_order = await order_service.create_order(
+                db, user, service, 1000, "https://x.com/atlantic-2", settings
+            )
+            original_create = atlantic_service.create_qris_order
+            atlantic_service.create_qris_order = fake_create
+            try:
+                await atlantic_service.ensure_transaction(
+                    db, "smm", pending_order, pk_settings, pk_method
+                )
+            finally:
+                atlantic_service.create_qris_order = original_create
+            ok_check, message_check, _ = await atlantic_service.check_and_settle(
+                bot, db, pk_settings, "smm", int(pending_order["id"])
+            )
+        finally:
+            atlantic_service.fetch_order = original_fetch
+        check(
+            not ok_check and "belum terdeteksi" in message_check,
+            "cek status menjelaskan pembayaran belum terdeteksi",
+        )
+
+        # ------------------------- pilihan otomatis/manual, QRIS, auto hapus
+        print("\n[12f] Pilihan Pembayaran Otomatis/Manual, tombol QRIS, auto hapus")
+        option_kb = menus.payment_options(42, True, True)
+        option_rows = [[b.text for b in row] for row in option_kb.inline_keyboard]
+        option_data = [
+            b.callback_data for row in option_kb.inline_keyboard for b in row
+        ]
+        check(
+            option_rows[0] == ["💳 PEMBAYARAN OTOMATIS"]
+            and option_rows[1] == ["🧾 PEMBAYARAN MANUAL"]
+            and option_data[0] == "pmo:42:a"
+            and option_data[1] == "pmo:42:m",
+            "tombol Pembayaran Otomatis tampil di atas Pembayaran Manual",
+        )
+        check(
+            "🧾 PEMBAYARAN MANUAL"
+            in [b.text for row in menus.payment_options(1, False, True).inline_keyboard for b in row],
+            "Pembayaran Manual tetap ada saat otomatis tidak aktif",
+        )
+        nokos_option_data = [
+            b.callback_data
+            for row in nokos_kb.payment_options(7, True, True).inline_keyboard
+            for b in row
+        ]
+        check(
+            nokos_option_data[:2] == ["nks:pmo:7:a", "nks:pmo:7:m"],
+            "pilihan pembayaran nokos memakai aksi yang benar",
+        )
+        qr_buttons = [b for row in menus.atlantic_card(42, 9).inline_keyboard for b in row]
+        check(
+            qr_buttons[0].text == "🔄 CEK PEMBAYARAN"
+            and qr_buttons[0].callback_data == "pk:42:9"
+            and qr_buttons[1].text == "❌ BATALKAN PEMBAYARAN"
+            and qr_buttons[1].callback_data == "pkc:42:9",
+            "kartu QRIS punya tombol Cek & Batalkan Pembayaran",
+        )
+        check(
+            all(not getattr(button, "url", None) for button in qr_buttons),
+            "kartu QRIS tidak mengarahkan pembeli ke browser",
+        )
+        nokos_qr_data = [
+            b.callback_data for row in nokos_kb.atlantic_card(7, 3).inline_keyboard for b in row
+        ]
+        check(
+            nokos_qr_data[:2] == ["nks:pk:7:3", "nks:pkc:7:3"],
+            "kartu QRIS nokos memakai aksi cek & batal yang benar",
+        )
+        panel_labels = [
+            label for label, _style in _button_specs() if "panel" in label.lower()
+        ]
+        check(not panel_labels, "kata 'panel' tidak lagi tampil di label tombol")
+
+        await db.set_setting("notice_autodelete_seconds", "30")
+        auto_settings = await db.get_settings()
+        check(
+            helpers.auto_delete_seconds(auto_settings) == 30
+            and helpers.auto_delete_seconds({"notice_autodelete_seconds": "0"}) == 0
+            and helpers.auto_delete_seconds({"notice_autodelete_seconds": "x"})
+            == helpers.DEFAULT_NOTICE_SECONDS,
+            "pengaturan waktu auto hapus dibaca dengan batas aman",
+        )
+
+        class TempBot:
+            def __init__(self) -> None:
+                self.deleted: "list[tuple[int, int]]" = []
+
+            async def send_message(self, **kwargs):
+                return SimpleNamespace(message_id=321)
+
+            async def delete_message(self, chat_id, message_id):
+                self.deleted.append((int(chat_id), int(message_id)))
+
+        temp_bot = TempBot()
+        await helpers.send_temp(temp_bot, 55, "uji sementara", 0.05)
+        await asyncio.sleep(0.2)
+        check(
+            temp_bot.deleted == [(55, 321)],
+            "pesan sementara dihapus otomatis sesuai waktu",
+        )
+        await db.set_setting("notice_autodelete_seconds", "45")
+
+        async def fake_cancel(settings_, atlantic_id_):
+            return {"id": atlantic_id_, "status": "cancelled"}
+
+        original_cancel = atlantic_service.cancel_order
+        original_fetch = atlantic_service.fetch_order
+        atlantic_service.cancel_order = fake_cancel
+        atlantic_service.fetch_order = fake_pending
+        try:
+            cancelled_ok, cancelled_note = await atlantic_service.cancel_transaction(
+                bot, db, pk_settings, "smm", int(pending_order["id"])
+            )
+        finally:
+            atlantic_service.cancel_order = original_cancel
+            atlantic_service.fetch_order = original_fetch
+        cancelled_row = await db.fetchone(
+            "SELECT * FROM atlantic_orders WHERE order_kind = 'smm' AND order_id = ?",
+            (int(pending_order["id"]),),
+        )
+        check(
+            cancelled_ok
+            and cancelled_row is not None
+            and str(cancelled_row["status"]) == "cancelled"
+            and "dibatalkan" in cancelled_note.lower(),
+            "batalkan pembayaran menutup QRIS yang masih aktif",
+        )
+        calls_before = len(fake_calls)
+        original_create = atlantic_service.create_qris_order
+        atlantic_service.create_qris_order = fake_create
+        try:
+            await atlantic_service.ensure_transaction(
+                db, "smm", pending_order, pk_settings, pk_method
+            )
+        finally:
+            atlantic_service.create_qris_order = original_create
+        check(
+            len(fake_calls) == calls_before + 1,
+            "QRIS baru dibuat setelah pembayaran dibatalkan",
+        )
 
         # -------------------------------------- notifikasi panjang & throttle
         print("\n[13] Notifikasi panjang & throttle per chat")

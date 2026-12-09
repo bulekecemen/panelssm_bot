@@ -501,9 +501,9 @@ Ada dua mode pembayaran:
 - **Manual** (bawaan): tidak ada deposit, saldo, maupun Telegram Payments.
   Setelah invoice terbit, pembeli memilih metode aktif yang dikelola admin,
   melihat rekening/QRIS, mentransfer sendiri, lalu mengirim foto bukti ke bot.
-- **QRIS otomatis PayKita** (opsional, lihat bagian di bawah): bot membuat order
-  QRIS dinamis lewat API PayKita, menampilkan QR + nominal persis, lalu
-  memverifikasi pembayaran otomatis lewat polling tanpa webhook.
+- **QRIS otomatis Atlantic Pedia** (opsional, lihat bagian di bawah): bot
+  membuat order QRIS dinamis lewat API Atlantic Pedia, menampilkan QR + nominal
+  persis, lalu memverifikasi pembayaran otomatis lewat polling tanpa webhook.
 
 Kedua mode tetap berjalan berdampingan dan **dipisah di layar pembeli**. Layar
 pilihan pembayaran hanya memuat dua tombol berurutan:
@@ -513,7 +513,7 @@ pilihan pembayaran hanya memuat dua tombol berurutan:
 [ 🧾 PEMBAYARAN MANUAL ]
 ```
 
-**Pembayaran Otomatis** membuka metode `paykita`: bot langsung membuat QRIS
+**Pembayaran Otomatis** membuka metode `atlantic`: bot langsung membuat QRIS
 dinamis dan mengirim gambarnya lewat `sendPhoto` ke chat (bukan tautan
 browser). Di bawah gambar tampil nama toko, nominal, status, batas waktu, dan
 cara bayar, ditambah tombol **🔄 CEK PEMBAYARAN** dan **❌ BATALKAN PEMBAYARAN**.
@@ -538,7 +538,7 @@ notifikasi admin, dan data transaksi **tidak** ikut dihapus.
 
 QRIS yang masih aktif tidak dihapus tanpa pembatalan: tombol
 **❌ BATALKAN PEMBAYARAN** memeriksa status ke provider lebih dulu (bila sudah
-dibayar, transaksi diselesaikan, bukan dibatalkan), menutup QRIS di PayKita,
+dibayar, transaksi diselesaikan, bukan dibatalkan), menutup QRIS di Atlantic Pedia,
 lalu mengganti tampilan QRIS dengan layar pilihan pembayaran.
 
 Menu Admin → **💳 Metode Pembayaran** (tombolnya juga ada di layar
@@ -566,37 +566,51 @@ Di layar pembeli, metode `qris` menampilkan gambar QR plus **Nominal Bayar**
 (bukan "Nominal Transfer") dan instruksi scan. Bila gambar QR belum diunggah,
 pembeli diberi tahu untuk menghubungi admin — tidak ada layar QRIS kosong.
 
-### QRIS otomatis PayKita (opsional)
+### QRIS otomatis Atlantic Pedia (opsional)
 
-Metode berjenis `paykita` membuat QRIS dinamis dari API
-[PayKita](https://pay.digikita.id) untuk setiap invoice:
+Metode berjenis `atlantic` membuat QRIS dinamis dari API
+[Atlantic Pedia](https://atlantich2h.com) untuk setiap invoice:
 
 1. Menu Admin → **💳 Metode Pembayaran** → **⚡ Tambah QRIS Otomatis**.
-2. Buka **🔑 PayKita**, isi API key `pk_live_...` dari dashboard PayKita
-   (Pengaturan → API Key). Bisa juga lewat `PAYKITA_API_KEY` di `.env`.
-   Pesan berisi key dihapus otomatis setelah disimpan.
+2. Buka **🔑 Atlantic**, lalu tekan **🔑 Isi / Ganti API Key**. Tempel API key
+   `pk_live_...` dari dashboard Atlantic Pedia (Pengaturan → API Key). Bisa juga
+   lewat `ATLANTIC_API_KEY` di `.env`. Pesan berisi key dihapus otomatis setelah
+   disimpan.
 3. Pastikan QRIS statis sudah terpasang dan status pembayaran otomatis siap di
-   akun merchant, lalu tekan **🧪 Tes Koneksi**.
-4. Pembeli memilih metode QRIS otomatis: bot memanggil `POST /api/orders`,
-   menampilkan gambar QRIS (dibuat lokal dari payload `qris`), **Nominal Bayar**
-   persis dari `pay_amount`, masa berlaku, dan tombol **🔄 Cek Status
-   Pembayaran** + **🔗 Buka Halaman Pembayaran**.
-5. Job `paykita_sync` memeriksa `GET /api/orders/:id` setiap 30 detik. Saat
-   status `paid`, pesanan langsung ditandai lunas, diteruskan ke provider, dan
-   pembeli/admin diberi notifikasi — tanpa persetujuan admin.
+   akun merchant Atlantic Pedia, lalu tekan **🧪 Tes Koneksi** (bot memanggil
+   `POST /get_profile` dan menampilkan nama akun + saldo).
+4. Pembeli memilih metode QRIS otomatis: bot memanggil `POST /deposit/create`
+   (`type=ewallet`, `metode=qris`), menampilkan gambar QRIS (dibuat lokal dari
+   payload `qr_string`/`qr_image`), **Nominal** persis dari response Atlantic
+   (`nominal`), dan batas waktu, dengan tombol **🔄 CEK PEMBAYARAN** + **❌
+   BATALKAN PEMBAYARAN**.
+5. Job `atlantic_sync` memanggil `POST /deposit/status` setiap 30 detik. Saat
+   status menjadi `success` (dinormalisasi ke `paid`), pesanan langsung ditandai
+   lunas, diteruskan ke provider, dan pembeli/admin diberi notifikasi — tanpa
+   persetujuan admin.
 
 Catatan:
 
+- Semua permintaan dikirim sebagai `application/x-www-form-urlencoded` ke
+  `ATLANTIC_BASE_URL` (bawaan `https://atlantich2h.com`) dengan `api_key` di
+  body. Endpoint yang dipakai: `POST /deposit/metode`, `POST /deposit/create`,
+  `POST /deposit/status`, `POST /deposit/cancel`, dan `POST /get_profile`.
 - Bot memakai **polling**, bukan webhook, karena VPS/Termux umumnya tidak punya
   domain HTTPS publik. Tidak ada port tambahan yang perlu dibuka.
-- Nominal yang ditampilkan selalu `pay_amount` dari PayKita (sudah termasuk fee
-  dan kode unik bila ada). Jangan menghitung ulang nominalnya.
-- Satu pesanan hanya punya satu baris `paykita_orders`; transaksi kedaluwarsa
+- Nominal yang ditampilkan diambil dari response Atlantic (`nominal`). Field
+  `fee` dari `/deposit/status` hanya dicatat, tidak ditambahkan ulang. Jangan
+  menghitung ulang nominalnya.
+- Satu pesanan hanya punya satu baris `atlantic_orders`; transaksi kedaluwarsa
   diganti saat pembeli membuka kartu QRIS lagi, sehingga tidak ada dua QR aktif.
 - Pembayaran yang masuk **setelah** invoice kedaluwarsa tidak diproses otomatis;
   admin diberi tahu untuk menindaklanjuti (refund/pesanan baru).
-- `PAYKITA_BASE_URL` (bawaan `https://pay.digikita.id/api`) bisa diubah dari
-  panel bila endpoint berubah.
+- `ATLANTIC_BASE_URL` bisa diubah dari panel (**🔗 Ubah Base URL**) bila endpoint
+  berubah.
+- `python webhook.py` menerima notifikasi deposit di `/webhook/atlantic` dan
+  `/webhook/deposit` (opsional, `ATLANTIC_WEBHOOK_SECRET` dicocokkan dengan
+  `?secret=` atau header `X-Webhook-Secret`). Format payload resmi Atlantic
+  belum terdokumentasi, jadi endpoint ini hanya mencatat dan menghapus duplikat;
+  status pembayaran tetap diverifikasi lewat API.
 
 - **Batas waktu pembayaran**: Menu Admin → **⚙️ Pengaturan Bot** → **⏰ Batas Bayar** (5–10080 menit).
 - Nominal transfer = total belanja + kode unik 3 digit. Kode unik tetap
@@ -833,7 +847,7 @@ Hasil pada build ini: **286 pemeriksaan lulus**, mencakup:
 - anti aksi palsu per keyboard (bagian `[12c]`): setiap fungsi di `keyboards/` dipindai dan gagal bila satu keyboard merender `callback_data` yang sama dua kali, sementara cabang `if`/`else` yang saling eksklusif (mis. sakelar layanan Nokos, `return` lebih awal) tidak ikut ditandai;
 - jangkauan pembayaran QRIS (bagian `[12d]`): tombol **💳 Metode Pembayaran** ada di Menu Admin dan layar Rekening Transfer, tombol **📱 Tambah QRIS** tersedia di daftar metode, preset membuat metode `qris` aktif lengkap dengan instruksi, dan menekannya dua kali tidak membuat metode ganda;
 - pilihan pembayaran (bagian `[12f]`): tombol **💳 PEMBAYARAN OTOMATIS** tampil di atas **🧾 PEMBAYARAN MANUAL** (SMM & nokos), kartu QRIS hanya memuat tombol cek & batal tanpa tautan browser, kata "panel" tidak lagi tampil di label tombol, waktu auto hapus dibaca dengan batas aman, pesan sementara benar-benar dihapus, dan setelah pembayaran dibatalkan transaksi lama ditutup serta QRIS baru bisa dibuat;
-- QRIS otomatis PayKita (bagian `[12e]`): tombol **⚡ Tambah QRIS Otomatis** & **🔑 PayKita** dapat dijangkau dari panel, preset membuat metode `paykita` aktif (idempoten), payload `qris` dirender menjadi PNG (QRIS kosong tidak membuat gambar palsu), transaksi menyimpan nominal/referensi/QRIS dan dipakai ulang selama masih aktif, serta `settle_paid` memverifikasi tepat satu kali, mencatat bukti `qris` dengan nominal PayKita, dan meneruskan pesanan ke provider sekali sebagai aktor sistem;
+- QRIS otomatis Atlantic Pedia (bagian `[12e]`): tombol **⚡ Tambah QRIS Otomatis** & **🔑 Atlantic** dapat dijangkau dari panel, preset membuat metode `atlantic` aktif (idempoten), payload `qr_string`/`qr_image` dirender menjadi PNG (QRIS kosong tidak membuat gambar palsu), transaksi disimpan di `atlantic_orders` dan dipakai ulang selama masih aktif, serta `settle_paid` memverifikasi tepat satu kali, mencatat bukti `qris` dengan nominal Atlantic, dan meneruskan pesanan ke provider sekali sebagai aktor sistem;
 
 Selain itu sudah diverifikasi: seluruh file berhasil dikompilasi, semua modul dapat di-import, `build_application()` berhasil mendaftarkan seluruh handler, dan setiap keyboard dapat dirender.
 
@@ -1205,7 +1219,7 @@ Yang dicatat adalah pesan masuk pengguna, layar/menu bot (dengan `message_id` bi
 
 ### 22.8 Batasan yang jujur
 
-- Uji langsung ke Telegram/provider nokos membutuhkan token bot, API key provider, rekening nyata, dan channel sungguhan; lingkungan pengembangan ini memverifikasi lewat `python tools/selfcheck.py` (286 pemeriksaan), skrip integrasi DB, dan objek keyboard, bukan aplikasi Telegram asli. Panggilan API PayKita diuji dengan klien palsu — transaksi LIVE sungguhan membutuhkan API key dan QRIS merchant aktif.
+- Uji langsung ke Telegram/provider nokos membutuhkan token bot, API key provider, rekening nyata, dan channel sungguhan; lingkungan pengembangan ini memverifikasi lewat `python tools/selfcheck.py` (286 pemeriksaan), skrip integrasi DB, dan objek keyboard, bukan aplikasi Telegram asli. Panggilan API Atlantic Pedia diuji dengan klien palsu — transaksi LIVE sungguhan membutuhkan API key dan QRIS merchant aktif.
 - Semua pembayaran diverifikasi manual oleh admin. Bot tidak membaca mutasi rekening bank, jadi admin harus mencocokkan nominal bukti dengan mutasi rekening sungguhan sebelum menekan Verifikasi. Jangan pernah menganggap screenshot sebagai bukti lunas.
 - Telegram membatasi penghapusan pesan bot (48 jam). Pesan yang lebih lama tetap ada di chat pengguna meski baris database-nya sudah dihapus.
 - Perubahan channel hanya berlaku untuk transaksi **berikutnya**; struk lama yang sudah ditandai `skipped` tidak dikirim ulang ke channel baru.

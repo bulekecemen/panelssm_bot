@@ -470,6 +470,12 @@ def payment_methods_list(
             btn("📱 Tambah QRIS", "adm:pm:qris", style="success"),
         ]
     )
+    rows.append(
+        [
+            btn("⚡ Tambah QRIS Otomatis", "adm:pm:pkadd", style="success"),
+            btn("🔑 Atlantic", "adm:pk", style="primary"),
+        ]
+    )
     rows.append([btn("⬅️ Admin", "adm:home", style="primary")])
     return kb(rows)
 
@@ -491,13 +497,32 @@ def payment_method_actions(method: Mapping[str, Any]) -> InlineKeyboardMarkup:
         ],
         [btn("📝 Ubah Instruksi", f"adm:pm:instr:{method_id}", style="primary")],
     ]
-    rows.append(
-        [btn("🖼️ Ganti Gambar QRIS", f"adm:pm:img:{method_id}", style="primary")]
-    )
+    # QRIS otomatis membuat gambar QR sendiri; unggahan manual tidak berlaku.
+    if str(method.get("kind") or "") != "atlantic":
+        rows.append(
+            [btn("🖼️ Ganti Gambar QRIS", f"adm:pm:img:{method_id}", style="primary")]
+        )
     rows.append([btn("🗑️ Hapus Metode", f"adm:pm:del:{method_id}", style="danger")])
     rows.append([btn("⬅️ Daftar Metode", "adm:pm:0", style="primary")])
     return kb(rows)
 
+
+def atlantic_menu(configured: bool) -> InlineKeyboardMarkup:
+    """Pengaturan QRIS otomatis Atlantic (API key & tes koneksi)."""
+
+    rows: "list[list[InlineKeyboardButton]]" = [
+        [btn("🔑 Isi / Ganti API Key", "adm:pk:key", style="primary")],
+        [btn("🔗 Ubah Base URL", "adm:pk:url", style="primary")],
+        [btn("🧪 Tes Koneksi", "adm:pk:test", style="success")],
+        [btn("📱 Tambah QRIS Otomatis", "adm:pm:pkadd", style="success")],
+    ]
+    if not configured:
+        rows.insert(
+            0,
+            [btn("📖 Cara Mendapatkan API Key", "adm:pk:cara", style="primary")],
+        )
+    rows.append([btn("⬅️ Metode Pembayaran", "adm:pm", style="primary")])
+    return kb(rows)
 
 
 def users_list(
@@ -560,6 +585,7 @@ def settings_menu() -> InlineKeyboardMarkup:
             ],
             [btn("📖 Panduan Pembelian", "adm:set:k:guide_text", style="primary")],
             [btn("⚙️ Nokos", "adm:nks:set", style="primary")],
+            [btn("⚡ QRIS Otomatis (Atlantic)", "adm:pk", style="primary")],
             [btn("🏦 Rekening Transfer", "adm:mut", style="primary")],
             [
                 btn(
