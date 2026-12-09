@@ -234,13 +234,11 @@ def confirm_order(service_id: int) -> InlineKeyboardMarkup:
 
 
 def payment_options(
-    order_id: int, has_automatic: bool, has_manual: bool
+    order_id: int, has_automatic: bool = False, has_manual: bool = True
 ) -> InlineKeyboardMarkup:
-    """Dua pilihan pembayaran: otomatis (QRIS) lebih dulu, manual di bawahnya."""
+    """Pilihan pembayaran: hanya pembayaran manual yang tersedia."""
 
     rows: list[list[InlineKeyboardButton]] = []
-    if has_automatic:
-        rows.append([success("💳 PEMBAYARAN OTOMATIS", f"pmo:{order_id}:a")])
     if has_manual:
         rows.append([primary("🧾 PEMBAYARAN MANUAL", f"pmo:{order_id}:m")])
     if not rows:
@@ -277,22 +275,14 @@ def payment_methods(
 ) -> InlineKeyboardMarkup:
     """Daftar metode pembayaran aktif yang dapat dipilih pembeli.
 
-    Pembayaran otomatis (PayKita) dan pembayaran manual dipisah: tombol QRIS
-    otomatis tampil lebih dulu dengan gaya hijau, lalu tombol transfer/QRIS
-    manual. ``callback_data`` tetap ``pm:<order>:<method>`` agar alur lama
-    tidak berubah.
+    Daftar metode pembayaran manual yang dapat dipilih pembeli.
+    ``callback_data`` tetap ``pm:<order>:<method>``.
     """
 
-    automatic = [row for row in methods if str(row.get("kind") or "") == "paykita"]
-    manual = [row for row in methods if str(row.get("kind") or "") != "paykita"]
     rows: list[list[InlineKeyboardButton]] = [
-        [success(f"⚡ {row['label']}", f"pm:{order_id}:{row['id']}")]
-        for row in automatic
-    ]
-    rows.extend(
         [primary(f"💳 {row['label']}", f"pm:{order_id}:{row['id']}")]
-        for row in manual
-    )
+        for row in methods
+    ]
     if not methods:
         rows.append([neutral("📞 Hubungi Admin", "m:contact")])
     rows.append(
@@ -320,19 +310,6 @@ def payment_card(order_id: int, method_id: int = 0) -> InlineKeyboardMarkup:
     return kb(rows)
 
 
-def paykita_card(order_id: int, method_id: int = 0) -> InlineKeyboardMarkup:
-    """Kartu QRIS otomatis: cek pembayaran dan batalkan pembayaran."""
-
-    return kb(
-        [
-            [success("🔄 CEK PEMBAYARAN", f"pk:{order_id}:{method_id}")],
-            [danger("❌ BATALKAN PEMBAYARAN", f"pkc:{order_id}:{method_id}")],
-            [
-                primary("⬅️ Ganti Metode", f"pm:{order_id}"),
-                neutral("🔎 Cek Pesanan", f"od:{order_id}"),
-            ],
-        ]
-    )
 
 
 def proof_resend(order_id: int) -> InlineKeyboardMarkup:

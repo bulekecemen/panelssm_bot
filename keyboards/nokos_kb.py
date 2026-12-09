@@ -26,20 +26,6 @@ def countries(
     rows.append([btn("🏠 Menu Utama", "m:home", style="primary")])
     return kb(rows)
 
-def paykita_card(order_id: int, method_id: int = 0) -> InlineKeyboardMarkup:
-    """Kartu QRIS otomatis nokos: cek dan batalkan pembayaran."""
-
-    return kb(
-        [
-            [btn("🔄 CEK PEMBAYARAN", f"nks:pk:{order_id}:{method_id}", style="success")],
-            [btn("❌ BATALKAN PEMBAYARAN", f"nks:pkc:{order_id}:{method_id}", style="danger")],
-            [
-                btn("⬅️ Ganti Metode", f"nks:pm:{order_id}", style="primary"),
-                btn("🔎 Cek Pesanan", f"nks:od:{order_id}", style="primary"),
-            ],
-        ]
-    )
-
 
 def products(
     rows_data: Sequence[Mapping[str, Any]], page: int, pages: int
@@ -90,13 +76,11 @@ def summary() -> InlineKeyboardMarkup:
 
 
 def payment_options(
-    order_id: int, has_automatic: bool, has_manual: bool
+    order_id: int, has_automatic: bool = False, has_manual: bool = True
 ) -> InlineKeyboardMarkup:
-    """Dua pilihan pembayaran nokos: otomatis lebih dulu, manual di bawahnya."""
+    """Pilihan pembayaran nokos: hanya pembayaran manual."""
 
     rows: "list[list[InlineKeyboardButton]]" = []
-    if has_automatic:
-        rows.append([btn("💳 PEMBAYARAN OTOMATIS", f"nks:pmo:{order_id}:a", style="success")])
     if has_manual:
         rows.append([btn("🧾 PEMBAYARAN MANUAL", f"nks:pmo:{order_id}:m", style="primary")])
     if not rows:
@@ -134,20 +118,13 @@ def payment_methods(
 ) -> InlineKeyboardMarkup:
     """Daftar metode pembayaran aktif untuk pesanan nokos.
 
-    Pembayaran otomatis (PayKita) dan pembayaran manual dipisah; tombol QRIS
-    otomatis tampil lebih dulu dengan gaya hijau.
+    Daftar metode pembayaran manual untuk pesanan nokos.
     """
 
-    automatic = [row for row in methods if str(row.get("kind") or "") == "paykita"]
-    manual = [row for row in methods if str(row.get("kind") or "") != "paykita"]
     rows: "list[list[InlineKeyboardButton]]" = [
-        [btn(f"⚡ {row['label']}", f"nks:pm:{order_id}:{row['id']}", style="success")]
-        for row in automatic
-    ]
-    rows.extend(
         [btn(f"💳 {row['label']}", f"nks:pm:{order_id}:{row['id']}", style="primary")]
-        for row in manual
-    )
+        for row in methods
+    ]
     if not methods:
         rows.append([btn("📞 Hubungi Admin", "m:contact", style="primary")])
     rows.append(

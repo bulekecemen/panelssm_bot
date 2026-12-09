@@ -12,7 +12,6 @@ from services import (
     mutations,
     nokos as nokos_service,
     orders,
-    paykita as paykita_service,
     receipts,
 )
 from utils.helpers import utc_iso
@@ -25,8 +24,6 @@ SYNC_BATCH = 20
 # memanggil provider). Interval pendek supaya admin cepat diberi tahu; jeda
 # aman per pesanan diatur oleh grace di masing-masing service.
 STUCK_INTERVAL = 120
-# QRIS otomatis diperiksa cepat agar pesanan lunas langsung diproses.
-PAYKITA_INTERVAL = 30
 
 
 async def expire_invoices_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -74,17 +71,6 @@ async def status_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     except Exception:  # noqa: BLE001
         logger.exception("Job sinkronisasi status gagal.")
 
-
-async def paykita_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Verifikasi otomatis QRIS PayKita yang masih menunggu pembayaran."""
-
-    db = context.application.bot_data["db"]
-    try:
-        settled = await paykita_service.poll_pending(context.bot, db)
-        if settled:
-            logger.info("%s pembayaran QRIS otomatis diverifikasi.", settled)
-    except Exception:  # noqa: BLE001 - job tidak boleh mematikan bot
-        logger.exception("Job sinkronisasi PayKita gagal.")
 
 
 async def nokos_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -181,9 +167,6 @@ def setup_jobs(application, sync_interval: int = 300) -> None:
     )
     job_queue.run_repeating(
         nokos_sync_job, interval=60, first=75, name="nokos_sync"
-    )
-    job_queue.run_repeating(
-        paykita_sync_job, interval=PAYKITA_INTERVAL, first=40, name="paykita_sync"
     )
     job_queue.run_repeating(
         receipt_retry_job, interval=120, first=100, name="receipt_retry"
