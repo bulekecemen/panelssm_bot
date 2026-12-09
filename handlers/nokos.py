@@ -12,7 +12,7 @@ from telegram.ext import ContextTypes
 
 from config import ADMIN_IDS
 from handlers.user import get_db, upsert_user
-from keyboards import admin_kb, nokos_kb
+from keyboards import admin_kb, menus, nokos_kb
 from services import (
     channel,
     mutations,
@@ -723,6 +723,23 @@ async def _show_paykita_card(
     method: Mapping[str, Any],
 ) -> None:
     """QRIS dinamis PayKita untuk pesanan nokos."""
+
+    if paykita_service.deadline_passed(order):
+        # QRIS lewat waktu tidak bisa dibayar; arahkan pembeli pesan ulang.
+        await _render(
+            update,
+            "⏰ <b>Waktu pembayaran sudah lewat</b>\n\n"
+            f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+            f"Batas waktu: {fmt_dt(order.get('payment_deadline'))}\n\n"
+            "QRIS ini tidak bisa dibayar lagi. Silakan pesan nomor baru.",
+            menus.kb(
+                [
+                    [menus.success("🛒 Pesan Nokos Lagi", "nks:home")],
+                    [menus.neutral("🔎 Cek Pesanan", f"nks:od:{order['id']}")],
+                ]
+            ),
+        )
+        return
 
     db = get_db(context)
     settings = await db.get_settings()

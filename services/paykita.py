@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import importlib.util
 import logging
 import struct
 import zlib
@@ -228,6 +229,25 @@ def _expiry_stamp(value: Any) -> "str | None":
     return utc_iso(dt)
 
 
+def deadline_passed(
+    order: Mapping[str, Any],
+    transaction: "Mapping[str, Any] | None" = None,
+) -> bool:
+    """True bila batas waktu pesanan atau QRIS sudah lewat.
+
+    Batas waktu terdekat yang dipakai, sama seperti yang tampil di kartu.
+    QRIS dengan batas waktu lewat tidak bisa dibayar lagi, jadi kartunya
+    tidak boleh ditampilkan.
+    """
+
+    deadline = parse_dt(order.get("payment_deadline"))
+    if transaction is not None:
+        stamp = parse_dt(transaction.get("expires_at"))
+        if stamp is not None and (deadline is None or stamp < deadline):
+            deadline = stamp
+    return deadline is not None and deadline <= now_utc()
+
+
 # ------------------------------------------------------------------ endpoint
 async def token_status(settings: Mapping[str, Any]) -> "dict[str, Any]":
     return await _call(settings, "GET", "/token/status")
@@ -305,27 +325,34 @@ async def _ensure_transaction(
     """
 
     order_id = int(order["id"])
+    deadline = parse_dt(order.get("payment_deadline"))
+    if deadline is not None and deadline <= now_utc():
+        raise PayKitaError(
+            "payment_expired",
+            "Batas waktu pembayaran sudah lewat. Silakan buat pesanan baru.",
+        )
     existing = await db.fetchone(
         "SELECT * FROM paykita_orders WHERE order_kind = ? AND order_id = ? "
         "AND status = 'pending'",
         (order_kind, order_id),
     )
+    if existing is not None and not deadline_passed(order, existing):
+        if str(existing.get("qris") or "").strip():
+            return dict(existing)
+        # Baris lama bisa tersimpan tanpa QRIS bila response create tidak
+        # memuatnya. Ambil ulang dari endpoint status agar QR muncul.
+        refreshed = await _refresh_qr(db, settings, existing)
+        return refreshed or dict(existing)
     if existing is not None:
-        expires = parse_dt(existing.get("expires_at"))
-        if expires is None or expires > now_utc():
-            if str(existing.get("qris") or "").strip():
-                return dict(existing)
-            # Baris lama bisa tersimpan tanpa QRIS bila response create tidak
-            # memuatnya. Ambil ulang dari endpoint status agar QR muncul.
-            refreshed = await _refresh_qr(db, settings, existing)
-            return refreshed or dict(existing)
+        # QRIS lama sudah lewat waktu dan tidak bisa dibayar; tutup dulu agar
+        # tidak ada dua QR aktif saat QRIS baru dibuat.
+        await _close_stale(db, settings, existing)
 
     base_amount = int(order.get("total_price") or 0)
     if base_amount <= 0:
         raise PayKitaError("invalid_amount", "Total pesanan tidak valid.")
 
     ttl = 15 * 60
-    deadline = parse_dt(order.get("payment_deadline"))
     if deadline is not None:
         ttl = int((deadline - now_utc()).total_seconds())
 
@@ -349,6 +376,11 @@ async def _ensure_transaction(
     now = utc_iso()
     pay_amount = int(data.get("pay_amount") or base_amount)
     expires_at = _expiry_stamp(data.get("expires_at"))
+    # Simpan batas waktu terdekat supaya baris kedaluwarsa tepat waktu dan
+    # kartu tidak pernah menawarkan QRIS yang sudah mati.
+    stamp = parse_dt(expires_at)
+    if deadline is not None and (stamp is None or deadline < stamp):
+        expires_at = utc_iso(deadline)
     await db.execute(
         """
         INSERT INTO paykita_orders(
@@ -411,6 +443,26 @@ async def _with_remote_qr(
     merged = dict(data)
     merged.update({key: val for key, val in fresh.items() if val not in (None, "")})
     return merged
+
+
+async def _close_stale(
+    db: Database, settings: Mapping[str, Any], row: Mapping[str, Any]
+) -> None:
+    """Tutup transaksi lama yang sudah lewat waktu (best effort)."""
+
+    paykita_id = str(row.get("paykita_id") or "").strip()
+    if paykita_id and is_configured(settings):
+        try:
+            await cancel_order(settings, paykita_id)
+        except PayKitaError as exc:
+            logger.info(
+                "PayKita tidak menutup QRIS lama %s: %s", paykita_id, exc.message
+            )
+    await db.execute(
+        "UPDATE paykita_orders SET status = 'expired', updated_at = ? "
+        "WHERE id = ? AND status = 'pending'",
+        (utc_iso(), int(row["id"])),
+    )
 
 
 async def _refresh_qr(
@@ -477,6 +529,33 @@ def _qr_png_file(invoice: str, data: bytes) -> Path:
     return path
 
 
+QRCODE_HINT = "pip install qrcode"
+_missing_qrcode_logged = False
+
+
+def qr_dependency_ready() -> bool:
+    """True bila paket ``qrcode`` tersedia untuk membuat gambar QRIS."""
+
+    try:
+        return importlib.util.find_spec("qrcode") is not None
+    except (ImportError, ValueError):  # pragma: no cover - lingkungan aneh
+        return False
+
+
+def _warn_missing_qrcode() -> None:
+    """Catat sekali bahwa paket ``qrcode`` belum terpasang."""
+
+    global _missing_qrcode_logged
+    if _missing_qrcode_logged:
+        return
+    _missing_qrcode_logged = True
+    logger.warning(
+        "Gambar QRIS otomatis tidak bisa dibuat: paket 'qrcode' belum "
+        "terpasang. Jalankan: %s lalu restart bot.",
+        QRCODE_HINT,
+    )
+
+
 def qr_image(invoice: str, qris_text: Any) -> "Path | str | None":
     """Ubah string QRIS menjadi PNG, atau teruskan URL gambar dari API.
 
@@ -491,13 +570,20 @@ def qr_image(invoice: str, qris_text: Any) -> "Path | str | None":
         return None
     if text.startswith(("http://", "https://")):
         return text
-    try:
-        low = text.lower()
-        if low.startswith("data:image/") and ";base64," in low:
+    low = text.lower()
+    if low.startswith("data:image/") and ";base64," in low:
+        try:
             raw = base64.b64decode(text.split(",", 1)[1], validate=False)
-            return _qr_png_file(invoice, raw)
+        except (TypeError, ValueError):
+            logger.warning("Gambar QRIS base64 rusak untuk %s", invoice)
+            return None
+        return _qr_png_file(invoice, raw)
+    try:
         import qrcode
-
+    except ImportError:
+        _warn_missing_qrcode()
+        return None
+    try:
         qr = qrcode.QRCode(
             version=None,
             error_correction=qrcode.constants.ERROR_CORRECT_M,

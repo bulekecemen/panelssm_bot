@@ -922,6 +922,24 @@ async def _show_paykita_card(
 ) -> None:
     """QRIS dinamis dari PayKita: nominal & gambar QR dibuat otomatis."""
 
+    if paykita_service.deadline_passed(order):
+        # QRIS yang batas waktunya lewat tidak bisa dibayar lagi, jadi jangan
+        # tampilkan gambarnya. Arahkan pembeli membuat pesanan baru.
+        await helpers.render(
+            update.callback_query,
+            "⏰ <b>Waktu pembayaran sudah lewat</b>\n\n"
+            f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+            f"Batas waktu: {fmt_dt(order.get('payment_deadline'))}\n\n"
+            "QRIS ini tidak bisa dibayar lagi. Silakan buat pesanan baru.",
+            menus.kb(
+                [
+                    [menus.success("🛒 Pesan Baru", "m:buy")],
+                    [menus.neutral("🔎 Cek Pesanan", f"od:{order['id']}")],
+                ]
+            ),
+        )
+        return
+
     db = get_db(context)
     settings = await db.get_settings()
     back = menus.back_menu("⬅️ Metode Pembayaran", f"pm:{order['id']}")
