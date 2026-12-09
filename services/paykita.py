@@ -16,7 +16,10 @@ umumnya tidak punya domain HTTPS publik yang bisa menerima callback.
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
+import struct
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
@@ -129,11 +132,68 @@ def _field(data: Mapping[str, Any], names: "tuple[str, ...]") -> str:
     return ""
 
 
+def _deep_field(data: Any, names: "tuple[str, ...]", depth: int = 0) -> str:
+    """Cari nama field QRIS sampai ke dalam objek bersarang."""
+
+    if depth > 4:
+        return ""
+    if isinstance(data, Mapping):
+        value = _field(data, names)
+        if value:
+            return value
+        children: Any = data.values()
+    elif isinstance(data, (list, tuple)):
+        children = data
+    else:
+        return ""
+    for child in children:
+        found = _deep_field(child, names, depth + 1)
+        if found:
+            return found
+    return ""
+
+
+def _strings(data: Any, depth: int = 0):
+    """Semua teks di dalam response, termasuk yang bersarang."""
+
+    if depth > 4:
+        return
+    if isinstance(data, Mapping):
+        for child in data.values():
+            yield from _strings(child, depth + 1)
+    elif isinstance(data, (list, tuple)):
+        for child in data:
+            yield from _strings(child, depth + 1)
+    elif isinstance(data, str) and data.strip():
+        yield data.strip()
+
+
+def _looks_like_qr(value: str) -> bool:
+    """True untuk payload QRIS, data gambar, atau URL gambar QR."""
+
+    text = value.strip()
+    low = text.lower()
+    if text.startswith("000201") and len(text) >= 40:
+        return True
+    if low.startswith("data:image/"):
+        return True
+    if low.startswith(("http://", "https://")):
+        path = low.split("?", 1)[0]
+        return path.endswith((".png", ".jpg", ".jpeg", ".webp")) or "/qr" in path
+    return False
+
+
 def qr_value(data: Mapping[str, Any]) -> str:
     """String QRIS dari response; URL gambar dipakai bila string tidak ada."""
 
-    return _field(data, QR_TEXT_FIELDS) or _field(data, QR_IMAGE_FIELDS)
-
+    value = _deep_field(data, QR_TEXT_FIELDS) or _deep_field(data, QR_IMAGE_FIELDS)
+    if value:
+        return value
+    # Nama field bisa berubah atau dibungkus objek lain; kenali dari isinya.
+    for candidate in _strings(data):
+        if _looks_like_qr(candidate):
+            return candidate
+    return ""
 
 def _expiry_stamp(value: Any) -> "str | None":
     """Batas waktu PayKita dalam UTC ISO, atau ``None`` bila tidak layak.
@@ -383,11 +443,47 @@ async def _refresh_qr(
     return updated
 
 
+def _qr_png_bytes(matrix: "list[list[bool]]", box: int = 8) -> bytes:
+    """PNG hitam-putih dari matriks QR, tanpa butuh Pillow."""
+
+    rows = bytearray()
+    for row in matrix:
+        line = bytearray()
+        for dark in row:
+            line += b"\x00" * box if dark else b"\xff" * box
+        scan = b"\x00" + bytes(line)
+        rows += scan * box
+    size = len(matrix[0]) * box
+    header = struct.pack(">IIBBBBB", size, size, 8, 0, 0, 0, 0)
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
+
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", zlib.compress(bytes(rows), 9))
+        + chunk(b"IEND", b"")
+    )
+
+
+def _qr_png_file(invoice: str, data: bytes) -> Path:
+    folder = Path(RECEIPT_DIR) / "qris"
+    folder.mkdir(parents=True, exist_ok=True)
+    safe = "".join(ch for ch in str(invoice) if ch.isalnum() or ch in "-_")
+    path = folder / f"{safe or 'qris'}.png"
+    path.write_bytes(data)
+    return path
+
+
 def qr_image(invoice: str, qris_text: Any) -> "Path | str | None":
     """Ubah string QRIS menjadi PNG, atau teruskan URL gambar dari API.
 
     Kembalian ``Path`` atau URL siap dikirim sebagai foto oleh
-    ``helpers.render``; ``None`` bila tidak ada QRIS.
+    ``helpers.render``; ``None`` bila tidak ada QRIS. Gambar PNG ditulis
+    sendiri agar tidak bergantung pada Pillow (di Termux Pillow dipasang
+    terpisah dan sering belum ada).
     """
 
     text = str(qris_text or "").strip()
@@ -396,14 +492,21 @@ def qr_image(invoice: str, qris_text: Any) -> "Path | str | None":
     if text.startswith(("http://", "https://")):
         return text
     try:
+        low = text.lower()
+        if low.startswith("data:image/") and ";base64," in low:
+            raw = base64.b64decode(text.split(",", 1)[1], validate=False)
+            return _qr_png_file(invoice, raw)
         import qrcode
 
-        folder = Path(RECEIPT_DIR) / "qris"
-        folder.mkdir(parents=True, exist_ok=True)
-        safe = "".join(ch for ch in str(invoice) if ch.isalnum() or ch in "-_")
-        path = folder / f"{safe or 'qris'}.png"
-        qrcode.make(text).save(path)
-        return path
+        qr = qrcode.QRCode(
+            version=None,
+            error_correction=qrcode.constants.ERROR_CORRECT_M,
+            box_size=8,
+            border=4,
+        )
+        qr.add_data(text)
+        qr.make(fit=True)
+        return _qr_png_file(invoice, _qr_png_bytes(qr.get_matrix()))
     except Exception:  # noqa: BLE001 - QR opsional, teks tetap tampil
         logger.warning("Gagal membuat gambar QRIS untuk %s", invoice, exc_info=True)
         return None
