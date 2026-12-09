@@ -29,6 +29,7 @@ import httpx
 
 from config import HTTP_TIMEOUT, ATLANTIC_API_KEY, ATLANTIC_BASE_URL, RECEIPT_DIR
 from database import Database
+from utils import secretbox
 from utils.helpers import esc, format_rupiah, now_utc, parse_dt, utc_iso
 
 logger = logging.getLogger(__name__)
@@ -63,7 +64,17 @@ class AtlanticError(Exception):
 
 
 def api_key(settings: Mapping[str, Any]) -> str:
-    return str(settings.get("atlantic_api_key") or ATLANTIC_API_KEY or "").strip()
+    """API key Atlantic; nilai terenkripsi di database dibuka di sini."""
+
+    raw = str(settings.get("atlantic_api_key") or ATLANTIC_API_KEY or "").strip()
+    return secretbox.unseal(raw).strip() if raw else ""
+
+
+def gateway_enabled(settings: Mapping[str, Any]) -> bool:
+    """True bila admin tidak mematikan payment gateway."""
+
+    raw = str(settings.get("atlantic_enabled", "1")).strip().lower()
+    return raw not in ("0", "false", "off", "no")
 
 
 def base_url(settings: Mapping[str, Any]) -> str:
@@ -75,6 +86,12 @@ def is_configured(settings: Mapping[str, Any]) -> bool:
     """True bila API key Atlantic sudah tersedia (menu admin atau .env)."""
 
     return bool(api_key(settings))
+
+
+def is_ready(settings: Mapping[str, Any]) -> bool:
+    """True bila QRIS otomatis boleh dipakai (aktif dan ada API key)."""
+
+    return gateway_enabled(settings) and is_configured(settings)
 
 
 async def _call(
@@ -333,6 +350,11 @@ async def _ensure_transaction(
     menimpa baris lama sehingga tidak pernah ada dua QR aktif sekaligus.
     """
 
+    if not gateway_enabled(settings):
+        raise AtlanticError(
+            "gateway_disabled",
+            "QRIS otomatis sedang dinonaktifkan admin. Pilih metode lain.",
+        )
     order_id = int(order["id"])
     deadline = parse_dt(order.get("payment_deadline"))
     if deadline is not None and deadline <= now_utc():
@@ -387,9 +409,9 @@ async def _ensure_transaction(
         """
         INSERT INTO atlantic_orders(
             order_kind, order_id, atlantic_id, reference, base_amount,
-            pay_amount, qris, status, method_id, method_label,
+            pay_amount, qris, status, gateway_status, method_id, method_label,
             expires_at, created_at, updated_at
-        ) VALUES(?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)
+        ) VALUES(?, ?, ?, ?, ?, ?, ?, 'pending', 'pending', ?, ?, ?, ?, ?)
         ON CONFLICT(order_kind, order_id) DO UPDATE SET
             atlantic_id  = excluded.atlantic_id,
             reference   = excluded.reference,
@@ -397,6 +419,7 @@ async def _ensure_transaction(
             pay_amount  = excluded.pay_amount,
             qris        = excluded.qris,
             status      = 'pending',
+            gateway_status = 'pending',
             method_id   = excluded.method_id,
             method_label= excluded.method_label,
             expires_at  = excluded.expires_at,
@@ -441,8 +464,8 @@ async def _close_stale(
                 "Atlantic tidak menutup QRIS lama %s: %s", atlantic_id, exc.message
             )
     await db.execute(
-        "UPDATE atlantic_orders SET status = 'expired', updated_at = ? "
-        "WHERE id = ? AND status = 'pending'",
+        "UPDATE atlantic_orders SET status = 'expired', gateway_status = 'expired', "
+        "updated_at = ? WHERE id = ? AND status = 'pending'",
         (utc_iso(), int(row["id"])),
     )
 
@@ -607,10 +630,11 @@ async def settle_paid(
 
     late_order: "dict[str, Any] | None" = None
     async with db.transaction() as conn:
+        remote_status = str((data or {}).get("status") or "paid").lower()
         cursor = await conn.execute(
-            "UPDATE atlantic_orders SET status = 'paid', pay_amount = ?, "
-            "updated_at = ? WHERE id = ? AND status = 'pending'",
-            (pay_amount, now, int(row["id"])),
+            "UPDATE atlantic_orders SET status = 'paid', gateway_status = ?, "
+            "pay_amount = ?, updated_at = ? WHERE id = ? AND status = 'pending'",
+            (remote_status, pay_amount, now, int(row["id"])),
         )
         claimed = cursor.rowcount == 1
         await cursor.close()
@@ -762,7 +786,7 @@ async def check_and_settle(
         return False, "Transaksi QRIS belum dibuat. Buka kembali info pembayaran.", None
     if str(row["status"]) == "paid":
         return False, "Pembayaran QRIS ini sudah lunas.", dict(row)
-    if not is_configured(settings):
+    if not is_ready(settings):
         return False, "QRIS otomatis belum diaktifkan admin.", dict(row)
     try:
         data = await fetch_order(settings, str(row["atlantic_id"]))
@@ -781,8 +805,9 @@ async def check_and_settle(
         )
     if status in CLOSED_STATUSES:
         await db.execute(
-            "UPDATE atlantic_orders SET status = ?, updated_at = ? WHERE id = ?",
-            (status, utc_iso(), int(row["id"])),
+            "UPDATE atlantic_orders SET status = ?, gateway_status = ?, "
+            "updated_at = ? WHERE id = ?",
+            (status, status, utc_iso(), int(row["id"])),
         )
         label = STATUS_LABELS.get(status, status)
         return False, f"Transaksi QRIS {label.lower()}. Silakan buat ulang.", dict(row)
@@ -855,7 +880,8 @@ async def cancel_transaction(
                 )
 
         changed = await db.execute(
-            "UPDATE atlantic_orders SET status = 'cancelled', updated_at = ? "
+            "UPDATE atlantic_orders SET status = 'cancelled', "
+            "gateway_status = COALESCE(gateway_status, 'pending'), updated_at = ? "
             "WHERE id = ? AND status = 'pending'",
             (utc_iso(), int(row["id"])),
         )
@@ -868,7 +894,7 @@ async def poll_pending(bot, db: Database, limit: int = 10) -> int:
     """Periksa transaksi QRIS yang masih menunggu pembayaran."""
 
     settings = await db.get_settings()
-    if not is_configured(settings):
+    if not is_ready(settings):
         return 0
     rows = await db.fetchall(
         "SELECT * FROM atlantic_orders WHERE status = 'pending' "
@@ -891,14 +917,16 @@ async def poll_pending(bot, db: Database, limit: int = 10) -> int:
             continue
         if status in CLOSED_STATUSES:
             await db.execute(
-                "UPDATE atlantic_orders SET status = ?, updated_at = ? WHERE id = ?",
-                (status, utc_iso(), int(row["id"])),
+                "UPDATE atlantic_orders SET status = ?, gateway_status = ?, "
+                "updated_at = ? WHERE id = ?",
+                (status, status, utc_iso(), int(row["id"])),
             )
             continue
         expires = parse_dt(row.get("expires_at"))
         if expires is not None and expires < now_utc():
             await db.execute(
-                "UPDATE atlantic_orders SET status = 'expired', updated_at = ? "
+                "UPDATE atlantic_orders SET status = 'expired', "
+                "gateway_status = 'pending', updated_at = ? "
                 "WHERE id = ? AND status = 'pending'",
                 (utc_iso(), int(row["id"])),
             )

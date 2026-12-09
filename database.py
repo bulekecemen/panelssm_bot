@@ -32,6 +32,7 @@ from config import (
     UNIQUE_CODE_MAX,
     UNIQUE_CODE_MIN,
 )
+from utils import secretbox
 from utils.helpers import now_utc, utc_iso
 
 logger = logging.getLogger(__name__)
@@ -129,6 +130,7 @@ CREATE TABLE IF NOT EXISTS atlantic_orders (
     pay_amount    INTEGER NOT NULL DEFAULT 0,
     qris          TEXT,
     status        TEXT NOT NULL DEFAULT 'pending',
+    gateway_status TEXT NOT NULL DEFAULT 'pending',
     method_id     INTEGER,
     method_label  TEXT NOT NULL DEFAULT '',
     expires_at    TEXT,
@@ -409,8 +411,13 @@ DEFAULT_SETTINGS = {
     "unique_code_min": UNIQUE_CODE_MIN,
     "unique_code_max": UNIQUE_CODE_MAX,
     # QRIS otomatis Atlantic (API key dapat diubah dari menu admin).
+    # API key disimpan terenkripsi; lihat utils/secretbox.py.
     "atlantic_api_key": ATLANTIC_API_KEY,
     "atlantic_base_url": ATLANTIC_BASE_URL,
+    "atlantic_enabled": "1",
+    "atlantic_api_key_updated_at": "",
+    "atlantic_gateway_status": "",
+    "atlantic_gateway_checked_at": "",
     # Channel Telegram untuk struk & notifikasi toko (diatur dari menu admin).
     "channel_id": "",
     "channel_receipts_enabled": "1",
@@ -608,6 +615,35 @@ class Database:
             await self.conn.commit()
             logger.info("Migrasi database: kolom chat_logs.message_id ditambahkan.")
 
+        # Kolom respons gateway pada transaksi QRIS Atlantic (riwayat admin).
+        cursor = await self.conn.execute("PRAGMA table_info(atlantic_orders)")
+        columns = {row["name"] for row in await cursor.fetchall()}
+        await cursor.close()
+        if "gateway_status" not in columns:
+            await self.conn.execute(
+                "ALTER TABLE atlantic_orders ADD COLUMN gateway_status TEXT "
+                "NOT NULL DEFAULT 'pending'"
+            )
+            await self.conn.commit()
+            logger.info(
+                "Migrasi database: kolom atlantic_orders.gateway_status ditambahkan."
+            )
+
+        # API key Atlantic lama yang masih teks biasa dienkripsi sekali di sini.
+        cursor = await self.conn.execute(
+            "SELECT value FROM settings WHERE key = 'atlantic_api_key'"
+        )
+        row = await cursor.fetchone()
+        await cursor.close()
+        raw_key = str(row[0] or "") if row is not None else ""
+        if raw_key and not secretbox.is_sealed(raw_key):
+            await self.conn.execute(
+                "UPDATE settings SET value = ? WHERE key = 'atlantic_api_key'",
+                (secretbox.seal(raw_key),),
+            )
+            await self.conn.commit()
+            logger.info("Migrasi database: API key Atlantic dienkripsi.")
+
         # Sisa pengaturan pembayaran online lama dibersihkan total.
         cursor = await self.conn.execute(
             "DELETE FROM settings WHERE key LIKE 'doku_%'"
@@ -640,10 +676,14 @@ class Database:
         now = utc_iso()
         async with self._lock:
             for key, value in DEFAULT_SETTINGS.items():
+                stored = str(value)
+                # API key dari .env langsung disimpan terenkripsi.
+                if key == "atlantic_api_key" and stored:
+                    stored = secretbox.seal(stored)
                 await self.conn.execute(
                     "INSERT INTO settings(key, value) VALUES(?, ?) "
                     "ON CONFLICT(key) DO NOTHING",
-                    (key, str(value)),
+                    (key, stored),
                 )
             await self.conn.execute(
                 "INSERT INTO audit_log(actor_id, action, detail, created_at) "

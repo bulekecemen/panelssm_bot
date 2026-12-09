@@ -44,10 +44,10 @@ def admin_home() -> InlineKeyboardMarkup:
                 btn("🏷️ Harga & Markup", "adm:price", style="primary"),
                 btn("🔗 API SMM", "adm:prov", style="primary"),
             ],
-            [
-                btn("🏦 Rekening Transfer", "adm:mut", style="primary"),
+                        [btn("🏦 Rekening Transfer", "adm:mut", style="primary"),
                 btn("👥 Kelola Pengguna", "adm:users:0", style="primary"),
             ],
+            [btn("⚙️ Pengaturan Payment Gateway", "adm:pk", style="primary")],
             [btn("💳 Metode Pembayaran (QRIS/Bank/E-Wallet)", "adm:pm", style="primary")],
             [
                 btn("📢 Broadcast Pesan", "adm:bcast", style="primary"),
@@ -507,21 +507,68 @@ def payment_method_actions(method: Mapping[str, Any]) -> InlineKeyboardMarkup:
     return kb(rows)
 
 
-def atlantic_menu(configured: bool) -> InlineKeyboardMarkup:
-    """Pengaturan QRIS otomatis Atlantic (API key & tes koneksi)."""
+def atlantic_menu(configured: bool, enabled: bool = True) -> InlineKeyboardMarkup:
+    """Pengaturan Payment Gateway Atlantic (API key, tes, riwayat)."""
 
     rows: "list[list[InlineKeyboardButton]]" = [
-        [btn("🔑 Isi / Ganti API Key", "adm:pk:key", style="primary")],
-        [btn("🔗 Ubah Base URL", "adm:pk:url", style="primary")],
-        [btn("🧪 Tes Koneksi", "adm:pk:test", style="success")],
-        [btn("📱 Tambah QRIS Otomatis", "adm:pm:pkadd", style="success")],
+        [btn("🔑 Simpan / Perbarui API Key", "adm:pk:key", style="primary")],
+        [btn("🧪 Tes Koneksi API", "adm:pk:test", style="success")],
+        [btn("📜 Riwayat Transaksi Atlantic", "adm:pktx:all:0", style="primary")],
     ]
+    if enabled:
+        rows.append(
+            [btn("⏹️ Nonaktifkan Gateway", "adm:pk:off", style="danger")]
+        )
+    else:
+        rows.append([btn("▶️ Aktifkan Gateway", "adm:pk:on", style="success")])
+    rows.append([btn("🔗 Ubah Base URL", "adm:pk:url", style="primary")])
+    rows.append([btn("📱 Tambah QRIS Otomatis", "adm:pm:pkadd", style="success")])
     if not configured:
         rows.insert(
             0,
             [btn("📖 Cara Mendapatkan API Key", "adm:pk:cara", style="primary")],
         )
-    rows.append([btn("⬅️ Metode Pembayaran", "adm:pm", style="primary")])
+    rows.append([btn("⬅️ Pengaturan", "adm:set", style="primary")])
+    return kb(rows)
+
+
+ATLANTIC_TX_FILTERS = (
+    ("all", "🗂️ Semua", "adm:pktx:all:0"),
+    ("paid", "✅ Berhasil", "adm:pktx:paid:0"),
+    ("pending", "⏳ Pending", "adm:pktx:pending:0"),
+    ("failed", "❌ Gagal", "adm:pktx:failed:0"),
+    ("expired", "⏰ Kedaluwarsa", "adm:pktx:expired:0"),
+)
+
+
+def atlantic_tx_list(
+    filter_key: str, page: int, pages: int
+) -> InlineKeyboardMarkup:
+    """Filter status & navigasi halaman riwayat transaksi Atlantic."""
+
+    rows: "list[list[InlineKeyboardButton]]" = []
+    row: "list[InlineKeyboardButton]" = []
+    for key, label, data in ATLANTIC_TX_FILTERS:
+        row.append(
+            btn(
+                ("• " if key == filter_key else "") + label,
+                data,
+                style="success" if key == filter_key else "primary",
+            )
+        )
+        if len(row) == 2:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    nav: "list[InlineKeyboardButton]" = []
+    if page > 0:
+        nav.append(btn("⬅️", f"adm:pktx:{filter_key}:{page - 1}", style="primary"))
+    if page < pages - 1:
+        nav.append(btn("➡️", f"adm:pktx:{filter_key}:{page + 1}", style="primary"))
+    if nav:
+        rows.append(nav)
+    rows.append([btn("⬅️ Payment Gateway", "adm:pk", style="primary")])
     return kb(rows)
 
 
@@ -585,7 +632,8 @@ def settings_menu() -> InlineKeyboardMarkup:
             ],
             [btn("📖 Panduan Pembelian", "adm:set:k:guide_text", style="primary")],
             [btn("⚙️ Nokos", "adm:nks:set", style="primary")],
-            [btn("⚡ QRIS Otomatis (Atlantic)", "adm:pk", style="primary")],
+            [btn("⚙️ Pengaturan Payment Gateway", "adm:pk", style="primary")],
+            [btn("📜 Riwayat Transaksi Atlantic", "adm:pktx:all:0", style="primary")],
             [btn("🏦 Rekening Transfer", "adm:mut", style="primary")],
             [
                 btn(

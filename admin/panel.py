@@ -30,7 +30,7 @@ from services import (
     receipts,
 )
 from services.smm_api import ProviderError, get_adapter, mask_key
-from utils import helpers, validators
+from utils import helpers, secretbox, validators
 from utils.helpers import (
     LOCAL_TZ,
     esc,
@@ -1183,7 +1183,7 @@ async def _add_atlantic_method(
     db = get_db(context)
     method_id, created = await create_atlantic_method(db)
     settings = await db.get_settings()
-    configured = atlantic_service.is_configured(settings)
+    configured = atlantic_service.is_ready(settings)
     if created:
         await db.audit(
             update.effective_user.id, "payment_method_added", f"atlantic:{method_id}"
@@ -1209,9 +1209,9 @@ async def _add_atlantic_method(
         lines.extend(
             [
                 "",
-                "⚠️ <b>API key Atlantic belum diisi.</b> Tekan tombol 🔑 Atlantic, "
-                "lalu tempel API key <code>pk_live_...</code> dari dashboard "
-                "Atlantic Pedia (Pengaturan → API Key).",
+                "⚠️ <b>Gateway otomatis belum siap.</b> Tekan tombol ⚙️ "
+                "Pengaturan Payment Gateway, isi API key "
+                "<code>pk_live_...</code>, dan pastikan gateway aktif.",
                 "Pastikan juga QRIS statis sudah aktif di akun merchant Atlantic Pedia.",
             ]
         )
@@ -1222,37 +1222,56 @@ async def _add_atlantic_method(
     )
 
 
+def _gateway_indicator(settings: "dict[str, Any]") -> str:
+    """Teks status koneksi gateway yang disimpan setelah tes terakhir."""
+
+    if not atlantic_service.is_configured(settings):
+        return "❌ Belum dikonfigurasi"
+    if not atlantic_service.gateway_enabled(settings):
+        return "🔴 Nonaktif"
+    status = str(settings.get("atlantic_gateway_status") or "").strip()
+    if status == "connected":
+        return "🟢 Terhubung"
+    if status == "error":
+        return "🟠 Gagal terhubung — tes ulang"
+    return "⚪ Siap (belum dites)"
+
+
 async def _show_atlantic(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ) -> None:
-    """Panel pengaturan QRIS otomatis Atlantic."""
+    """Pengaturan Payment Gateway Atlantic (API key, status, on/off)."""
 
     db = get_db(context)
     settings = await db.get_settings()
     key = atlantic_service.api_key(settings)
-    if key:
-        masked = f"{key[:8]}…{key[-4:]}" if len(key) > 14 else "Tersimpan ✅"
-    else:
-        masked = "Belum diisi"
+    enabled = atlantic_service.gateway_enabled(settings)
+    masked = secretbox.mask(key)
+    updated = settings.get("atlantic_api_key_updated_at") or ""
+    checked = settings.get("atlantic_gateway_checked_at") or ""
     methods = int(
         await db.scalar(
             "SELECT COUNT(*) FROM payment_methods WHERE kind = 'atlantic'", default=0
         )
     )
     text = (
-        "⚡ <b>QRIS Otomatis (Atlantic)</b>\n\n"
+        "⚙️ <b>Pengaturan Payment Gateway</b>\n\n"
+        "Gateway otomatis: <b>Atlantic Pedia</b>\n"
         f"🔑 API Key: <b>{esc(masked)}</b>\n"
+        f"🔌 Status gateway: <b>{'Aktif 🟢' if enabled else 'Nonaktif 🔴'}</b>\n"
+        f"📡 Indikator koneksi: <b>{_gateway_indicator(settings)}</b>\n"
+        f"🕒 API key diperbarui: {esc(fmt_dt(updated) if updated else '-')}\n"
+        f"🧪 Tes terakhir: {esc(fmt_dt(checked) if checked else '-')}\n"
         f"🌐 Base URL: <code>{esc(atlantic_service.base_url(settings))}</code>\n"
-        f"📱 Metode aktif: <b>{methods}</b>\n"
-        f"Status: <b>{'Siap ✅' if key else 'Belum siap ❌'}</b>\n\n"
-        "Bot membuat order LIVE lewat API Atlantic, menampilkan QRIS dinamis, "
-        "lalu memeriksa status pembayaran setiap 30 detik. Tidak perlu webhook "
-        "atau domain publik.\n\n"
-        "API key diambil dari dashboard Atlantic Pedia "
-        "(Pengaturan → API Key, <code>pk_live_...</code>). Jangan bagikan key ini."
+        f"📱 Metode aktif: <b>{methods}</b>\n\n"
+        "Bot membuat order LIVE lewat API Atlantic, menampilkan QRIS dinamis "
+        "di chat, lalu memeriksa status pembayaran setiap 30 detik. Tidak perlu "
+        "webhook atau domain publik.\n\n"
+        "API key disimpan terenkripsi di database dan hanya ditampilkan sebagian. "
+        "Ambil key dari dashboard Atlantic Pedia (Pengaturan → API Key)."
     )
     await helpers.render(
-        update.callback_query, text, admin_kb.atlantic_menu(bool(key))
+        update.callback_query, text, admin_kb.atlantic_menu(bool(key), enabled)
     )
 
 
@@ -1263,10 +1282,13 @@ async def _test_atlantic(
 
     db = get_db(context)
     settings = await db.get_settings()
-    back = admin_kb.back_admin("adm:pk", "⬅️ Atlantic")
+    back = admin_kb.back_admin("adm:pk", "⬅️ Payment Gateway")
+    now = utc_iso()
     try:
         data = await atlantic_service.get_profile(settings)
     except atlantic_service.AtlanticError as exc:
+        await db.set_setting("atlantic_gateway_status", "error")
+        await db.set_setting("atlantic_gateway_checked_at", now)
         await helpers.render(
             update.callback_query,
             "❌ <b>Koneksi Atlantic gagal</b>\n\n"
@@ -1275,6 +1297,8 @@ async def _test_atlantic(
             back,
         )
         return
+    await db.set_setting("atlantic_gateway_status", "connected")
+    await db.set_setting("atlantic_gateway_checked_at", now)
     text = (
         "✅ <b>Koneksi Atlantic Berhasil</b>\n\n"
         f"Nama: <b>{esc(data.get('name') or '-')}</b>\n"
@@ -1285,6 +1309,96 @@ async def _test_atlantic(
         f"Status: <b>{esc(data.get('status') or '-')}</b>"
     )
     await helpers.render(update.callback_query, text, back)
+
+
+ATLANTIC_TX_CONDITIONS = {
+    "all": ("1 = 1", ()),
+    "paid": ("status IN ('paid','success')", ()),
+    "pending": ("status = 'pending'", ()),
+    "failed": ("status IN ('failed','cancelled','canceled','cancel')", ()),
+    "expired": ("status = 'expired'", ()),
+}
+
+ATLANTIC_TX_LABELS = {
+    "all": "Semua",
+    "paid": "Berhasil",
+    "pending": "Pending",
+    "failed": "Gagal",
+    "expired": "Kedaluwarsa",
+}
+
+
+async def _show_atlantic_transactions(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    filter_key: str = "all",
+    page: int = 0,
+) -> None:
+    """Riwayat transaksi QRIS Atlantic dengan filter status."""
+
+    db = get_db(context)
+    condition, params = ATLANTIC_TX_CONDITIONS.get(
+        filter_key, ATLANTIC_TX_CONDITIONS["all"]
+    )
+    total = int(
+        await db.scalar(
+            f"SELECT COUNT(*) FROM atlantic_orders WHERE {condition}",
+            tuple(params),
+            default=0,
+        )
+    )
+    pages = max(1, math.ceil(total / PER_PAGE)) if total else 1
+    page = max(0, min(page, pages - 1))
+    rows = await db.fetchall(
+        f"SELECT * FROM atlantic_orders WHERE {condition} "
+        "ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+        tuple(params) + (PER_PAGE, page * PER_PAGE),
+    )
+    label = ATLANTIC_TX_LABELS.get(filter_key, filter_key)
+    if not rows:
+        text = (
+            f"📜 <b>Riwayat Transaksi Atlantic — {label}</b>\n\n"
+            "Tidak ada transaksi pada filter ini."
+        )
+    else:
+        lines = [
+            f"📜 <b>Riwayat Transaksi Atlantic — {label}</b>",
+            f"Total: {total} transaksi",
+            "",
+        ]
+        for index, row in enumerate(rows, start=1):
+            kind = str(row.get("order_kind") or "smm")
+            table = "nokos_orders" if kind == "nokos" else "orders"
+            service_col = "product_text" if kind == "nokos" else "service_name"
+            detail = await db.fetchone(
+                f"SELECT x.invoice, x.{service_col} AS service_name, "
+                "u.full_name AS buyer_name, u.username AS buyer_username "
+                f"FROM {table} x LEFT JOIN users u ON u.id = x.user_id "
+                "WHERE x.id = ?",
+                (row.get("order_id"),),
+            )
+            detail = detail or {}
+            buyer = str(detail.get("buyer_name") or "-")[:40]
+            username = str(detail.get("buyer_username") or "").strip()
+            if username:
+                buyer += f" (@{username})"
+            amount = int(row.get("pay_amount") or row.get("base_amount") or 0)
+            remote = str(row.get("gateway_status") or row.get("status") or "-")
+            lines.append(
+                f"{index}. <code>{esc(detail.get('invoice') or row.get('reference') or '-')}</code> "
+                f"— {esc(atlantic_service.status_label(row.get('status')))}\n"
+                f"   ID Atlantic: <code>{esc(row.get('atlantic_id'))}</code>\n"
+                f"   Pembeli: {esc(buyer)}\n"
+                f"   Layanan: {esc(helpers.clip(detail.get('service_name') or '-', 60))}\n"
+                f"   Total: <b>{format_rupiah(amount)}</b>\n"
+                f"   Metode: {esc(row.get('method_label') or '-')}\n"
+                f"   Tanggal: {esc(fmt_dt(row.get('created_at')))} ({kind.upper()})\n"
+                f"   Respons gateway: <code>{esc(remote)}</code>"
+            )
+        text = "\n".join(lines)
+    await helpers.render(
+        update.callback_query, text, admin_kb.atlantic_tx_list(filter_key, page, pages)
+    )
 
 
 async def _show_methods(
@@ -1362,15 +1476,16 @@ async def _show_method(
         )
     if method["kind"] == "atlantic":
         settings = await db.get_settings()
-        if atlantic_service.is_configured(settings):
+        if atlantic_service.is_ready(settings):
             text += (
                 "\n\n⚡ Gambar QR & nominal dibuat otomatis dari API Atlantic "
                 "untuk setiap invoice. Pembayaran diverifikasi otomatis."
             )
         else:
             text += (
-                "\n\n⚠️ <b>API key Atlantic belum diisi.</b> Pembeli belum bisa "
-                "mendapat QR otomatis. Buka 🔑 Atlantic untuk mengisinya."
+                "\n\n⚠️ <b>Gateway otomatis belum siap.</b> Pembeli belum bisa "
+                "mendapat QR otomatis. Buka ⚙️ Pengaturan Payment Gateway "
+                "untuk mengisi API key atau mengaktifkannya."
             )
     await helpers.render(update.callback_query, text, admin_kb.payment_method_actions(method))
 
@@ -1895,8 +2010,20 @@ async def _route(
         await _show_bank_panel(update, context)
         return
 
+    if section == "pktx":
+        filter_key = args[0] if args else "all"
+        page = int(args[1]) if len(args) > 1 and args[1].isdigit() else 0
+        await _show_atlantic_transactions(update, context, filter_key, page)
+        return
+
     if section == "pk":
         action = args[0] if args else "home"
+        if action in ("on", "off"):
+            enabled = 1 if action == "on" else 0
+            await db.set_setting("atlantic_enabled", "1" if enabled else "0")
+            await db.audit(uid, "atlantic_gateway_toggle", f"enabled={enabled}")
+            await _show_atlantic(update, context)
+            return
         if action == "key":
             context.user_data["admin_input"] = {"kind": "atlantic_key"}
             context.user_data["state"] = "admin_input"
@@ -1906,7 +2033,7 @@ async def _route(
                 "Kirim API key <code>pk_live_...</code> dari dashboard Atlantic "
                 "(Pengaturan → API Key).\n\n"
                 "Pesan berisi key akan dihapus otomatis setelah disimpan.",
-                admin_kb.back_admin("adm:pk", "⬅️ Atlantic"),
+                admin_kb.back_admin("adm:pk", "⬅️ Payment Gateway"),
             )
             return
         if action == "url":
@@ -1918,7 +2045,7 @@ async def _route(
                 "Kirim base URL API. Bawaan: "
                 "<code>https://atlantich2h.com</code>\n"
                 "Ketik <code>-</code> untuk kembali ke bawaan.",
-                admin_kb.back_admin("adm:pk", "⬅️ Atlantic"),
+                admin_kb.back_admin("adm:pk", "⬅️ Payment Gateway"),
             )
             return
         if action == "test":
@@ -1937,7 +2064,7 @@ async def _route(
                 "5. Pastikan QRIS statis sudah terpasang dan status pembayaran "
                 "otomatis siap di akun merchant.\n\n"
                 "Jangan pernah menempelkan API key ke chat selain lewat menu ini.",
-                admin_kb.back_admin("adm:pk", "⬅️ Atlantic"),
+                admin_kb.back_admin("adm:pk", "⬅️ Payment Gateway"),
             )
             return
         await _show_atlantic(update, context)
@@ -2397,16 +2524,19 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             await fail(
                 "API key tidak valid. Salin key <code>pk_live_...</code> dari "
                 "dashboard Atlantic tanpa spasi.",
-                admin_kb.back_admin("adm:pk", "⬅️ Atlantic"),
+                admin_kb.back_admin("adm:pk", "⬅️ Payment Gateway"),
             )
             return True
-        await db.set_setting("atlantic_api_key", key)
-        await db.audit(uid, "atlantic_api_key", "diubah")
+        # Key baru menimpa key lama; disimpan terenkripsi, tidak pernah di log.
+        await db.set_setting("atlantic_api_key", secretbox.seal(key))
+        await db.set_setting("atlantic_api_key_updated_at", utc_iso())
+        await db.set_setting("atlantic_gateway_status", "")
+        await db.audit(uid, "atlantic_api_key", "diperbarui")
         await _finish_secret_input(
             update,
             context,
             "API key Atlantic",
-            admin_kb.back_admin("adm:pk", "⬅️ Atlantic"),
+            admin_kb.back_admin("adm:pk", "⬅️ Payment Gateway"),
         )
         return True
 
@@ -2415,19 +2545,19 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             await db.set_setting("atlantic_base_url", "https://atlantich2h.com")
             await done(
                 "Base URL Atlantic kembali ke bawaan.",
-                admin_kb.back_admin("adm:pk", "⬅️ Atlantic"),
+                admin_kb.back_admin("adm:pk", "⬅️ Payment Gateway"),
             )
             return True
         if not _valid_url(text):
             await fail(
                 "URL tidak valid. Contoh: <code>https://atlantich2h.com</code>",
-                admin_kb.back_admin("adm:pk", "⬅️ Atlantic"),
+                admin_kb.back_admin("adm:pk", "⬅️ Payment Gateway"),
             )
             return True
         await db.set_setting("atlantic_base_url", text.rstrip("/"))
         await done(
             "Base URL Atlantic disimpan.",
-            admin_kb.back_admin("adm:pk", "⬅️ Atlantic"),
+            admin_kb.back_admin("adm:pk", "⬅️ Payment Gateway"),
         )
         return True
 

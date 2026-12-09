@@ -46,7 +46,7 @@ from services import (  # noqa: E402
 from admin import panel as admin_panel  # noqa: E402
 from keyboards import admin_kb, menus, nokos_kb  # noqa: E402
 from telegram.error import Forbidden, TelegramError  # noqa: E402
-from utils import flags, helpers, throttle, validators  # noqa: E402
+from utils import flags, helpers, secretbox, throttle, validators  # noqa: E402
 from utils.helpers import utc_iso  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1267,6 +1267,34 @@ async def run() -> None:
             {"adm:pk", "adm:pm:pkadd"} <= atlantic_buttons
             and "adm:pk" in _markup_callbacks(admin_kb.settings_menu()),
             "tombol QRIS otomatis & pengaturan Atlantic bisa dijangkau admin",
+        )
+        gateway_buttons = _markup_callbacks(admin_kb.atlantic_menu(True, True))
+        check(
+            {"adm:pk:key", "adm:pk:test", "adm:pk:off", "adm:pktx:all:0"}
+            <= gateway_buttons,
+            "panel payment gateway punya simpan key, tes, nonaktif, & riwayat",
+        )
+        check(
+            "⚙️ Pengaturan Payment Gateway"
+            in [
+                b.text
+                for row in admin_kb.settings_menu().inline_keyboard
+                for b in row
+            ],
+            "menu admin memakai nama Pengaturan Payment Gateway",
+        )
+        sealed = secretbox.seal("pk_live_rahasia_123456")
+        check(
+            sealed.startswith("enc:v1:")
+            and "rahasia" not in sealed
+            and secretbox.unseal(sealed) == "pk_live_rahasia_123456"
+            and "rahasia" not in secretbox.mask("pk_live_rahasia_123456"),
+            "API key Atlantic terenkripsi di database & ditampilkan sebagian",
+        )
+        check(
+            await db.get_setting("atlantic_enabled") == "1"
+            and atlantic_service.gateway_enabled({"atlantic_enabled": "0"}) is False,
+            "payment gateway aktif secara bawaan & bisa dinonaktifkan admin",
         )
         pk_db = Database(str(Path(tmp) / "atlantic.db"))
         await pk_db.connect()

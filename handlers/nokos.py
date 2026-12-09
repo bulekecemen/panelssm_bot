@@ -744,11 +744,12 @@ async def _show_atlantic_card(
     db = get_db(context)
     settings = await db.get_settings()
     back = nokos_kb.back_home("⬅️ Metode Pembayaran", f"nks:pm:{order['id']}")
-    if not atlantic_service.is_configured(settings):
+    if not atlantic_service.is_ready(settings):
         await _render(
             update,
             "⚡ <b>QRIS Otomatis belum aktif</b>\n\n"
-            "Admin belum mengisi API key Atlantic. Pilih metode lain atau "
+            "Admin belum mengisi API key Atlantic atau mematikan gateway "
+            "otomatis. Pilih metode lain atau "
             "hubungi admin.",
             back,
         )

@@ -572,13 +572,23 @@ Metode berjenis `atlantic` membuat QRIS dinamis dari API
 [Atlantic Pedia](https://atlantich2h.com) untuk setiap invoice:
 
 1. Menu Admin → **💳 Metode Pembayaran** → **⚡ Tambah QRIS Otomatis**.
-2. Buka **🔑 Atlantic**, lalu tekan **🔑 Isi / Ganti API Key**. Tempel API key
-   `pk_live_...` dari dashboard Atlantic Pedia (Pengaturan → API Key). Bisa juga
-   lewat `ATLANTIC_API_KEY` di `.env`. Pesan berisi key dihapus otomatis setelah
-   disimpan.
+2. Buka **⚙️ Pengaturan Payment Gateway** (juga ada di **⚙️ Pengaturan Bot**),
+   lalu tekan **🔑 Simpan / Perbarui API Key**. Tempel API key `pk_live_...` dari
+   dashboard Atlantic Pedia (Pengaturan → API Key). Bisa juga lewat
+   `ATLANTIC_API_KEY` di `.env`. Pesan berisi key dihapus otomatis setelah
+   disimpan. Key disimpan **terenkripsi** di tabel `settings`, hanya ditampilkan
+   sebagian (`pk_live_…abcd`), dan tidak pernah masuk log atau pesan error.
+   Kunci enkripsi dibuat otomatis di `data/.secretbox.key`, atau diambil dari
+   `PAYMENT_KEY_SECRET` bila diisi. Key baru langsung menimpa key lama.
 3. Pastikan QRIS statis sudah terpasang dan status pembayaran otomatis siap di
-   akun merchant Atlantic Pedia, lalu tekan **🧪 Tes Koneksi** (bot memanggil
-   `POST /get_profile` dan menampilkan nama akun + saldo).
+   akun merchant Atlantic Pedia, lalu tekan **🧪 Tes Koneksi API** (bot memanggil
+   `POST /get_profile` dan menampilkan nama akun + saldo). Hasil tes disimpan
+   sebagai indikator koneksi (🟢 terhubung / 🟠 gagal). Tombol
+   **⏹️ Nonaktifkan Gateway** / **▶️ Aktifkan Gateway** menghentikan atau
+   melanjutkan QRIS otomatis tanpa menghapus API key.
+   **📜 Riwayat Transaksi Atlantic** menampilkan ID Atlantic, invoice, pembeli,
+   layanan, total, metode, status, tanggal, dan respons gateway, dengan filter
+   Berhasil / Pending / Gagal / Kedaluwarsa.
 4. Pembeli memilih metode QRIS otomatis: bot memanggil `POST /deposit/create`
    (`type=ewallet`, `metode=qris`), menampilkan gambar QRIS (dibuat lokal dari
    payload `qr_string`/`qr_image`), **Nominal** persis dari response Atlantic
@@ -606,6 +616,9 @@ Catatan:
   admin diberi tahu untuk menindaklanjuti (refund/pesanan baru).
 - `ATLANTIC_BASE_URL` bisa diubah dari panel (**🔗 Ubah Base URL**) bila endpoint
   berubah.
+- Generate API key tidak perlu mengedit file: semua pengaturan gateway ada di
+  **⚙️ Pengaturan Payment Gateway**. Bot menolak membuat QRIS baru saat gateway
+  dinonaktifkan, tetapi transaksi yang sudah lunas tetap diproses.
 - `python webhook.py` menerima notifikasi deposit di `/webhook/atlantic` dan
   `/webhook/deposit` (opsional, `ATLANTIC_WEBHOOK_SECRET` dicocokkan dengan
   `?secret=` atau header `X-Webhook-Secret`). Format payload resmi Atlantic
