@@ -13,6 +13,7 @@ tetap diverifikasi lewat API Atlantic (polling bot), bukan dari payload.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from pathlib import Path
@@ -56,15 +57,7 @@ def _extract_id(payload) -> str:
 @app.route("/webhook/deposit", methods=["POST"])
 def atlantic_webhook():
     raw = request.get_data(as_text=True)
-    try:
-        payload = request.get_json(silent=True)
-    except Exception:  # noqa: BLE001
-        payload = None
-    if payload is None:
-        try:
-            payload = request.form.to_dict()
-        except Exception:  # noqa: BLE001
-            payload = {}
+    payload = request.get_json(silent=True) or request.form.to_dict()
 
     # Validasi rahasia opsional (dokumentasi resmi belum menetapkan skema).
     secret = request.args.get("secret") or request.headers.get("X-Webhook-Secret", "")
@@ -75,9 +68,7 @@ def atlantic_webhook():
     tx_id = _extract_id(payload)
     logger.info("Webhook Atlantic diterima: id=%s payload=%s", tx_id, raw[:500])
 
-    # Idempotency + audit dicatat oleh bot process? Kita tulis langsung ke DB.
-    import asyncio
-
+    # Idempotensi + audit ditulis langsung ke DB oleh proses webhook ini.
     async def _record():
         db = await open_database()
         try:

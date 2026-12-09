@@ -2,10 +2,10 @@
 
 Alur:
 
-1. Pembeli memilih metode berjenis ``atlantic``. Bot membuat order lewat
-   ``POST /api/orders`` dan menampilkan QRIS dinamis beserta nominal persis
-   dari response (``pay_amount``).
-2. Job ``atlantic_sync`` memeriksa ``GET /api/orders/:id`` secara berkala.
+1. Pembeli memilih metode berjenis ``atlantic``. Bot membuat deposit lewat
+   ``POST /deposit/create`` dan menampilkan QRIS dinamis beserta nominal dari
+   response (``nominal``).
+2. Job ``atlantic_sync`` memeriksa ``POST /deposit/status`` secara berkala.
 3. Saat status menjadi ``paid``, pembayaran diverifikasi otomatis tanpa admin,
    lalu pesanan diteruskan ke provider seperti pembayaran manual yang disetujui.
 
@@ -40,8 +40,8 @@ PAYABLE_STATUSES = ("pending_payment", "rejected", "resend_requested")
 CLOSED_STATUSES = ("expired", "cancelled", "canceled", "cancel")
 # Nama field QRIS pada response Atlantic. Beberapa versi API memakai nama
 # berbeda, jadi string QRIS dan URL gambar sama-sama dibaca.
-QR_TEXT_FIELDS = ("qris", "qris_string", "qr_string", "qris_payload", "qr_code", "qr_string")
-QR_IMAGE_FIELDS = ("qr_image_url", "qris_url", "qr_url", "qr_image", "qr_link", "qr_image")
+QR_TEXT_FIELDS = ("qr_string", "qris", "qr_code", "qris_payload")
+QR_IMAGE_FIELDS = ("qr_image", "qr_image_url", "qris_url", "qr_url", "qr_link")
 STATUS_LABELS = {
     "pending": "Menunggu pembayaran",
     "paid": "Lunas",
@@ -261,15 +261,11 @@ def deadline_passed(
 async def get_profile(settings: Mapping[str, Any]) -> "dict[str, Any]":
     return await _call(settings, "POST", "/get_profile", {})
 
-async def metode(settings: Mapping[str, Any], type_: str = "ewallet", metode: str = "qris") -> "dict[str, Any]":
-    return await _call(settings, "POST", "/deposit/metode", {"type": type_, "metode": metode})
-
 
 async def create_qris_order(
     settings: Mapping[str, Any],
     base_amount: int,
     reference: str,
-    ttl_seconds: int,
 ) -> "dict[str, Any]":
     """Buat deposit QRIS dinamis lewat Atlantic."""
 
@@ -365,26 +361,19 @@ async def _ensure_transaction(
     if base_amount <= 0:
         raise AtlanticError("invalid_amount", "Total pesanan tidak valid.")
 
-    ttl = 15 * 60
-    if deadline is not None:
-        ttl = int((deadline - now_utc()).total_seconds())
-
-    data = await create_qris_order(
-        settings, base_amount, str(order["invoice"]), ttl
-    )
+    data = await create_qris_order(settings, base_amount, str(order["invoice"]))
     atlantic_id = str(data.get("id") or "").strip()
     if not atlantic_id:
         raise AtlanticError(
             "invalid_response", "Atlantic tidak mengembalikan ID transaksi."
         )
     if not qr_value(data):
-        data = await _with_remote_qr(settings, data)
-        if not qr_value(data):
-            logger.warning(
-                "Atlantic tidak mengirim QRIS untuk %s. Field tersedia: %s",
-                order["invoice"],
-                ", ".join(sorted(str(key) for key in data)),
-            )
+        # QRIS bisa disusulkan dari endpoint status saat kartu dibuka lagi.
+        logger.warning(
+            "Atlantic tidak mengirim QRIS untuk %s. Field tersedia: %s",
+            order["invoice"],
+            ", ".join(sorted(str(key) for key in data)),
+        )
 
     now = utc_iso()
     pay_amount = int(data.get("nominal") or data.get("pay_amount") or base_amount)
@@ -398,16 +387,15 @@ async def _ensure_transaction(
         """
         INSERT INTO atlantic_orders(
             order_kind, order_id, atlantic_id, reference, base_amount,
-            pay_amount, qris, checkout_url, status, method_id, method_label,
+            pay_amount, qris, status, method_id, method_label,
             expires_at, created_at, updated_at
-        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)
+        ) VALUES(?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)
         ON CONFLICT(order_kind, order_id) DO UPDATE SET
             atlantic_id  = excluded.atlantic_id,
             reference   = excluded.reference,
             base_amount = excluded.base_amount,
             pay_amount  = excluded.pay_amount,
             qris        = excluded.qris,
-            checkout_url= excluded.checkout_url,
             status      = 'pending',
             method_id   = excluded.method_id,
             method_label= excluded.method_label,
@@ -423,7 +411,6 @@ async def _ensure_transaction(
             base_amount,
             pay_amount,
             qr_value(data) or None,
-            str(data.get("checkout_url") or "") or None,
             int(method.get("id") or 0) or None,
             str(method.get("label") or "QRIS Otomatis (Atlantic)"),
             expires_at,
@@ -438,24 +425,6 @@ async def _ensure_transaction(
     if row is None:  # pragma: no cover - proteksi tambahan
         raise AtlanticError("database_error", "Transaksi QRIS gagal disimpan.")
     return dict(row)
-
-
-async def _with_remote_qr(
-    settings: Mapping[str, Any], data: Mapping[str, Any]
-) -> "dict[str, Any]":
-    """Lengkapi response create dengan data order terbaru dari Atlantic."""
-
-    atlantic_id = str(data.get("id") or "").strip()
-    if not atlantic_id:
-        return dict(data)
-    try:
-        fresh = await fetch_order(settings, atlantic_id)
-    except AtlanticError as exc:
-        logger.info("Cek ulang QRIS %s gagal: %s", atlantic_id, exc.message)
-        return dict(data)
-    merged = dict(data)
-    merged.update({key: val for key, val in fresh.items() if val not in (None, "")})
-    return merged
 
 
 async def _close_stale(
@@ -631,7 +600,7 @@ async def settle_paid(
     order_id = int(row.get("order_id") or 0)
     table = _order_table(order_kind)
     pay_amount = int(
-        (data or {}).get("pay_amount") or row.get("pay_amount") or 0
+        (data or {}).get("nominal") or row.get("pay_amount") or 0
     )
     method_label = str(row.get("method_label") or "QRIS Otomatis (Atlantic)")
     method_id = int(row.get("method_id") or 0) or None
@@ -677,8 +646,7 @@ async def settle_paid(
             # Notifikasi dikirim setelah transaksi selesai agar lock database
             # tidak ditahan selama panggilan Telegram API.
             late_order = order
-
-        if order["payment_status"] != "awaiting_verification":
+        elif order["payment_status"] != "awaiting_verification":
             cursor = await conn.execute(
                 f"UPDATE {table} SET payment_status = 'awaiting_verification', "
                 "order_status = 'waiting_verification', admin_note = NULL, "
@@ -873,7 +841,7 @@ async def cancel_transaction(
                 data = None
             if data is not None:
                 remote = str(data.get("status") or "pending").lower()
-                if remote == "paid":
+                if remote in ("paid", "success"):
                     await settle_paid(bot, db, row, data)
                     return False, (
                         "Pembayaran QRIS ternyata sudah diterima. Pesanan "
@@ -909,14 +877,8 @@ async def poll_pending(bot, db: Database, limit: int = 10) -> int:
     )
     settled = 0
     for row in rows:
-        expires = parse_dt(row.get("expires_at"))
-        if expires is not None and expires < now_utc():
-            await db.execute(
-                "UPDATE atlantic_orders SET status = 'expired', updated_at = ? "
-                "WHERE id = ? AND status = 'pending'",
-                (utc_iso(), int(row["id"])),
-            )
-            continue
+        # Tanya Atlantic dulu: pembayaran yang masuk tepat sebelum batas waktu
+        # tetap dilunasi, bukan ditandai kedaluwarsa hanya dari jam lokal.
         try:
             data = await fetch_order(settings, str(row["atlantic_id"]))
         except AtlanticError as exc:
@@ -926,12 +888,18 @@ async def poll_pending(bot, db: Database, limit: int = 10) -> int:
         if status in ("paid", "success"):
             if await settle_paid(bot, db, row, data):
                 settled += 1
-        elif status in CLOSED_STATUSES:
+            continue
+        if status in CLOSED_STATUSES:
             await db.execute(
                 "UPDATE atlantic_orders SET status = ?, updated_at = ? WHERE id = ?",
                 (status, utc_iso(), int(row["id"])),
             )
+            continue
+        expires = parse_dt(row.get("expires_at"))
+        if expires is not None and expires < now_utc():
+            await db.execute(
+                "UPDATE atlantic_orders SET status = 'expired', updated_at = ? "
+                "WHERE id = ? AND status = 'pending'",
+                (utc_iso(), int(row["id"])),
+            )
     return settled
-
-# Alias lama (kompatibilitas panel admin)
-token_status = get_profile

@@ -128,7 +128,6 @@ CREATE TABLE IF NOT EXISTS atlantic_orders (
     base_amount   INTEGER NOT NULL DEFAULT 0,
     pay_amount    INTEGER NOT NULL DEFAULT 0,
     qris          TEXT,
-    checkout_url  TEXT,
     status        TEXT NOT NULL DEFAULT 'pending',
     method_id     INTEGER,
     method_label  TEXT NOT NULL DEFAULT '',

@@ -1265,7 +1265,7 @@ async def _test_atlantic(
     settings = await db.get_settings()
     back = admin_kb.back_admin("adm:pk", "⬅️ Atlantic")
     try:
-        data = await atlantic_service.token_status(settings)
+        data = await atlantic_service.get_profile(settings)
     except atlantic_service.AtlanticError as exc:
         await helpers.render(
             update.callback_query,

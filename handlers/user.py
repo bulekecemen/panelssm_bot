@@ -1011,7 +1011,6 @@ async def _check_atlantic_payment(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
     order_id: int,
-    method_id: int = 0,
 ) -> None:
     """Tombol Cek Status: verifikasi pembayaran QRIS saat itu juga."""
 
@@ -1056,7 +1055,6 @@ async def _cancel_atlantic(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
     order_id: int,
-    method_id: int = 0,
 ) -> None:
     """Tombol Batalkan Pembayaran: tutup QRIS aktif lalu hapus tampilannya."""
 
@@ -1940,13 +1938,11 @@ async def cb_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     if action == "pk" and len(parts) >= 2 and parts[1].isdigit():
-        method = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
-        await _check_atlantic_payment(update, context, int(parts[1]), method)
+        await _check_atlantic_payment(update, context, int(parts[1]))
         return
 
     if action == "pkc" and len(parts) >= 2 and parts[1].isdigit():
-        method = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
-        await _cancel_atlantic(update, context, int(parts[1]), method)
+        await _cancel_atlantic(update, context, int(parts[1]))
         return
 
     if action == "pmo" and len(parts) >= 3 and parts[1].isdigit():

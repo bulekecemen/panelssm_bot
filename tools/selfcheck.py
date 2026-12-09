@@ -1315,17 +1315,16 @@ async def run() -> None:
         pk_method = {"id": 77, "label": "QRIS Otomatis (Atlantic)"}
         fake_calls: "list[dict]" = []
 
-        async def fake_create(settings_, base_amount, reference, ttl_seconds):
+        async def fake_create(settings_, base_amount, reference):
             fake_calls.append(
                 {
                     "base": int(base_amount),
                     "reference": str(reference),
-                    "ttl": int(ttl_seconds),
                 }
             )
             return {
                 "id": f"pay_uji_{len(fake_calls)}",
-                "pay_amount": int(base_amount) + 123,
+                "nominal": int(base_amount) + 123,
                 "qris": "0002010102TESTQR",
                 "status": "pending",
                 "expires_at": utc_iso(helpers.now_utc() + timedelta(minutes=10)),
@@ -1365,10 +1364,10 @@ async def run() -> None:
         order_service.approve_payment = fake_approve
         try:
             settled = await atlantic_service.settle_paid(
-                bot, db, pk_trx, {"status": "paid", "pay_amount": pk_trx["pay_amount"]}
+                bot, db, pk_trx, {"status": "paid", "nominal": pk_trx["pay_amount"]}
             )
             settled_again = await atlantic_service.settle_paid(
-                bot, db, pk_trx, {"status": "paid", "pay_amount": pk_trx["pay_amount"]}
+                bot, db, pk_trx, {"status": "paid", "nominal": pk_trx["pay_amount"]}
             )
         finally:
             order_service.approve_payment = original_approve
