@@ -644,9 +644,11 @@ class Database:
             await self.conn.commit()
             logger.info("Migrasi database: API key Atlantic dienkripsi.")
 
-        # Sisa pengaturan pembayaran online lama dibersihkan total.
+        # Sisa pengaturan pembayaran online lama dibersihkan total, termasuk
+        # API key PayKita lama yang tidak dipakai lagi.
         cursor = await self.conn.execute(
-            "DELETE FROM settings WHERE key LIKE 'doku_%'"
+            "DELETE FROM settings WHERE key LIKE 'doku_%' "
+            "OR key LIKE 'paykita_%' OR key LIKE 'digikita_%'"
         )
         deleted = cursor.rowcount
         await cursor.close()
