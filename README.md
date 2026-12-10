@@ -575,7 +575,7 @@ Metode berjenis `atlantic` membuat QRIS dinamis dari API
 2. Buka **⚙️ Pengaturan Payment Gateway** (juga ada di **⚙️ Pengaturan Bot**),
    lalu tekan **🔑 Simpan / Perbarui API Key**. Tempel API key dari dashboard
    Atlantic Pedia (Pengaturan → API Key). Key dari Atlantic berupa deretan
-   panjang huruf dan angka, tanpa awalan `pk_live_`. Bisa juga lewat
+   panjang huruf dan angka, tanpa awalan khusus. Bisa juga lewat
    `ATLANTIC_API_KEY` di `.env`. Pesan berisi key dihapus otomatis setelah
    disimpan. Key disimpan **terenkripsi** di tabel `settings`, hanya ditampilkan
    sebagian (`abcd1234…wxyz`), dan tidak pernah masuk log atau pesan error.

@@ -70,6 +70,23 @@ def api_key(settings: Mapping[str, Any]) -> str:
     return secretbox.unseal(raw).strip() if raw else ""
 
 
+def clean_api_key(text: object) -> str:
+    """Buang spasi dan baris baru dari key hasil salin admin."""
+
+    return "".join(str(text or "").split())
+
+
+def is_valid_api_key(text: object) -> bool:
+    """True bila teks bisa dipakai sebagai API key Atlantic.
+
+    Key Atlantic berupa deretan panjang huruf dan angka tanpa awalan khusus,
+    jadi yang diperiksa hanya panjang dan karakter yang bisa dicetak.
+    """
+
+    key = clean_api_key(text)
+    return 12 <= len(key) <= 512 and key.isprintable()
+
+
 def gateway_enabled(settings: Mapping[str, Any]) -> bool:
     """True bila admin tidak mematikan payment gateway."""
 

@@ -1283,13 +1283,28 @@ async def run() -> None:
             ],
             "menu admin memakai nama Pengaturan Payment Gateway",
         )
-        sealed = secretbox.seal("pk_live_rahasia_123456")
+        sealed = secretbox.seal("atlantikRahasia123456")
         check(
             sealed.startswith("enc:v1:")
-            and "rahasia" not in sealed
-            and secretbox.unseal(sealed) == "pk_live_rahasia_123456"
-            and "rahasia" not in secretbox.mask("pk_live_rahasia_123456"),
+            and "Rahasia" not in sealed
+            and secretbox.unseal(sealed) == "atlantikRahasia123456"
+            and "Rahasia" not in secretbox.mask("atlantikRahasia123456"),
             "API key Atlantic terenkripsi di database & ditampilkan sebagian",
+        )
+        check(
+            atlantic_service.is_valid_api_key("dUIc5hKuHqvwoT5CHNljN2VEvYq1ukmX")
+            and atlantic_service.is_valid_api_key(
+                "dUIc5hKuHqvwoT5CHNljN2VE\nvYq1ukmX"
+            )
+            and atlantic_service.clean_api_key(" a b \n c ") == "abc",
+            "validasi API key Atlantic menerima key tanpa awalan pk_ & buang spasi",
+        )
+        check(
+            not atlantic_service.is_valid_api_key("")
+            and not atlantic_service.is_valid_api_key("    ")
+            and not atlantic_service.is_valid_api_key("pendek12")
+            and not atlantic_service.is_valid_api_key("x" * 600),
+            "validasi API key Atlantic menolak key kosong, terlalu pendek, terlalu panjang",
         )
         check(
             await db.get_setting("atlantic_enabled") == "1"
@@ -1335,7 +1350,7 @@ async def run() -> None:
         finally:
             atlantic_service.RECEIPT_DIR = original_receipt_dir
 
-        await db.set_setting("atlantic_api_key", "pk_live_uji_selfcheck")
+        await db.set_setting("atlantic_api_key", "ujiAtlanticSelfcheck123")
         pk_settings = await db.get_settings()
         pk_order = await order_service.create_order(
             db, user, service, 1000, "https://x.com/atlantic", settings

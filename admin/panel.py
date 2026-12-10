@@ -2521,8 +2521,8 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     if kind == "atlantic_key":
         # Atlantic memakai token panjang huruf/angka tanpa awalan khusus.
         # Spasi dan baris baru dari hasil salin dibuang, bukan ditolak.
-        key = "".join(text.split())
-        if not key or not 12 <= len(key) <= 512 or not key.isprintable():
+        key = atlantic_service.clean_api_key(text)
+        if not atlantic_service.is_valid_api_key(key):
             await fail(
                 "API key tidak valid. Salin API key dari dashboard Atlantic "
                 "(Pengaturan → API Key) lalu kirim ulang.",
