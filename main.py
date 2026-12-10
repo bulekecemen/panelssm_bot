@@ -146,7 +146,7 @@ def register_handlers(application: Application) -> None:
     application.add_handler(
         CallbackQueryHandler(
             user_handlers.cb_order,
-            pattern=r"^(co|pm|pmo|pkc|payproof|ck|od|h|pay|paydone|paycancel|pk):",
+            pattern=r"^(co|pm|pmo|pkc|payproof|ck|od|h|pay|paydone|paycancel|pk|atlm):",
         )
     )
 

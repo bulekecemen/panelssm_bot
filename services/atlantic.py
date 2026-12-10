@@ -1,22 +1,26 @@
-"""QRIS otomatis lewat Atlantic Pedia (atlantich2h.com).
+"""Deposit otomatis lewat Atlantic Pedia (atlantich2h.com).
 
 Alur:
 
-1. Pembeli memilih metode berjenis ``atlantic``. Bot membuat deposit lewat
-   ``POST /deposit/create`` dan menampilkan QRIS dinamis beserta nominal dari
-   response (``nominal``).
+1. ``POST /deposit/metode`` diambil dan di-cache di ``atlantic_methods``
+   (QRIS, transfer bank, e-wallet, Virtual Account). Pembeli memilih metode,
+   lalu bot membuat deposit lewat ``POST /deposit/create``.
 2. Job ``atlantic_sync`` memeriksa ``POST /deposit/status`` secara berkala.
-3. Saat status menjadi ``paid``, pembayaran diverifikasi otomatis tanpa admin,
-   lalu pesanan diteruskan ke provider seperti pembayaran manual yang disetujui.
+3. Saat status menjadi ``success``, pembayaran diverifikasi otomatis tanpa
+   admin, lalu pesanan diteruskan ke provider seperti pembayaran manual yang
+   disetujui.
 
-Bot memakai polling, bukan webhook, karena hosting VPS/Pterodactyl/Termux
-umumnya tidak punya domain HTTPS publik yang bisa menerima callback.
+Status pembayaran selalu dikonfirmasi lewat API (bukan payload webhook), karena
+hosting VPS/Pterodactyl/Termux umumnya tidak punya domain HTTPS publik. Webhook
+opsional hanya mencatat event setelah signature md5(username) valid.
 """
 
 from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
+import hmac
 import importlib.util
 import logging
 import struct
@@ -30,7 +34,7 @@ import httpx
 from config import HTTP_TIMEOUT, ATLANTIC_API_KEY, ATLANTIC_BASE_URL, RECEIPT_DIR
 from database import Database
 from utils import secretbox
-from utils.helpers import esc, format_rupiah, now_utc, parse_dt, utc_iso
+from utils.helpers import esc, fmt_deadline, format_rupiah, now_utc, parse_dt, utc_iso
 
 logger = logging.getLogger(__name__)
 
@@ -38,15 +42,24 @@ DEFAULT_BASE_URL = "https://atlantich2h.com"
 # Status pesanan yang masih boleh dilunasi otomatis.
 PAYABLE_STATUSES = ("pending_payment", "rejected", "resend_requested")
 # Status Atlantic yang menutup transaksi tanpa pembayaran.
-CLOSED_STATUSES = ("expired", "cancelled", "canceled", "cancel")
+CLOSED_STATUSES = ("expired", "cancelled", "canceled", "cancel", "failed")
+# Jenis metode deposit yang dikenal bot.
+METHOD_TYPE_LABELS = {
+    "qris": "QRIS",
+    "bank": "Transfer Bank",
+    "ewallet": "E-Wallet",
+    "va": "Virtual Account",
+}
 # Nama field QRIS pada response Atlantic. Beberapa versi API memakai nama
 # berbeda, jadi string QRIS dan URL gambar sama-sama dibaca.
 QR_TEXT_FIELDS = ("qr_string", "qris", "qr_code", "qris_payload")
 QR_IMAGE_FIELDS = ("qr_image", "qr_image_url", "qris_url", "qr_url", "qr_link")
 STATUS_LABELS = {
     "pending": "Menunggu pembayaran",
+    "processing": "Sedang diproses",
     "paid": "Lunas",
     "success": "Lunas",
+    "failed": "Gagal",
     "expired": "Kedaluwarsa",
     "cancelled": "Dibatalkan",
     "canceled": "Dibatalkan",
@@ -130,9 +143,159 @@ def is_configured(settings: Mapping[str, Any]) -> bool:
 
 
 def is_ready(settings: Mapping[str, Any]) -> bool:
-    """True bila QRIS otomatis boleh dipakai (aktif dan ada API key)."""
+    """True bila pembayaran otomatis boleh dipakai (aktif dan ada API key)."""
 
     return gateway_enabled(settings) and is_configured(settings)
+
+
+def method_type_enabled(settings: Mapping[str, Any], method_type: object) -> bool:
+    """True bila admin mengizinkan jenis metode ini tampil ke pembeli."""
+
+    key = "atlantic_type_" + (str(method_type or "qris").strip().lower() or "qris")
+    raw = str(settings.get(key, "1")).strip().lower()
+    return raw not in ("0", "false", "off", "no")
+
+
+def signature_matches(username: object, signature: object) -> bool:
+    """True bila ``X-ATL-Signature`` sama dengan md5(username) Atlantic.
+
+    Dokumentasi Atlantic memakai username akun sebagai kunci signature. Bila
+    username belum diisi admin, semua webhook ditolak agar transaksi tidak
+    pernah berubah tanpa bukti yang valid.
+    """
+
+    name = str(username or "").strip()
+    given = str(signature or "").strip().lower()
+    if not name or not given:
+        return False
+    expected = hashlib.md5(name.encode("utf-8")).hexdigest()
+    return hmac.compare_digest(expected, given)
+
+
+def _int_amount(value: object) -> int:
+    """Baca nominal bulat Atlantic (boleh berupa teks berisi titik)."""
+
+    digits = "".join(ch for ch in str(value if value is not None else "") if ch.isdigit())
+    return int(digits) if digits else 0
+
+
+def normalize_method(raw: object) -> "dict[str, Any] | None":
+    """Ubah satu item ``/deposit/metode`` menjadi baris cache."""
+
+    if not isinstance(raw, Mapping):
+        return None
+    metode = str(raw.get("metode") or raw.get("code") or "").strip()
+    method_type = str(raw.get("type") or "").strip().lower()
+    if not metode or not method_type:
+        return None
+    status = str(raw.get("status") or "").strip().lower()
+    return {
+        "metode": metode,
+        "type": method_type,
+        "name": str(raw.get("name") or metode).strip(),
+        "min_amount": _int_amount(raw.get("min")),
+        "max_amount": _int_amount(raw.get("max")),
+        "fee": _int_amount(raw.get("fee")),
+        "fee_percent": str(raw.get("fee_persen") or "0").strip() or "0",
+        "status": status,
+        "img_url": str(raw.get("img_url") or "").strip() or None,
+        "is_active": 1
+        if status in ("", "aktif", "active", "on", "1", "true")
+        else 0,
+    }
+
+
+async def fetch_methods(
+    settings: Mapping[str, Any], method_type: str = "", metode: str = ""
+) -> "list[dict[str, Any]]":
+    """Ambil metode deposit langsung dari ``POST /deposit/metode``."""
+
+    payload: "dict[str, Any]" = {}
+    if method_type:
+        payload["type"] = method_type
+    if metode:
+        payload["metode"] = metode
+    data = await _call(settings, "POST", "/deposit/metode", payload)
+    items = data.get("items")
+    if not isinstance(items, list):
+        items = []
+    rows = [normalize_method(item) for item in items]
+    return [row for row in rows if row is not None]
+
+
+async def refresh_methods(
+    db: Database, settings: Mapping[str, Any], method_type: str = ""
+) -> int:
+    """Perbarui cache metode deposit; kembalikan jumlah baris yang disimpan."""
+
+    rows = await fetch_methods(settings, method_type)
+    now = utc_iso()
+    for row in rows:
+        await db.execute(
+            """
+            INSERT INTO atlantic_methods(
+                metode, type, name, min_amount, max_amount, fee, fee_percent,
+                status, img_url, is_active, updated_at
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(metode, type) DO UPDATE SET
+                name        = excluded.name,
+                min_amount  = excluded.min_amount,
+                max_amount  = excluded.max_amount,
+                fee         = excluded.fee,
+                fee_percent = excluded.fee_percent,
+                status      = excluded.status,
+                img_url     = excluded.img_url,
+                is_active   = excluded.is_active,
+                updated_at  = excluded.updated_at
+            """,
+            (
+                row["metode"],
+                row["type"],
+                row["name"],
+                row["min_amount"],
+                row["max_amount"],
+                row["fee"],
+                row["fee_percent"],
+                row["status"],
+                row["img_url"],
+                row["is_active"],
+                now,
+            ),
+        )
+    await db.set_setting("atlantic_methods_synced_at", now)
+    return len(rows)
+
+
+async def cached_methods(
+    db: Database, settings: Mapping[str, Any], method_type: str = ""
+) -> "list[dict[str, Any]]":
+    """Metode aktif dari cache, hanya jenis yang diizinkan admin."""
+
+    rows = await db.fetchall(
+        "SELECT * FROM atlantic_methods WHERE is_active = 1 ORDER BY type, name, id"
+    )
+    result: "list[dict[str, Any]]" = []
+    for row in rows:
+        item = dict(row)
+        if method_type and item["type"] != method_type:
+            continue
+        if not method_type_enabled(settings, item["type"]):
+            continue
+        result.append(item)
+    return result
+
+
+async def method_by_id(db: Database, method_id: int) -> "dict[str, Any] | None":
+    row = await db.fetchone("SELECT * FROM atlantic_methods WHERE id = ?", (method_id,))
+    return dict(row) if row is not None else None
+
+
+def method_label(row: Mapping[str, Any]) -> str:
+    """Label metode untuk pembeli, mis. ``QRIS`` atau ``BCA (Transfer Bank)``."""
+
+    name = str(row.get("name") or row.get("metode") or "Metode").strip()
+    kind = METHOD_TYPE_LABELS.get(str(row.get("type") or ""), "")
+    return f"{name} ({kind})" if kind else name
 
 
 async def _call(
@@ -328,12 +491,14 @@ async def get_profile(settings: Mapping[str, Any]) -> "dict[str, Any]":
     return await _call(settings, "POST", "/get_profile", {})
 
 
-async def create_qris_order(
+async def create_deposit(
     settings: Mapping[str, Any],
     base_amount: int,
     reference: str,
+    metode: str,
+    method_type: str,
 ) -> "dict[str, Any]":
-    """Buat deposit QRIS dinamis lewat Atlantic."""
+    """Buat deposit Atlantic untuk metode apa pun (QRIS/bank/e-wallet/VA)."""
 
     return await _call(
         settings,
@@ -342,10 +507,20 @@ async def create_qris_order(
         {
             "reff_id": str(reference)[:120],
             "nominal": int(base_amount),
-            "type": "ewallet",
-            "metode": "qris",
+            "type": str(method_type),
+            "metode": str(metode),
         },
     )
+
+
+async def create_qris_order(
+    settings: Mapping[str, Any],
+    base_amount: int,
+    reference: str,
+) -> "dict[str, Any]":
+    """Buat deposit QRIS dinamis lewat Atlantic."""
+
+    return await create_deposit(settings, base_amount, reference, "qris", "ewallet")
 
 
 async def fetch_order(settings: Mapping[str, Any], atlantic_id: str) -> "dict[str, Any]":
@@ -378,12 +553,15 @@ async def ensure_transaction(
     order: Mapping[str, Any],
     settings: Mapping[str, Any],
     method: Mapping[str, Any],
+    deposit_method: "Mapping[str, Any] | None" = None,
 ) -> "dict[str, Any]":
     """Ambil transaksi Atlantic yang aktif; buat baru bila belum ada/kedaluwarsa."""
 
     lock = _order_lock(order_kind, int(order.get("id") or 0))
     async with lock:
-        return await _ensure_transaction(db, order_kind, order, settings, method)
+        return await _ensure_transaction(
+            db, order_kind, order, settings, method, deposit_method
+        )
 
 
 async def _ensure_transaction(
@@ -392,6 +570,7 @@ async def _ensure_transaction(
     order: Mapping[str, Any],
     settings: Mapping[str, Any],
     method: Mapping[str, Any],
+    deposit_method: "Mapping[str, Any] | None" = None,
 ) -> "dict[str, Any]":
     """Isi ``ensure_transaction`` (dipanggil sambil memegang kunci pesanan).
 
@@ -411,34 +590,64 @@ async def _ensure_transaction(
             "payment_expired",
             "Batas waktu pembayaran sudah lewat. Silakan buat pesanan baru.",
         )
+    method_type = str((deposit_method or {}).get("type") or "ewallet").strip().lower()
+    metode = str((deposit_method or {}).get("metode") or "qris").strip() or "qris"
+    label = (
+        method_label(deposit_method)
+        if deposit_method is not None
+        else str(method.get("label") or "QRIS Otomatis (Atlantic)")
+    )
+    base_amount = int(order.get("total_price") or 0)
+    if base_amount <= 0:
+        raise AtlanticError("invalid_amount", "Total pesanan tidak valid.")
+    minimum = int((deposit_method or {}).get("min_amount") or 0)
+    maximum = int((deposit_method or {}).get("max_amount") or 0)
+    if minimum and base_amount < minimum:
+        raise AtlanticError(
+            "below_minimum",
+            f"Nominal minimum untuk {label} adalah {format_rupiah(minimum)}. "
+            "Pilih metode lain atau tambah jumlah pesanan.",
+        )
+    if maximum and base_amount > maximum:
+        raise AtlanticError(
+            "above_maximum",
+            f"Nominal maksimum untuk {label} adalah {format_rupiah(maximum)}. "
+            "Pilih metode lain atau kurangi jumlah pesanan.",
+        )
+
     existing = await db.fetchone(
         "SELECT * FROM atlantic_orders WHERE order_kind = ? AND order_id = ? "
         "AND status = 'pending'",
         (order_kind, order_id),
     )
     if existing is not None and not deadline_passed(order, existing):
-        if str(existing.get("qris") or "").strip():
+        same = (
+            str(existing.get("method_type") or "qris") == method_type
+            and str(existing.get("metode") or "qris") == metode
+        )
+        if same:
+            if method_type == "qris" and not str(existing.get("qris") or "").strip():
+                # Baris lama bisa tersimpan tanpa QRIS bila response create
+                # tidak memuatnya. Ambil ulang dari endpoint status.
+                refreshed = await _refresh_qr(db, settings, existing)
+                return refreshed or dict(existing)
             return dict(existing)
-        # Baris lama bisa tersimpan tanpa QRIS bila response create tidak
-        # memuatnya. Ambil ulang dari endpoint status agar QR muncul.
-        refreshed = await _refresh_qr(db, settings, existing)
-        return refreshed or dict(existing)
-    if existing is not None:
-        # QRIS lama sudah lewat waktu dan tidak bisa dibayar; tutup dulu agar
-        # tidak ada dua QR aktif saat QRIS baru dibuat.
+        # Pembeli memilih metode lain: tutup transaksi lama dulu supaya tidak
+        # ada dua tagihan aktif untuk satu pesanan.
+        await _close_stale(db, settings, existing)
+    elif existing is not None:
+        # Tagihan lama sudah lewat waktu dan tidak bisa dibayar.
         await _close_stale(db, settings, existing)
 
-    base_amount = int(order.get("total_price") or 0)
-    if base_amount <= 0:
-        raise AtlanticError("invalid_amount", "Total pesanan tidak valid.")
-
-    data = await create_qris_order(settings, base_amount, str(order["invoice"]))
+    data = await create_deposit(
+        settings, base_amount, str(order["invoice"]), metode, method_type
+    )
     atlantic_id = str(data.get("id") or "").strip()
     if not atlantic_id:
         raise AtlanticError(
             "invalid_response", "Atlantic tidak mengembalikan ID transaksi."
         )
-    if not qr_value(data):
+    if method_type == "qris" and not qr_value(data):
         # QRIS bisa disusulkan dari endpoint status saat kartu dibuka lagi.
         logger.warning(
             "Atlantic tidak mengirim QRIS untuk %s. Field tersedia: %s",
@@ -450,7 +659,7 @@ async def _ensure_transaction(
     pay_amount = int(data.get("nominal") or data.get("pay_amount") or base_amount)
     expires_at = _expiry_stamp(data.get("expired_at") or data.get("expires_at"))
     # Simpan batas waktu terdekat supaya baris kedaluwarsa tepat waktu dan
-    # kartu tidak pernah menawarkan QRIS yang sudah mati.
+    # kartu tidak pernah menawarkan tagihan yang sudah mati.
     stamp = parse_dt(expires_at)
     if deadline is not None and (stamp is None or deadline < stamp):
         expires_at = utc_iso(deadline)
@@ -459,8 +668,9 @@ async def _ensure_transaction(
         INSERT INTO atlantic_orders(
             order_kind, order_id, atlantic_id, reference, base_amount,
             pay_amount, qris, status, gateway_status, method_id, method_label,
-            expires_at, created_at, updated_at
-        ) VALUES(?, ?, ?, ?, ?, ?, ?, 'pending', 'pending', ?, ?, ?, ?, ?)
+            method_type, metode, fee, tambahan, pay_url, va_number, bank_code,
+            account_number, account_holder, expires_at, created_at, updated_at
+        ) VALUES(?, ?, ?, ?, ?, ?, ?, 'pending', 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(order_kind, order_id) DO UPDATE SET
             atlantic_id  = excluded.atlantic_id,
             reference   = excluded.reference,
@@ -471,6 +681,15 @@ async def _ensure_transaction(
             gateway_status = 'pending',
             method_id   = excluded.method_id,
             method_label= excluded.method_label,
+            method_type = excluded.method_type,
+            metode      = excluded.metode,
+            fee         = excluded.fee,
+            tambahan    = excluded.tambahan,
+            pay_url     = excluded.pay_url,
+            va_number   = excluded.va_number,
+            bank_code   = excluded.bank_code,
+            account_number = excluded.account_number,
+            account_holder = excluded.account_holder,
             expires_at  = excluded.expires_at,
             created_at  = excluded.created_at,
             updated_at  = excluded.updated_at
@@ -484,7 +703,16 @@ async def _ensure_transaction(
             pay_amount,
             qr_value(data) or None,
             int(method.get("id") or 0) or None,
-            str(method.get("label") or "QRIS Otomatis (Atlantic)"),
+            label,
+            method_type,
+            str(data.get("metode") or metode),
+            _int_amount(data.get("fee")),
+            _int_amount(data.get("tambahan")),
+            str(data.get("url") or data.get("payment_url") or "").strip() or None,
+            str(data.get("nomor_va") or data.get("va_number") or "").strip() or None,
+            str(data.get("bank") or "").strip() or None,
+            str(data.get("tujuan") or data.get("nomor_tujuan") or "").strip() or None,
+            str(data.get("atas_nama") or data.get("nama") or "").strip() or None,
             expires_at,
             now,
             now,
@@ -868,6 +1096,78 @@ def status_label(status: Any) -> str:
 
     key = str(status or "pending").lower()
     return STATUS_LABELS.get(key, "Menunggu pembayaran")
+
+
+def payment_text(
+    order: Mapping[str, Any], transaction: Mapping[str, Any], store: str
+) -> str:
+    """Teks instruksi pembayaran untuk QRIS, bank, e-wallet, atau VA."""
+
+    method_type = str(transaction.get("method_type") or "qris").lower()
+    amount = int(transaction.get("pay_amount") or order.get("total_price") or 0)
+    fee = int(transaction.get("fee") or 0)
+    deadline = fmt_deadline(
+        transaction.get("expires_at"), order.get("payment_deadline")
+    )
+    lines = [
+        f"⚡ <b>{esc(transaction.get('method_label') or 'Pembayaran Otomatis')}</b>",
+        "",
+        f"🏪 Toko: <b>{esc(store)}</b>",
+        f"Invoice: <code>{esc(order['invoice'])}</code>",
+        f"Layanan: {esc(order.get('service_name') or '-')}",
+        f"Nominal: <b>{format_rupiah(amount)}</b>",
+        f"Status: <b>{esc(status_label(transaction.get('status')))}</b>",
+        f"Batas Waktu: {deadline}",
+    ]
+    if fee:
+        lines.append(f"Biaya gateway: {format_rupiah(fee)} (sudah dihitung)")
+    lines.extend(["", "<b>Cara bayar</b>"])
+    if method_type == "bank":
+        lines.extend(
+            [
+                f"Bank: <b>{esc(transaction.get('bank_code') or '-')}</b>",
+                f"No. Rekening: <code>{esc(transaction.get('account_number') or '-')}</code>",
+                f"Atas Nama: {esc(transaction.get('account_holder') or '-')}",
+                "",
+                "1. Transfer TEPAT sebesar nominal di atas (sudah termasuk angka "
+                "unik dari Atlantic).",
+                "2. Jangan dibulatkan atau ditambah.",
+                "3. Tekan tombol 🔄 CEK PEMBAYARAN setelah transfer.",
+            ]
+        )
+    elif method_type == "va":
+        lines.extend(
+            [
+                f"Bank: <b>{esc(transaction.get('bank_code') or '-')}</b>",
+                f"Nomor VA: <code>{esc(transaction.get('va_number') or '-')}</code>",
+                "",
+                "1. Buka m-banking/aplikasi bank, pilih Transfer ke Virtual Account.",
+                "2. Masukkan nomor VA di atas dan nominal persis seperti tertera.",
+                "3. Tekan tombol 🔄 CEK PEMBAYARAN setelah membayar.",
+            ]
+        )
+    elif method_type == "ewallet":
+        lines.extend(
+            [
+                "1. Buka tautan pembayaran di bawah ini.",
+                "2. Selesaikan pembayaran di aplikasi e-wallet.",
+                f"Tautan: {esc(transaction.get('pay_url') or '-')}",
+                "3. Tekan tombol 🔄 CEK PEMBAYARAN setelah membayar.",
+            ]
+        )
+    else:
+        lines.extend(
+            [
+                "1. Buka aplikasi bank atau e-wallet, pilih Scan QRIS.",
+                "2. Scan gambar QR di atas. Nominal sudah terisi otomatis, jangan diubah.",
+                "3. Setelah membayar, tekan tombol 🔄 CEK PEMBAYARAN.",
+                "Pembayaran dicek sistem; pesanan diproses tanpa menunggu admin.",
+            ]
+        )
+    lines.extend(
+        ["", f"Kode Transaksi: <code>{esc(transaction.get('atlantic_id'))}</code>"]
+    )
+    return "\n".join(lines)
 
 
 async def cancel_transaction(

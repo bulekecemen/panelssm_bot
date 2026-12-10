@@ -606,8 +606,16 @@ Catatan:
   `ATLANTIC_BASE_URL` (bawaan `https://atlantich2h.com`) dengan `api_key` di
   body. Endpoint yang dipakai: `POST /deposit/metode`, `POST /deposit/create`,
   `POST /deposit/status`, `POST /deposit/cancel`, dan `POST /get_profile`.
-- Bot memakai **polling**, bukan webhook, karena VPS/Termux umumnya tidak punya
-  domain HTTPS publik. Tidak ada port tambahan yang perlu dibuka.
+- Bot memakai **polling** sebagai sumber kebenaran status, karena VPS/Termux
+  umumnya tidak punya domain HTTPS publik. Webhook opsional hanya mencatat event;
+  status tetap dikonfirmasi lewat `POST /deposit/status`.
+- Metode deposit diambil dari cache `POST /deposit/metode` (disinkronkan tiap 30
+  menit atau lewat **🏦 Metode Deposit & Biaya**). Hanya metode berstatus aktif
+  dan jenis yang diizinkan admin yang tampil ke pembeli; min/maks/biaya dibaca
+  dari API, bukan ditulis di kode.
+- Jenis yang didukung: QRIS, transfer bank, e-wallet, dan Virtual Account.
+  Respons bank menyimpan nama bank, nomor rekening, dan atas nama; VA menyimpan
+  nomor VA; e-wallet menyimpan tautan pembayaran.
 - Nominal yang ditampilkan diambil dari response Atlantic (`nominal`). Field
   `fee` dari `/deposit/status` hanya dicatat, tidak ditambahkan ulang. Jangan
   menghitung ulang nominalnya.
@@ -620,11 +628,38 @@ Catatan:
 - Generate API key tidak perlu mengedit file: semua pengaturan gateway ada di
   **⚙️ Pengaturan Payment Gateway**. Bot menolak membuat QRIS baru saat gateway
   dinonaktifkan, tetapi transaksi yang sudah lunas tetap diproses.
-- `python webhook.py` menerima notifikasi deposit di `/webhook/atlantic` dan
-  `/webhook/deposit` (opsional, `ATLANTIC_WEBHOOK_SECRET` dicocokkan dengan
-  `?secret=` atau header `X-Webhook-Secret`). Format payload resmi Atlantic
-  belum terdokumentasi, jadi endpoint ini hanya mencatat dan menghapus duplikat;
-  status pembayaran tetap diverifikasi lewat API.
+- `python webhook.py` (opsional, jalankan di port berbeda) menerima `POST`:
+  - `/webhook/atlantic/prabayar` → event `transaksi`
+  - `/webhook/atlantic/pascabayar` → event `transaksi.pascabayar`
+  - `/webhook/atlantic/deposit` → event `deposit` / `deposit.fast`
+  - `/webhook/atlantic/transfer` → event `transfer`
+- Signature: header `X-ATL-Signature` harus sama dengan `md5(username
+  Atlantic)`. Username diisi otomatis saat **🧪 Tes Koneksi API** berhasil.
+  Perbandingan memakai `hmac.compare_digest`. Signature salah → 403 dan payload
+  tidak disentuh.
+- Pemrosesan per jenis: prabayar/pascabayar **hanya mengubah pesanan yang
+  `provider_order_id`-nya sama dengan ID Atlantic** dan reff_id cocok; target
+  dicek, SN disimpan ke `provider_sn`. Event yang tidak cocok dibalas 200 agar
+  Atlantic tidak mengulang. Deposit mencocokkan ID/reff_id dan
+  **tetap mengonfirmasi status ke `POST /deposit/status`** sebelum melunasi;
+  transfer mencocokkan ID/ref_id di `atlantic_transfers`.
+- `processing` tidak pernah dianggap lunas. Status final tidak bisa dimundurkan
+  oleh webhook yang datang terlambat. Notifikasi memakai klaim idempoten, jadi
+  tidak terkirim dua kali.
+- Log webhook disimpan di `atlantic_webhooks` dengan `fingerprint` unik
+  (`jenis:event:ID:status`), payload asli, status pemrosesan, pesan error, dan
+  waktu terima/proses. Admin membukanya di **⚙️ Pengaturan Payment Gateway →
+  🔔 Webhook Atlantic**: filter jenis, detail payload, dan **🔄 Proses Ulang**
+  (hanya untuk log signature valid yang belum berhasil).
+- Balasan HTTP: 200 diproses/duplikat, juga 200 untuk prabayar/pascabayar yang
+  tidak cocok; 400 payload/event tidak valid, 403 signature salah, 404 deposit/
+  transfer tidak ditemukan, 500 database/API gagal (Atlantic boleh mengulang).
+  Dokumentasi resmi tidak mencantumkan format JSON acknowledgement, jadi
+  keputusan ini dipakai dan dicatat.
+- Batasan: halaman dokumentasi webhook (termasuk transfer) diblokir Cloudflare
+  saat pengembangan, jadi struktur transfer mengikuti contoh resmi yang sudah
+  diberikan. Payload prabayar/pascabayar/deposit memakai contoh dari dokumentasi
+  yang diberikan pengguna.
 
 - **Batas waktu pembayaran**: Menu Admin → **⚙️ Pengaturan Bot** → **⏰ Batas Bayar** (5–10080 menit).
 - Nominal transfer = total belanja + kode unik 3 digit. Kode unik tetap

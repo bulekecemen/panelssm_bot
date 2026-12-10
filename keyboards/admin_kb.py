@@ -513,6 +513,8 @@ def atlantic_menu(configured: bool, enabled: bool = True) -> InlineKeyboardMarku
     rows: "list[list[InlineKeyboardButton]]" = [
         [btn("🔑 Simpan / Perbarui API Key", "adm:pk:key", style="primary")],
         [btn("🧪 Tes Koneksi API", "adm:pk:test", style="success")],
+        [btn("🏦 Metode Deposit & Biaya", "adm:pk:m", style="primary")],
+        [btn("🔔 Webhook Atlantic", "adm:pk:wh:all:0", style="primary")],
         [btn("📜 Riwayat Transaksi Atlantic", "adm:pktx:all:0", style="primary")],
     ]
     if enabled:
@@ -529,6 +531,89 @@ def atlantic_menu(configured: bool, enabled: bool = True) -> InlineKeyboardMarku
             [btn("📖 Cara Mendapatkan API Key", "adm:pk:cara", style="primary")],
         )
     rows.append([btn("⬅️ Pengaturan", "adm:set", style="primary")])
+    return kb(rows)
+
+
+def atlantic_methods_menu(settings: Mapping[str, Any]) -> InlineKeyboardMarkup:
+    """Sinkron metode deposit + tombol aktif/nonaktif per jenis."""
+
+    rows: "list[list[InlineKeyboardButton]]" = [
+        [btn("🔄 Sinkron Metode dari API", "adm:pk:msync", style="success")]
+    ]
+    types = (
+        ("qris", "QRIS"),
+        ("bank", "Transfer Bank"),
+        ("ewallet", "E-Wallet"),
+        ("va", "Virtual Account"),
+    )
+    toggles: "list[InlineKeyboardButton]" = []
+    for key, label in types:
+        raw = str(settings.get(f"atlantic_type_{key}", "1")).strip().lower()
+        enabled = raw not in ("0", "false", "off", "no")
+        toggles.append(
+            btn(
+                f"{'✅' if enabled else '⏹️'} {label}",
+                f"adm:pk:t:{key}",
+                style="success" if enabled else "danger",
+            )
+        )
+    rows.extend(_grid(toggles, 2))
+    rows.append([btn("⬅️ Payment Gateway", "adm:pk", style="primary")])
+    return kb(rows)
+
+
+WEBHOOK_FILTERS = (
+    ("all", "Semua"),
+    ("prabayar", "Prabayar"),
+    ("pascabayar", "Pascabayar"),
+    ("deposit", "Deposit"),
+    ("transfer", "Transfer"),
+)
+
+
+def atlantic_webhook_list(
+    kind: str, page: int, pages: int, log_ids: Sequence[int]
+) -> InlineKeyboardMarkup:
+    """Filter jenis webhook, tombol detail log, dan navigasi halaman."""
+
+    rows: "list[list[InlineKeyboardButton]]" = []
+    filters: "list[InlineKeyboardButton]" = []
+    for key, label in WEBHOOK_FILTERS:
+        filters.append(
+            btn(
+                ("• " if key == kind else "") + label,
+                f"adm:pk:wh:{key}:0",
+                style="success" if key == kind else "primary",
+            )
+        )
+    rows.extend(_grid(filters, 2))
+    detail = [
+        btn(f"#{log_id}", f"adm:pk:whd:{log_id}", style="primary")
+        for log_id in log_ids
+    ]
+    rows.extend(_grid(detail, 3))
+    nav: "list[InlineKeyboardButton]" = []
+    if page > 0:
+        nav.append(btn("⬅️", f"adm:pk:wh:{kind}:{page - 1}", style="primary"))
+    if page < pages - 1:
+        nav.append(btn("➡️", f"adm:pk:wh:{kind}:{page + 1}", style="primary"))
+    if nav:
+        rows.append(nav)
+    rows.append([btn("⬅️ Payment Gateway", "adm:pk", style="primary")])
+    return kb(rows)
+
+
+def atlantic_webhook_detail(
+    log_id: int, signature_ok: bool, processed: int
+) -> InlineKeyboardMarkup:
+    """Detail log webhook + tombol proses ulang yang aman."""
+
+    rows: "list[list[InlineKeyboardButton]]" = []
+    if signature_ok and processed != 1:
+        rows.append(
+            [btn("🔄 Proses Ulang", f"adm:pk:whr:{log_id}", style="success")]
+        )
+    rows.append([btn("⬅️ Daftar Webhook", "adm:pk:wh:all:0", style="primary")])
     return kb(rows)
 
 

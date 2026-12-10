@@ -26,6 +26,7 @@ from services import (
     notify,
     orders as order_service,
     atlantic as atlantic_service,
+    atlantic_webhook as atlantic_webhook_service,
     pricing,
     receipts,
 )
@@ -1254,15 +1255,21 @@ async def _show_atlantic(
             "SELECT COUNT(*) FROM payment_methods WHERE kind = 'atlantic'", default=0
         )
     )
+    deposit_methods = int(
+        await db.scalar("SELECT COUNT(*) FROM atlantic_methods", default=0)
+    )
+    username = str(settings.get("atlantic_username") or "").strip()
     text = (
         "⚙️ <b>Pengaturan Payment Gateway</b>\n\n"
         "Gateway otomatis: <b>Atlantic Pedia</b>\n"
         f"🔑 API Key: <b>{esc(masked)}</b>\n"
+        f"👤 Username Atlantic: <b>{esc(username or 'belum terbaca')}</b>\n"
         f"🔌 Status gateway: <b>{'Aktif 🟢' if enabled else 'Nonaktif 🔴'}</b>\n"
         f"📡 Indikator koneksi: <b>{_gateway_indicator(settings)}</b>\n"
         f"🕒 API key diperbarui: {esc(fmt_dt(updated) if updated else '-')}\n"
         f"🧪 Tes terakhir: {esc(fmt_dt(checked) if checked else '-')}\n"
         f"🌐 Base URL: <code>{esc(atlantic_service.base_url(settings))}</code>\n"
+        f"🏦 Metode deposit tersimpan: <b>{deposit_methods}</b>\n"
         f"📱 Metode aktif: <b>{methods}</b>\n\n"
         "Bot membuat order LIVE lewat API Atlantic, menampilkan QRIS dinamis "
         "di chat, lalu memeriksa status pembayaran setiap 30 detik. Tidak perlu "
@@ -1319,6 +1326,10 @@ async def _test_atlantic(
         return
     await db.set_setting("atlantic_gateway_status", "connected")
     await db.set_setting("atlantic_gateway_checked_at", now)
+    username = str(data.get("username") or "").strip()
+    if username:
+        # Username dipakai untuk memvalidasi signature webhook (md5(username)).
+        await db.set_setting("atlantic_username", username)
     text = (
         "✅ <b>Koneksi Atlantic Berhasil</b>\n\n"
         f"Nama: <b>{esc(data.get('name') or '-')}</b>\n"
@@ -1346,6 +1357,189 @@ ATLANTIC_TX_LABELS = {
     "failed": "Gagal",
     "expired": "Kedaluwarsa",
 }
+
+
+async def _show_atlantic_methods(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, note: str = ""
+) -> None:
+    """Daftar metode deposit Atlantic dari cache + tombol sinkron."""
+
+    db = get_db(context)
+    settings = await db.get_settings()
+    rows = await db.fetchall(
+        "SELECT * FROM atlantic_methods ORDER BY type, name, id"
+    )
+    synced = str(settings.get("atlantic_methods_synced_at") or "")
+    lines = ["🏦 <b>Metode Deposit Atlantic</b>", ""]
+    if not rows:
+        lines.append(
+            "Belum ada data metode. Tekan <b>🔄 Sinkron Metode</b> untuk "
+            "mengambil daftar terbaru dari Atlantic."
+        )
+    else:
+        lines.append(f"Tersimpan: <b>{len(rows)}</b> metode")
+        for row in rows:
+            allowed = atlantic_service.method_type_enabled(settings, row["type"])
+            active = bool(row["is_active"]) and allowed
+            kind = atlantic_service.METHOD_TYPE_LABELS.get(
+                str(row["type"]), str(row["type"])
+            )
+            fee = int(row["fee"] or 0)
+            percent = str(row["fee_percent"] or "0")
+            lines.append(
+                f"{'🟢' if active else '🔴'} <b>{esc(row['name'])}</b> — {esc(kind)}\n"
+                f"   Kode: <code>{esc(row['metode'])}</code>\n"
+                f"   Min {format_rupiah(row['min_amount'])} • "
+                f"Maks {format_rupiah(row['max_amount'])} • "
+                f"Biaya {format_rupiah(fee)} + {esc(percent)}%"
+            )
+    lines.append("")
+    lines.append(
+        f"🕒 Sinkron terakhir: {esc(fmt_dt(synced) if synced else '-')}\n"
+        "Metode nonaktif dari Atlantic tidak ditampilkan ke pembeli."
+    )
+    if note:
+        lines.insert(0, esc(note) + "\n")
+    await helpers.render(
+        update.callback_query,
+        "\n".join(lines),
+        admin_kb.atlantic_methods_menu(settings),
+    )
+
+
+WEBHOOK_KIND_LABELS = {
+    "all": "Semua",
+    "prabayar": "Prabayar",
+    "pascabayar": "Pascabayar",
+    "deposit": "Deposit",
+    "transfer": "Transfer",
+}
+WEBHOOK_STATUS_LABELS = {
+    0: "⏳ Menunggu",
+    1: "✅ Berhasil",
+    2: "♻️ Duplikat",
+    3: "⚠️ Tidak cocok",
+    4: "❌ Gagal",
+}
+
+
+async def _show_atlantic_webhooks(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    kind: str = "all",
+    page: int = 0,
+) -> None:
+    """Atlantic Webhook Management: ringkasan, daftar, detail, proses ulang."""
+
+    db = get_db(context)
+    kind = kind if kind in WEBHOOK_KIND_LABELS else "all"
+    counts: "dict[tuple[str, int], int]" = {}
+    for row in await db.fetchall(
+        "SELECT kind, processed, COUNT(*) AS c FROM atlantic_webhooks "
+        "GROUP BY kind, processed"
+    ):
+        counts[(str(row["kind"]), int(row["processed"]))] = int(row["c"])
+    total = int(await db.scalar("SELECT COUNT(*) FROM atlantic_webhooks", default=0))
+    bad_signature = int(
+        await db.scalar(
+            "SELECT COUNT(*) FROM atlantic_webhooks WHERE signature_ok = 0",
+            default=0,
+        )
+    )
+    where = "1 = 1"
+    params: "list[Any]" = []
+    if kind != "all":
+        where = "kind = ?"
+        params.append(kind)
+    filtered = int(
+        await db.scalar(
+            f"SELECT COUNT(*) FROM atlantic_webhooks WHERE {where}",
+            tuple(params),
+            default=0,
+        )
+    )
+    pages = max(1, math.ceil(filtered / PER_PAGE)) if filtered else 1
+    page = max(0, min(page, pages - 1))
+    rows = await db.fetchall(
+        f"SELECT * FROM atlantic_webhooks WHERE {where} "
+        "ORDER BY id DESC LIMIT ? OFFSET ?",
+        tuple(params) + (PER_PAGE, page * PER_PAGE),
+    )
+    lines = [
+        "🔔 <b>Atlantic Webhook Management</b>",
+        "",
+        f"Total diterima: <b>{total}</b> • Signature salah: <b>{bad_signature}</b>",
+    ]
+    for key, label in WEBHOOK_KIND_LABELS.items():
+        if key == "all":
+            continue
+        done = counts.get((key, 1), 0)
+        failed = counts.get((key, 4), 0)
+        duplicate = counts.get((key, 2), 0)
+        lines.append(
+            f"• {label}: {sum(v for (k, _), v in counts.items() if k == key)} diterima "
+            f"({done} berhasil, {failed} gagal, {duplicate} duplikat)"
+        )
+    lines.append("")
+    lines.append(f"Filter: <b>{WEBHOOK_KIND_LABELS[kind]}</b> — {filtered} log")
+    if not rows:
+        lines.append("Belum ada webhook pada filter ini.")
+    for row in rows:
+        lines.append(
+            f"#{row['id']} • {esc(WEBHOOK_KIND_LABELS.get(str(row['kind']), row['kind']))}"
+            f" • {esc(row['event'] or '-')}\n"
+            f"   Status: {esc(row['status'] or '-')} • "
+            f"{WEBHOOK_STATUS_LABELS.get(int(row['processed']), '-')}\n"
+            f"   ID: <code>{esc(helpers.clip(row['atlantic_id'] or '-', 32))}</code> "
+            f"Reff: <code>{esc(helpers.clip(row['reff_id'] or '-', 32))}</code>\n"
+            f"   {esc(fmt_dt(row['created_at']))}"
+        )
+    await helpers.render(
+        update.callback_query,
+        "\n".join(lines),
+        admin_kb.atlantic_webhook_list(kind, page, pages, [int(r["id"]) for r in rows]),
+    )
+
+
+async def _show_atlantic_webhook_detail(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, log_id: int
+) -> None:
+    db = get_db(context)
+    row = await db.fetchone(
+        "SELECT * FROM atlantic_webhooks WHERE id = ?", (int(log_id),)
+    )
+    if row is None:
+        await helpers.render(
+            update.callback_query,
+            "Log webhook tidak ditemukan.",
+            admin_kb.back_admin("adm:pk:wh:all:0", "⬅️ Webhook"),
+        )
+        return
+    payload = str(row["payload"] or "")
+    try:
+        payload = json.dumps(json.loads(payload), indent=2, ensure_ascii=False)
+    except ValueError:
+        pass
+    text = (
+        f"🔔 <b>Detail Webhook #{row['id']}</b>\n\n"
+        f"Jenis: {esc(WEBHOOK_KIND_LABELS.get(str(row['kind']), row['kind']))}\n"
+        f"Event: <code>{esc(row['event'] or '-')}</code>\n"
+        f"Status: <code>{esc(row['status'] or '-')}</code>\n"
+        f"ID Atlantic: <code>{esc(row['atlantic_id'] or '-')}</code>\n"
+        f"Reff ID: <code>{esc(row['reff_id'] or '-')}</code>\n"
+        f"Signature valid: {'✅' if row['signature_ok'] else '❌'}\n"
+        f"Pemrosesan: {WEBHOOK_STATUS_LABELS.get(int(row['processed']), '-')}\n"
+        f"Diterima: {esc(fmt_dt(row['created_at']))}\n"
+        f"Diproses: {esc(fmt_dt(row['processed_at']))}\n"
+    )
+    if row["error"]:
+        text += f"Pesan: {esc(helpers.clip(row['error'], 300))}\n"
+    text += f"\n<pre>{esc(helpers.clip(payload, 2000))}</pre>"
+    await helpers.render(
+        update.callback_query,
+        text,
+        admin_kb.atlantic_webhook_detail(int(row["id"]), bool(row["signature_ok"]), int(row["processed"])),
+    )
 
 
 async def _show_atlantic_transactions(
@@ -2038,6 +2232,53 @@ async def _route(
 
     if section == "pk":
         action = args[0] if args else "home"
+        if action == "m":
+            await _show_atlantic_methods(update, context)
+            return
+        if action == "wh":
+            wh_kind = args[1] if len(args) > 1 else "all"
+            wh_page = int(args[2]) if len(args) > 2 and args[2].isdigit() else 0
+            await _show_atlantic_webhooks(update, context, wh_kind, wh_page)
+            return
+        if action == "whd" and len(args) > 1 and args[1].isdigit():
+            await _show_atlantic_webhook_detail(update, context, int(args[1]))
+            return
+        if action == "whr" and len(args) > 1 and args[1].isdigit():
+            log_id = int(args[1])
+            processed, message = await atlantic_webhook_service.retry(
+                db, context.bot, log_id
+            )
+            await db.audit(uid, "atlantic_webhook_retry", f"{log_id} {message}"[:400])
+            await helpers.safe_answer(
+                update.callback_query,
+                message,
+                processed != atlantic_webhook_service.PROCESSED_OK,
+            )
+            await _show_atlantic_webhook_detail(update, context, log_id)
+            return
+        if action == "msync":
+            settings = await db.get_settings()
+            try:
+                count = await atlantic_service.refresh_methods(db, settings)
+            except atlantic_service.AtlanticError as exc:
+                await _show_atlantic_methods(
+                    update, context, note=f"Sinkron gagal: {exc.message}"
+                )
+                return
+            await db.audit(uid, "atlantic_methods_sync", f"count={count}")
+            await _show_atlantic_methods(
+                update, context, note=f"✅ {count} metode disimpan dari Atlantic."
+            )
+            return
+        if action == "t" and len(args) >= 2 and args[1] in ("qris", "bank", "ewallet", "va"):
+            settings = await db.get_settings()
+            key = f"atlantic_type_{args[1]}"
+            raw = str(settings.get(key, "1")).strip().lower()
+            value = "0" if raw not in ("0", "false", "off", "no") else "1"
+            await db.set_setting(key, value)
+            await db.audit(uid, "atlantic_type_toggle", f"{args[1]}={value}")
+            await _show_atlantic_methods(update, context)
+            return
         if action in ("on", "off"):
             enabled = 1 if action == "on" else 0
             await db.set_setting("atlantic_enabled", "1" if enabled else "0")

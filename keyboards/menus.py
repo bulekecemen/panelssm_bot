@@ -19,7 +19,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
-from utils.helpers import format_price
+from utils.helpers import format_price, format_rupiah
 
 
 # Bot API 9.4+: warna tombol hanya boleh salah satu dari tiga gaya ini.
@@ -333,6 +333,33 @@ def atlantic_card(order_id: int, method_id: int = 0) -> InlineKeyboardMarkup:
             ],
         ]
     )
+
+
+def atlantic_methods(
+    order_id: int, methods: Sequence[Mapping[str, Any]]
+) -> InlineKeyboardMarkup:
+    """Pilih metode deposit Atlantic: QRIS, bank, e-wallet, atau VA."""
+
+    rows: list[list[InlineKeyboardButton]] = []
+    for row in methods:
+        name = str(row.get("name") or row.get("metode") or "Metode").strip()
+        minimum = int(row.get("min_amount") or 0)
+        maximum = int(row.get("max_amount") or 0)
+        detail = ""
+        if minimum:
+            detail = f" • min {format_rupiah(minimum)}"
+        if maximum:
+            detail += f" • maks {format_rupiah(maximum)}"
+        rows.append(
+            [
+                primary(
+                    f"{name}{detail}",
+                    f"atlm:smm:{order_id}:{row['id']}",
+                )
+            ]
+        )
+    rows.append([primary("⬅️ Metode Pembayaran", f"pm:{order_id}")])
+    return kb(rows)
 
 
 def proof_resend(order_id: int) -> InlineKeyboardMarkup:

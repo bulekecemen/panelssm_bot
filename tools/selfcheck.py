@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -39,6 +40,7 @@ from services import (  # noqa: E402
     notify as notify_service,
     orders as order_service,
     atlantic as atlantic_service,
+    atlantic_webhook as atlantic_webhook_service,
     pricing,
     receipts,
     smm_api,
@@ -360,6 +362,7 @@ def _unrouted_callbacks(root: Path = ROOT) -> "list[tuple[str, str]]":
         "paydone",
         "paycancel",
         "pk",
+        "atlm",
     }
 
     missing: "list[tuple[str, str]]" = []
@@ -1364,6 +1367,129 @@ async def run() -> None:
             "HTTP 403 halaman Cloudflare → pesan blokir jelas, bukan balasan tidak dikenali",
         )
         check(
+            atlantic_service.signature_matches(
+                "akunAtlantic", hashlib.md5(b"akunAtlantic").hexdigest()
+            )
+            and not atlantic_service.signature_matches("akunAtlantic", "salah")
+            and not atlantic_service.signature_matches("", "abc"),
+            "signature webhook = md5(username); username kosong/salah ditolak",
+        )
+        check(
+            atlantic_service.status_label("processing") == "Sedang diproses"
+            and atlantic_service.status_label("failed") == "Gagal"
+            and atlantic_service.status_label("success") == "Lunas",
+            "status processing, failed, & success diterjemahkan untuk pembeli",
+        )
+        method_samples = (
+            {
+                "metode": "qris",
+                "type": "ewallet",
+                "name": "QRIS",
+                "min": "2000",
+                "max": "5000000",
+                "fee": "0",
+                "fee_persen": "0.7",
+                "status": "aktif",
+            },
+            {
+                "metode": "BCA",
+                "type": "bank",
+                "name": "BCA",
+                "min": "10000",
+                "max": "50000000",
+                "fee": "0",
+                "fee_persen": "0",
+                "status": "aktif",
+            },
+            {
+                "metode": "BNI",
+                "type": "bank",
+                "name": "BNI",
+                "min": "10000",
+                "max": "50000000",
+                "fee": "0",
+                "fee_persen": "0",
+                "status": "nonaktif",
+            },
+        )
+        parsed_method = atlantic_service.normalize_method(method_samples[1])
+        check(
+            parsed_method is not None
+            and parsed_method["metode"] == "BCA"
+            and parsed_method["type"] == "bank"
+            and parsed_method["min_amount"] == 10000
+            and parsed_method["max_amount"] == 50000000
+            and parsed_method["is_active"] == 1,
+            "metode deposit Atlantic dibaca: kode, jenis, min, maks, status",
+        )
+        check(
+            atlantic_service.method_type_enabled({"atlantic_type_va": "0"}, "va")
+            is False
+            and atlantic_service.method_type_enabled({}, "qris") is True,
+            "admin bisa mematikan jenis metode deposit (mis. VA)",
+        )
+
+        async def fake_methods(settings_, method_type="", metode=""):
+            rows = [
+                atlantic_service.normalize_method(item) for item in method_samples
+            ]
+            return [
+                row
+                for row in rows
+                if row is not None and (not method_type or row["type"] == method_type)
+            ]
+
+        original_fetch_methods = atlantic_service.fetch_methods
+        atlantic_service.fetch_methods = fake_methods
+        try:
+            method_count = await atlantic_service.refresh_methods(
+                db, await db.get_settings()
+            )
+            cached_methods = await atlantic_service.cached_methods(
+                db, await db.get_settings()
+            )
+        finally:
+            atlantic_service.fetch_methods = original_fetch_methods
+        check(
+            method_count == 3
+            and {row["metode"] for row in cached_methods} == {"qris", "BCA"},
+            "cache metode menyimpan semua metode & menyembunyikan yang nonaktif",
+        )
+        method_buttons = menus.atlantic_methods(7, cached_methods).inline_keyboard
+        check(
+            method_buttons[0][0].callback_data.startswith("atlm:smm:7:")
+            and "BCA" in method_buttons[0][0].text,
+            "tombol pilih metode Atlantic membawa id pesanan & id metode",
+        )
+        for _ in range(2):
+            await db.execute(
+                "INSERT OR IGNORE INTO atlantic_webhooks("
+                "kind, event, fingerprint, reff_id, status, signature_ok, "
+                "payload, created_at"
+                ") VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    "deposit",
+                    "deposit",
+                    "deposit:ATL-UJI-1:success",
+                    "ATL-UJI-1",
+                    "success",
+                    1,
+                    "{}",
+                    utc_iso(),
+                ),
+            )
+        check(
+            int(
+                await db.scalar(
+                    "SELECT COUNT(*) FROM atlantic_webhooks "
+                    "WHERE reff_id = 'ATL-UJI-1'",
+                    default=0,
+                )
+            )
+            == 1,
+            "webhook Atlantic yang sama hanya dicatat sekali (idempoten)",
+        )
+        check(
             await db.get_setting("atlantic_enabled") == "1"
             and atlantic_service.gateway_enabled({"atlantic_enabled": "0"}) is False,
             "payment gateway aktif secara bawaan & bisa dinonaktifkan admin",
@@ -1415,11 +1541,15 @@ async def run() -> None:
         pk_method = {"id": 77, "label": "QRIS Otomatis (Atlantic)"}
         fake_calls: "list[dict]" = []
 
-        async def fake_create(settings_, base_amount, reference):
+        async def fake_create(
+            settings_, base_amount, reference, metode="qris", method_type="ewallet"
+        ):
             fake_calls.append(
                 {
                     "base": int(base_amount),
                     "reference": str(reference),
+                    "metode": str(metode),
+                    "type": str(method_type),
                 }
             )
             return {
@@ -1430,8 +1560,8 @@ async def run() -> None:
                 "expires_at": utc_iso(helpers.now_utc() + timedelta(minutes=10)),
             }
 
-        original_create = atlantic_service.create_qris_order
-        atlantic_service.create_qris_order = fake_create
+        original_create = atlantic_service.create_deposit
+        atlantic_service.create_deposit = fake_create
         try:
             pk_trx = await atlantic_service.ensure_transaction(
                 db, "smm", pk_order, pk_settings, pk_method
@@ -1440,7 +1570,7 @@ async def run() -> None:
                 db, "smm", pk_order, pk_settings, pk_method
             )
         finally:
-            atlantic_service.create_qris_order = original_create
+            atlantic_service.create_deposit = original_create
         check(
             pk_trx["atlantic_id"] == "pay_uji_1"
             and int(pk_trx["pay_amount"]) == int(pk_order["total_price"]) + 123
@@ -1495,6 +1625,74 @@ async def run() -> None:
             "pesanan QRIS diteruskan ke provider sekali sebagai aktor sistem",
         )
 
+        bank_method = await db.fetchone(
+            "SELECT * FROM atlantic_methods WHERE metode = 'BCA'"
+        )
+        bank_calls: "list[tuple[str, str]]" = []
+
+        async def fake_bank(
+            settings_, base_amount, reference, metode="qris", method_type="ewallet"
+        ):
+            bank_calls.append((str(metode), str(method_type)))
+            return {
+                "id": "ATL-BANK-1",
+                "nominal": int(base_amount) + 522,
+                "tambahan": 522,
+                "fee": 0,
+                "bank": "BCA",
+                "tujuan": "12345678",
+                "atas_nama": "PT Atlantic Aksa Group",
+                "status": "pending",
+                "expired_at": utc_iso(helpers.now_utc() + timedelta(minutes=10)),
+            }
+
+        bank_order = await order_service.create_order(
+            db, user, service, 1000, "https://x.com/atlantic-bank", settings
+        )
+        original_bank = atlantic_service.create_deposit
+        atlantic_service.create_deposit = fake_bank
+        try:
+            bank_trx = await atlantic_service.ensure_transaction(
+                db,
+                "smm",
+                bank_order,
+                pk_settings,
+                pk_method,
+                dict(bank_method, min_amount=0),
+            )
+        finally:
+            atlantic_service.create_deposit = original_bank
+        bank_text = atlantic_service.payment_text(bank_order, bank_trx, "Toko Uji")
+        check(
+            bank_calls == [("BCA", "bank")]
+            and str(bank_trx["method_type"]) == "bank"
+            and str(bank_trx["account_number"]) == "12345678"
+            and str(bank_trx["account_holder"]) == "PT Atlantic Aksa Group",
+            "deposit bank menyimpan nomor rekening, pemilik, & jenis metode",
+        )
+        check(
+            "12345678" in bank_text
+            and "BCA" in bank_text
+            and "Scan QRIS" not in bank_text,
+            "kartu bank menampilkan rekening & tidak meminta scan QRIS",
+        )
+        try:
+            await atlantic_service.ensure_transaction(
+                db,
+                "smm",
+                bank_order,
+                pk_settings,
+                pk_method,
+                dict(bank_method, min_amount=10_000_000),
+            )
+            minimum_error = None
+        except atlantic_service.AtlanticError as exc:
+            minimum_error = exc
+        check(
+            minimum_error is not None and minimum_error.code == "below_minimum",
+            "nominal di bawah minimum metode ditolak dengan pesan jelas",
+        )
+
         async def fake_pending(settings_, atlantic_id_):
             return {"id": atlantic_id_, "status": "pending"}
 
@@ -1504,14 +1702,14 @@ async def run() -> None:
             pending_order = await order_service.create_order(
                 db, user, service, 1000, "https://x.com/atlantic-2", settings
             )
-            original_create = atlantic_service.create_qris_order
-            atlantic_service.create_qris_order = fake_create
+            original_create = atlantic_service.create_deposit
+            atlantic_service.create_deposit = fake_create
             try:
                 await atlantic_service.ensure_transaction(
                     db, "smm", pending_order, pk_settings, pk_method
                 )
             finally:
-                atlantic_service.create_qris_order = original_create
+                atlantic_service.create_deposit = original_create
             ok_check, message_check, _ = await atlantic_service.check_and_settle(
                 bot, db, pk_settings, "smm", int(pending_order["id"])
             )
@@ -1629,17 +1827,392 @@ async def run() -> None:
             "batalkan pembayaran menutup QRIS yang masih aktif",
         )
         calls_before = len(fake_calls)
-        original_create = atlantic_service.create_qris_order
-        atlantic_service.create_qris_order = fake_create
+        original_create = atlantic_service.create_deposit
+        atlantic_service.create_deposit = fake_create
         try:
             await atlantic_service.ensure_transaction(
                 db, "smm", pending_order, pk_settings, pk_method
             )
         finally:
-            atlantic_service.create_qris_order = original_create
+            atlantic_service.create_deposit = original_create
         check(
             len(fake_calls) == calls_before + 1,
             "QRIS baru dibuat setelah pembayaran dibatalkan",
+        )
+
+        # ------------------------------------------- webhook Atlantic
+        print("\n[12g] Webhook Atlantic: prabayar, pascabayar, deposit, transfer")
+        check(
+            atlantic_webhook_service.EVENTS["deposit"] == ("deposit", "deposit.fast")
+            and atlantic_webhook_service.EVENTS["pascabayar"]
+            == ("transaksi.pascabayar",)
+            and atlantic_webhook_service.next_status("success", "failed") == "success"
+            and atlantic_webhook_service.next_status("pending", "processing")
+            == "processing",
+            "event tiap webhook dipisah & status final tidak bisa mundur",
+        )
+        try:
+            atlantic_webhook_service.parse_payload(
+                "prabayar",
+                {
+                    "event": "transfer",
+                    "data": {"id": "x", "reff_id": "y", "status": "success"},
+                },
+            )
+            event_error = None
+        except atlantic_webhook_service.WebhookError as exc:
+            event_error = exc
+        check(
+            event_error is not None and event_error.code == "event_invalid",
+            "payload jenis lain ditolak, tidak dicampur antarwebhook",
+        )
+
+        class WebhookBot:
+            def __init__(self) -> None:
+                self.sent: "list[tuple[int, str]]" = []
+
+            async def send_message(self, chat_id, text, parse_mode=None, **kwargs):
+                self.sent.append((int(chat_id), str(text)))
+
+        wh_bot = WebhookBot()
+        wh_order = await order_service.create_order(
+            db, user, service, 1000, "https://x.com/wh-deposit", settings
+        )
+        await db.execute(
+            "INSERT INTO atlantic_orders(order_kind, order_id, atlantic_id, reference, "
+            "base_amount, pay_amount, status, gateway_status, created_at, updated_at) "
+            "VALUES('smm', ?, 'ATL-WH-1', ?, ?, ?, 'pending', 'pending', ?, ?)",
+            (
+                int(wh_order["id"]),
+                wh_order["invoice"],
+                int(wh_order["total_price"]),
+                int(wh_order["total_price"]),
+                utc_iso(),
+                utc_iso(),
+            ),
+        )
+
+        def deposit_payload(status_: str) -> dict:
+            return {
+                "event": "deposit",
+                "status": status_,
+                "data": {
+                    "id": "ATL-WH-1",
+                    "reff_id": wh_order["invoice"],
+                    "metode": "E-Wallet QRIS",
+                    "nominal": int(wh_order["total_price"]),
+                    "fee": "18",
+                    "status": status_,
+                    "created_at": "2024-07-02 16:23:14",
+                },
+            }
+
+        dep_code, _, _ = await atlantic_webhook_service.ingest(
+            db, wh_bot, "deposit", deposit_payload("processing"), "{}", True
+        )
+        dep_row = await db.fetchone(
+            "SELECT * FROM atlantic_orders WHERE atlantic_id = 'ATL-WH-1'"
+        )
+        check(
+            dep_code == 200
+            and str(dep_row["status"]) == "pending"
+            and str(dep_row["gateway_status"]) == "processing",
+            "deposit processing tidak melunasi pesanan",
+        )
+
+        wh_approvals: "list[int]" = []
+
+        async def fake_wh_approve(bot_, db_, order_id_, admin_id_):
+            wh_approvals.append(int(order_id_))
+            return True, "terkirim"
+
+        async def fake_wh_fetch(settings_, atlantic_id_):
+            return {
+                "id": atlantic_id_,
+                "status": "success",
+                "nominal": int(wh_order["total_price"]),
+            }
+
+        original_wh_fetch = atlantic_service.fetch_order
+        original_wh_approve = order_service.approve_payment
+        atlantic_service.fetch_order = fake_wh_fetch
+        order_service.approve_payment = fake_wh_approve
+        try:
+            ok_code, ok_log, _ = await atlantic_webhook_service.ingest(
+                db, wh_bot, "deposit", deposit_payload("success"), "{}", True
+            )
+            dup_code, _, _ = await atlantic_webhook_service.ingest(
+                db, wh_bot, "deposit", deposit_payload("success"), "{}", True
+            )
+        finally:
+            atlantic_service.fetch_order = original_wh_fetch
+            order_service.approve_payment = original_wh_approve
+        dep_after = await db.fetchone(
+            "SELECT * FROM atlantic_orders WHERE atlantic_id = 'ATL-WH-1'"
+        )
+        dep_log_row = await db.fetchone(
+            "SELECT * FROM atlantic_webhooks WHERE id = ?", (ok_log,)
+        )
+        check(
+            ok_code == 200
+            and dup_code == 200
+            and str(dep_after["status"]) == "paid"
+            and wh_approvals == [int(wh_order["id"])],
+            "deposit success dikonfirmasi API & pesanan dilunasi tepat sekali",
+        )
+        check(
+            dep_log_row is not None
+            and int(dep_log_row["processed"]) == 2
+            and int(dep_log_row["signature_ok"]) == 1,
+            "webhook deposit duplikat ditandai duplikat, bukan diproses ulang",
+        )
+
+        # Webhook lama (processing) setelah success tidak boleh mundur.
+        await atlantic_webhook_service.ingest(
+            db, wh_bot, "deposit", deposit_payload("processing"), "{}", True
+        )
+        dep_late = await db.fetchone(
+            "SELECT * FROM atlantic_orders WHERE atlantic_id = 'ATL-WH-1'"
+        )
+        check(
+            str(dep_late["status"]) == "paid",
+            "webhook terlambat tidak memundurkan status lunas",
+        )
+
+        bad_code, bad_log, _ = await atlantic_webhook_service.ingest(
+            db, wh_bot, "deposit", deposit_payload("success"), "{}", False
+        )
+        bad_row = await db.fetchone(
+            "SELECT * FROM atlantic_webhooks WHERE id = ?", (bad_log,)
+        )
+        check(
+            bad_code == 403
+            and bad_row is not None
+            and int(bad_row["signature_ok"]) == 0
+            and int(bad_row["processed"]) == atlantic_webhook_service.PROCESSED_ERROR,
+            "signature salah ditolak 403 & payload tidak diproses",
+        )
+        invalid_code, _, _ = await atlantic_webhook_service.ingest(
+            db, wh_bot, "deposit", {}, "{}", True
+        )
+        check(invalid_code == 400, "payload tanpa event/data ditolak 400")
+
+        # --------------------------------------------- prabayar/pascabayar
+        pp_order = await order_service.create_order(
+            db, user, service, 1000, "https://x.com/wh-prabayar", settings
+        )
+        await db.execute(
+            "UPDATE orders SET payment_status = 'paid', order_status = 'processing', "
+            "provider_order_id = 'ATL-PR-1' WHERE id = ?",
+            (int(pp_order["id"]),),
+        )
+
+        def prepaid_payload(status_: str, target_: str, event_: str = "transaksi") -> dict:
+            return {
+                "event": event_,
+                "status": status_,
+                "data": {
+                    "id": "ATL-PR-1",
+                    "reff_id": pp_order["invoice"],
+                    "layanan": pp_order["service_name"],
+                    "code": "ML10",
+                    "target": target_,
+                    "price": str(pp_order["total_price"]),
+                    "sn": "SN-Example123",
+                    "status": status_,
+                    "created_at": "2024-01-16 11:59:55",
+                },
+            }
+
+        pp_code, _, _ = await atlantic_webhook_service.ingest(
+            db,
+            wh_bot,
+            "prabayar",
+            prepaid_payload("success", str(pp_order["target"])),
+            "{}",
+            True,
+        )
+        pp_row = await db.fetchone(
+            "SELECT * FROM orders WHERE id = ?", (int(pp_order["id"]),)
+        )
+        sent_before = len(wh_bot.sent)
+        await atlantic_webhook_service.ingest(
+            db,
+            wh_bot,
+            "prabayar",
+            prepaid_payload("success", str(pp_order["target"])),
+            "{}",
+            True,
+        )
+        check(
+            pp_code == 200
+            and str(pp_row["order_status"]) == "completed"
+            and str(pp_row["provider_sn"]) == "SN-Example123",
+            "webhook prabayar success menyimpan SN & menandai pesanan selesai",
+        )
+        check(
+            len(wh_bot.sent) == sent_before,
+            "notifikasi prabayar sukses tidak dikirim dua kali",
+        )
+        wrong_code, _, _ = await atlantic_webhook_service.ingest(
+            db,
+            wh_bot,
+            "prabayar",
+            prepaid_payload("failed", "999999"),
+            "{}",
+            True,
+        )
+        pp_late = await db.fetchone(
+            "SELECT * FROM orders WHERE id = ?", (int(pp_order["id"]),)
+        )
+        check(
+            wrong_code == 200 and str(pp_late["order_status"]) == "completed",
+            "target tidak cocok tidak mengubah pesanan & dibalas 200",
+        )
+
+        # Invoice sama tetapi pesanan tidak punya ID Atlantic itu: jangan diubah.
+        no_atl_order = await order_service.create_order(
+            db, user, service, 1000, "https://x.com/wh-tanpa-atlantic", settings
+        )
+        await db.execute(
+            "UPDATE orders SET payment_status = 'paid', order_status = 'processing' "
+            "WHERE id = ?",
+            (int(no_atl_order["id"]),),
+        )
+        no_atl_payload = {
+            "event": "transaksi",
+            "status": "success",
+            "data": {
+                "id": "ATL-BUKAN-PUNYAKU",
+                "reff_id": no_atl_order["invoice"],
+                "layanan": no_atl_order["service_name"],
+                "code": "ML10",
+                "target": str(no_atl_order["target"]),
+                "price": str(no_atl_order["total_price"]),
+                "sn": "SN-PALSU",
+                "status": "success",
+                "created_at": "2024-01-16 11:59:55",
+            },
+        }
+        no_atl_code, no_atl_log, _ = await atlantic_webhook_service.ingest(
+            db, wh_bot, "prabayar", no_atl_payload, "{}", True
+        )
+        no_atl_row = await db.fetchone(
+            "SELECT * FROM orders WHERE id = ?", (int(no_atl_order["id"]),)
+        )
+        no_atl_log_row = await db.fetchone(
+            "SELECT * FROM atlantic_webhooks WHERE id = ?", (no_atl_log,)
+        )
+        check(
+            no_atl_code == 200
+            and str(no_atl_row["order_status"]) == "processing"
+            and no_atl_row["provider_sn"] is None
+            and int(no_atl_log_row["processed"])
+            == atlantic_webhook_service.PROCESSED_UNMATCHED,
+            "ID Atlantic tidak cocok: pesanan tetap, dibalas 200, log tidak cocok",
+        )
+
+        pb_order = await order_service.create_order(
+            db, user, service, 1000, "https://x.com/wh-pascabayar", settings
+        )
+        await db.execute(
+            "UPDATE orders SET payment_status = 'paid', order_status = 'processing', "
+            "provider_order_id = 'ATL-PB-1' WHERE id = ?",
+            (int(pb_order["id"]),),
+        )
+        pb_payload = {
+            "event": "transaksi.pascabayar",
+            "status": "failed",
+            "data": {
+                "id": "ATL-PB-1",
+                "reff_id": pb_order["invoice"],
+                "layanan": pb_order["service_name"],
+                "code": "HP3",
+                "target": str(pb_order["target"]),
+                "price": str(pb_order["total_price"]),
+                "sn": "",
+                "status": "failed",
+                "created_at": "2024-02-09 15:19:56",
+            },
+        }
+        pb_code, _, _ = await atlantic_webhook_service.ingest(
+            db, wh_bot, "pascabayar", pb_payload, "{}", True
+        )
+        pb_row = await db.fetchone(
+            "SELECT * FROM orders WHERE id = ?", (int(pb_order["id"]),)
+        )
+        check(
+            pb_code == 200 and str(pb_row["order_status"]) == "failed",
+            "webhook pascabayar failed menandai pesanan gagal",
+        )
+
+        # ------------------------------------------------------- transfer
+        await db.execute(
+            "INSERT INTO atlantic_transfers(atlantic_id, ref_id, bank_code, "
+            "account_number, account_holder, amount, fee, total, status, "
+            "created_at, updated_at) VALUES('ATL-TR-1', 'TRX-1', 'BCA', "
+            "'12345678', 'John Doe', 20000, 2000, 22000, 'pending', ?, ?)",
+            (utc_iso(), utc_iso()),
+        )
+
+        def transfer_payload(status_: str) -> dict:
+            return {
+                "event": "transfer",
+                "status": status_,
+                "data": {
+                    "id": "ATL-TR-1",
+                    "reff_id": "TRX-1",
+                    "nama": "John Doe",
+                    "nomor_tujuan": "12345678",
+                    "nominal": "20000",
+                    "fee": "2000",
+                    "status": status_,
+                    "detail": {"email": "", "phone": "", "note": ""},
+                    "created_at": "2023-12-19 10:27:26",
+                },
+            }
+
+        tr_code, _, _ = await atlantic_webhook_service.ingest(
+            db, wh_bot, "transfer", transfer_payload("success"), "{}", True
+        )
+        tr_row = await db.fetchone(
+            "SELECT * FROM atlantic_transfers WHERE atlantic_id = 'ATL-TR-1'"
+        )
+        await atlantic_webhook_service.ingest(
+            db, wh_bot, "transfer", transfer_payload("failed"), "{}", True
+        )
+        tr_late = await db.fetchone(
+            "SELECT * FROM atlantic_transfers WHERE atlantic_id = 'ATL-TR-1'"
+        )
+        check(
+            tr_code == 200
+            and str(tr_row["status"]) == "success"
+            and str(tr_late["status"]) == "success",
+            "webhook transfer memperbarui status & tidak mundur ke failed",
+        )
+        wh_list = admin_kb.atlantic_webhook_list("all", 0, 1, [1, 2])
+        wh_list_cb = {
+            b.callback_data for row in wh_list.inline_keyboard for b in row
+        }
+        wh_bad_retry = {
+            b.callback_data
+            for row in admin_kb.atlantic_webhook_detail(1, False, 4).inline_keyboard
+            for b in row
+        }
+        wh_ok_retry = {
+            b.callback_data
+            for row in admin_kb.atlantic_webhook_detail(1, True, 3).inline_keyboard
+            for b in row
+        }
+        check(
+            {"adm:pk:wh:deposit:0", "adm:pk:wh:pascabayar:0", "adm:pk:whd:1"}
+            <= wh_list_cb,
+            "panel webhook punya filter jenis, halaman, & tombol detail",
+        )
+        check(
+            "adm:pk:whr:1" not in wh_bad_retry
+            and "adm:pk:whr:1" in wh_ok_retry,
+            "proses ulang hanya untuk log signature valid yang belum berhasil",
         )
 
         # -------------------------------------- notifikasi panjang & throttle

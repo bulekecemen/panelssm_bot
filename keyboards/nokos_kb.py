@@ -41,6 +41,21 @@ def atlantic_card(order_id: int, method_id: int = 0) -> InlineKeyboardMarkup:
     )
 
 
+def atlantic_methods(
+    order_id: int, methods: Sequence[Mapping[str, Any]]
+) -> InlineKeyboardMarkup:
+    """Pilih metode deposit Atlantic untuk pesanan nokos."""
+
+    rows: list[list[InlineKeyboardButton]] = []
+    for row in methods:
+        name = str(row.get("name") or row.get("metode") or "Metode").strip()
+        rows.append(
+            [btn(f"{name} • {row.get('metode')}", f"nks:atlm:{order_id}:{row['id']}")]
+        )
+    rows.append([btn("⬅️ Metode Pembayaran", f"nks:pm:{order_id}", style="primary")])
+    return kb(rows)
+
+
 def products(
     rows_data: Sequence[Mapping[str, Any]], page: int, pages: int
 ) -> InlineKeyboardMarkup:

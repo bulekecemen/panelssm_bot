@@ -27,6 +27,8 @@ SYNC_BATCH = 20
 STUCK_INTERVAL = 120
 # QRIS otomatis diperiksa cepat agar pesanan lunas langsung diproses.
 ATLANTIC_INTERVAL = 30
+# Daftar metode deposit diambil ulang tiap 30 menit agar batas & biaya terbaru.
+ATLANTIC_METHODS_INTERVAL = 1800
 
 
 async def expire_invoices_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -85,6 +87,22 @@ async def atlantic_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
             logger.info("%s pembayaran QRIS otomatis diverifikasi.", settled)
     except Exception:  # noqa: BLE001 - job tidak boleh mematikan bot
         logger.exception("Job sinkronisasi Atlantic gagal.")
+
+
+async def atlantic_methods_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Perbarui cache metode deposit Atlantic secara berkala."""
+
+    db = context.application.bot_data["db"]
+    try:
+        settings = await db.get_settings()
+        if not atlantic_service.is_ready(settings):
+            return
+        count = await atlantic_service.refresh_methods(db, settings)
+        logger.info("%s metode deposit Atlantic disimpan.", count)
+    except atlantic_service.AtlanticError as exc:
+        logger.warning("Sinkron metode Atlantic gagal: %s", exc.message)
+    except Exception:  # noqa: BLE001 - job tidak boleh mematikan bot
+        logger.exception("Job metode deposit Atlantic gagal.")
 
 
 async def nokos_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -184,6 +202,12 @@ def setup_jobs(application, sync_interval: int = 300) -> None:
     )
     job_queue.run_repeating(
         atlantic_sync_job, interval=ATLANTIC_INTERVAL, first=40, name="atlantic_sync"
+    )
+    job_queue.run_repeating(
+        atlantic_methods_job,
+        interval=ATLANTIC_METHODS_INTERVAL,
+        first=90,
+        name="atlantic_methods",
     )
     job_queue.run_repeating(
         receipt_retry_job, interval=120, first=100, name="receipt_retry"

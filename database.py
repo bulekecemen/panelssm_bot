@@ -133,10 +133,77 @@ CREATE TABLE IF NOT EXISTS atlantic_orders (
     gateway_status TEXT NOT NULL DEFAULT 'pending',
     method_id     INTEGER,
     method_label  TEXT NOT NULL DEFAULT '',
+    method_type   TEXT NOT NULL DEFAULT 'qris',
+    metode        TEXT NOT NULL DEFAULT 'qris',
+    fee           INTEGER NOT NULL DEFAULT 0,
+    tambahan      INTEGER NOT NULL DEFAULT 0,
+    pay_url       TEXT,
+    va_number     TEXT,
+    bank_code     TEXT,
+    account_number TEXT,
+    account_holder TEXT,
     expires_at    TEXT,
     created_at    TEXT NOT NULL,
     updated_at    TEXT NOT NULL,
     UNIQUE (order_kind, order_id)
+);
+
+-- Cache metode deposit Atlantic dari POST /deposit/metode. Diperbarui berkala
+-- dan hanya metode berstatus aktif yang dipakai untuk membuat deposit.
+CREATE TABLE IF NOT EXISTS atlantic_methods (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    metode      TEXT NOT NULL,
+    type        TEXT NOT NULL DEFAULT '',
+    name        TEXT NOT NULL DEFAULT '',
+    min_amount  INTEGER NOT NULL DEFAULT 0,
+    max_amount  INTEGER NOT NULL DEFAULT 0,
+    fee         INTEGER NOT NULL DEFAULT 0,
+    fee_percent TEXT NOT NULL DEFAULT '0',
+    status      TEXT NOT NULL DEFAULT '',
+    img_url     TEXT,
+    is_active   INTEGER NOT NULL DEFAULT 1,
+    updated_at  TEXT NOT NULL,
+    UNIQUE (metode, type)
+);
+
+-- Log webhook Atlantic. ``fingerprint`` mencegah event status yang sama
+-- diproses dua kali, tetapi status berikutnya (processing -> success) tetap
+-- diterima karena fingerprint berbeda. Isi payload disimpan tanpa API key.
+CREATE TABLE IF NOT EXISTS atlantic_webhooks (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind         TEXT NOT NULL DEFAULT '',
+    event        TEXT NOT NULL DEFAULT '',
+    fingerprint  TEXT NOT NULL UNIQUE,
+    atlantic_id  TEXT,
+    reff_id      TEXT,
+    status       TEXT,
+    signature_ok INTEGER NOT NULL DEFAULT 0,
+    processed    INTEGER NOT NULL DEFAULT 0,
+    error        TEXT,
+    payload      TEXT NOT NULL DEFAULT '',
+    created_at   TEXT NOT NULL,
+    processed_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_atlantic_webhooks_kind ON atlantic_webhooks(kind);
+CREATE INDEX IF NOT EXISTS idx_atlantic_webhooks_atlantic ON atlantic_webhooks(atlantic_id);
+CREATE INDEX IF NOT EXISTS idx_atlantic_webhooks_reff ON atlantic_webhooks(reff_id);
+
+-- Transfer Atlantic. Tabel ini dipakai webhook transfer untuk mencocokkan ID
+-- dan reff_id. Pembuatan transfer lewat API belum diaktifkan di bot ini.
+CREATE TABLE IF NOT EXISTS atlantic_transfers (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    atlantic_id    TEXT NOT NULL UNIQUE,
+    ref_id         TEXT NOT NULL,
+    bank_code      TEXT,
+    account_number TEXT,
+    account_holder TEXT,
+    amount         INTEGER NOT NULL DEFAULT 0,
+    fee            INTEGER NOT NULL DEFAULT 0,
+    total          INTEGER NOT NULL DEFAULT 0,
+    status         TEXT NOT NULL DEFAULT 'pending',
+    created_at     TEXT NOT NULL,
+    updated_at     TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS orders (
@@ -415,6 +482,13 @@ DEFAULT_SETTINGS = {
     "atlantic_api_key": ATLANTIC_API_KEY,
     "atlantic_base_url": ATLANTIC_BASE_URL,
     "atlantic_enabled": "1",
+    "atlantic_username": "",
+    "atlantic_type_qris": "1",
+    "atlantic_type_bank": "1",
+    "atlantic_type_ewallet": "1",
+    "atlantic_type_va": "1",
+    "atlantic_methods_synced_at": "",
+    "atlantic_webhook_url": "",
     "atlantic_api_key_updated_at": "",
     "atlantic_gateway_status": "",
     "atlantic_gateway_checked_at": "",
@@ -485,7 +559,7 @@ class Database:
             await self.conn.commit()
             logger.info("Migrasi database: kolom providers.api_secret ditambahkan.")
 
-        # Kunci idempotensi pembayaran online (DOKU) per pesanan.
+        # Kunci idempotensi pembayaran online per pesanan.
         for table in ("orders", "nokos_orders"):
             cursor = await self.conn.execute(f"PRAGMA table_info({table})")
             columns = {row["name"] for row in await cursor.fetchall()}
@@ -628,6 +702,89 @@ class Database:
             logger.info(
                 "Migrasi database: kolom atlantic_orders.gateway_status ditambahkan."
             )
+
+        # Kolom rincian pembayaran (bank, VA, e-wallet) pada transaksi Atlantic.
+        cursor = await self.conn.execute("PRAGMA table_info(atlantic_orders)")
+        columns = {row["name"] for row in await cursor.fetchall()}
+        await cursor.close()
+        additions = (
+            ("method_type", "TEXT NOT NULL DEFAULT 'qris'"),
+            ("metode", "TEXT NOT NULL DEFAULT 'qris'"),
+            ("fee", "INTEGER NOT NULL DEFAULT 0"),
+            ("tambahan", "INTEGER NOT NULL DEFAULT 0"),
+            ("pay_url", "TEXT"),
+            ("va_number", "TEXT"),
+            ("bank_code", "TEXT"),
+            ("account_number", "TEXT"),
+            ("account_holder", "TEXT"),
+        )
+        for column, kind in additions:
+            if column in columns:
+                continue
+            await self.conn.execute(
+                f"ALTER TABLE atlantic_orders ADD COLUMN {column} {kind}"
+            )
+            await self.conn.commit()
+            logger.info(
+                "Migrasi database: kolom atlantic_orders.%s ditambahkan.", column
+            )
+
+        # Tabel log webhook Atlantic versi lama hanya punya (event, reference).
+        # Bangun ulang agar menyimpan jenis, ID, status, dan hasil pemrosesan.
+        cursor = await self.conn.execute("PRAGMA table_info(atlantic_webhooks)")
+        old_columns = {row["name"] for row in await cursor.fetchall()}
+        await cursor.close()
+        if old_columns and "kind" not in old_columns:
+            await self.conn.execute(
+                "ALTER TABLE atlantic_webhooks RENAME TO atlantic_webhooks_lama"
+            )
+            await self.conn.execute(
+                """
+                CREATE TABLE atlantic_webhooks (
+                    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                    kind         TEXT NOT NULL DEFAULT '',
+                    event        TEXT NOT NULL DEFAULT '',
+                    fingerprint  TEXT NOT NULL UNIQUE,
+                    atlantic_id  TEXT,
+                    reff_id      TEXT,
+                    status       TEXT,
+                    signature_ok INTEGER NOT NULL DEFAULT 0,
+                    processed    INTEGER NOT NULL DEFAULT 0,
+                    error        TEXT,
+                    payload      TEXT NOT NULL DEFAULT '',
+                    created_at   TEXT NOT NULL,
+                    processed_at TEXT
+                )
+                """
+            )
+            await self.conn.execute(
+                """
+                INSERT INTO atlantic_webhooks(
+                    kind, event, fingerprint, atlantic_id, reff_id, status,
+                    signature_ok, processed, error, payload, created_at, processed_at
+                )
+                SELECT event, event, 'lama:' || id, reference, reference, NULL,
+                       signature_ok, 3, 'log lama', payload, created_at, NULL
+                FROM atlantic_webhooks_lama
+                """
+            )
+            await self.conn.execute("DROP TABLE atlantic_webhooks_lama")
+            await self.conn.commit()
+            logger.info("Migrasi database: log webhook Atlantic dibangun ulang.")
+
+        # SN/ nomor referensi dari webhook prabayar & pascabayar.
+        for table in ("orders", "nokos_orders"):
+            cursor = await self.conn.execute(f"PRAGMA table_info({table})")
+            columns = {row["name"] for row in await cursor.fetchall()}
+            await cursor.close()
+            if "provider_sn" not in columns:
+                await self.conn.execute(
+                    f"ALTER TABLE {table} ADD COLUMN provider_sn TEXT"
+                )
+                await self.conn.commit()
+                logger.info(
+                    "Migrasi database: kolom %s.provider_sn ditambahkan.", table
+                )
 
         # API key Atlantic lama yang masih teks biasa dienkripsi sekali di sini.
         cursor = await self.conn.execute(

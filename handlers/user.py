@@ -28,7 +28,6 @@ from services.orders import is_final_status, order_label, order_progress, paymen
 from utils import helpers, validators
 from utils.helpers import (
     esc,
-    fmt_deadline,
     fmt_dt,
     format_price,
     format_rupiah,
@@ -919,18 +918,19 @@ async def _show_atlantic_card(
     context: ContextTypes.DEFAULT_TYPE,
     order: Mapping[str, Any],
     method: Mapping[str, Any],
+    deposit_method: "Mapping[str, Any] | None" = None,
 ) -> None:
-    """QRIS dinamis dari Atlantic: nominal & gambar QR dibuat otomatis."""
+    """Pembayaran otomatis Atlantic: pilih metode, lalu tampilkan instruksinya."""
 
     if atlantic_service.deadline_passed(order):
-        # QRIS yang batas waktunya lewat tidak bisa dibayar lagi, jadi jangan
+        # Tagihan yang batas waktunya lewat tidak bisa dibayar lagi, jadi jangan
         # tampilkan gambarnya. Arahkan pembeli membuat pesanan baru.
         await helpers.render(
             update.callback_query,
             "⏰ <b>Waktu pembayaran sudah lewat</b>\n\n"
             f"Invoice: <code>{esc(order['invoice'])}</code>\n"
             f"Batas waktu: {fmt_dt(order.get('payment_deadline'))}\n\n"
-            "QRIS ini tidak bisa dibayar lagi. Silakan buat pesanan baru.",
+            "Pembayaran ini tidak bisa dilanjutkan. Silakan buat pesanan baru.",
             menus.kb(
                 [
                     [menus.success("🛒 Pesan Baru", "m:buy")],
@@ -946,7 +946,7 @@ async def _show_atlantic_card(
     if not atlantic_service.is_ready(settings):
         await helpers.render(
             update.callback_query,
-            "⚡ <b>QRIS Otomatis belum aktif</b>\n\n"
+            "⚡ <b>Pembayaran Otomatis belum aktif</b>\n\n"
             "Admin belum mengisi API key Atlantic atau mematikan gateway "
             "otomatis. Pilih metode lain atau "
             "hubungi admin.",
@@ -954,15 +954,37 @@ async def _show_atlantic_card(
         )
         return
 
+    if deposit_method is None:
+        existing = await db.fetchone(
+            "SELECT * FROM atlantic_orders WHERE order_kind = 'smm' AND order_id = ? "
+            "AND status = 'pending'",
+            (int(order["id"]),),
+        )
+        active = None if existing is not None else await atlantic_service.cached_methods(
+            db, settings
+        )
+        if active is not None and len(active) > 1:
+            await helpers.render(
+                update.callback_query,
+                "⚡ <b>Pilih Metode Pembayaran</b>\n\n"
+                f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+                f"Nominal: <b>{format_rupiah(order.get('total_price'))}</b>\n\n"
+                "Pilih QRIS, transfer bank, e-wallet, atau Virtual Account.",
+                menus.atlantic_methods(int(order["id"]), active),
+            )
+            return
+        if active is not None and len(active) == 1:
+            deposit_method = active[0]
+
     try:
         transaction = await atlantic_service.ensure_transaction(
-            db, "smm", order, settings, method
+            db, "smm", order, settings, method, deposit_method
         )
     except atlantic_service.AtlanticError as exc:
         logger.warning("Atlantic gagal membuat order %s: %s", order["invoice"], exc.message)
         await helpers.render(
             update.callback_query,
-            "❌ <b>QRIS otomatis gagal dibuat</b>\n\n"
+            "❌ <b>Pembayaran otomatis gagal dibuat</b>\n\n"
             f"{esc(exc.message)}\n\n"
             f"Kode: <code>{esc(exc.code)}</code>\n"
             "Coba lagi beberapa saat atau pilih metode pembayaran lain.",
@@ -970,36 +992,16 @@ async def _show_atlantic_card(
         )
         return
 
-    amount = int(transaction.get("pay_amount") or order.get("total_price") or 0)
     store = str(settings.get("bot_name") or "PENELSSMSTORE").strip() or "PENELSSMSTORE"
-    deadline = fmt_deadline(
-        transaction.get("expires_at"), order.get("payment_deadline")
-    )
-    lines = [
-        "⚡ <b>QRIS Otomatis</b>",
-        "",
-        f"🏪 Toko: <b>{esc(store)}</b>",
-        f"Invoice: <code>{esc(order['invoice'])}</code>",
-        f"Layanan: {esc(order.get('service_name') or '-')}",
-        f"Nominal: <b>{format_rupiah(amount)}</b>",
-        f"Status: <b>{esc(atlantic_service.status_label(transaction.get('status')))}</b>",
-        f"Batas Waktu: {deadline}",
-        "",
-        "<b>Cara bayar</b>",
-        "1. Buka aplikasi bank atau e-wallet, pilih Scan QRIS.",
-        "2. Scan gambar QR di atas. Nominal sudah terisi otomatis, jangan diubah.",
-        "3. Setelah membayar, tekan tombol 🔄 CEK PEMBAYARAN.",
-        "Pembayaran dicek sistem; pesanan diproses tanpa menunggu admin.",
-        "",
-        f"Kode Transaksi: <code>{esc(transaction.get('atlantic_id'))}</code>",
-    ]
-    text = "\n".join(lines)
-    image = atlantic_service.qr_image(order["invoice"], transaction.get("qris"))
-    if image is None:
-        text += (
-            "\n\n⚠️ Gambar QR tidak tersedia. Tekan "
-            "<b>🔄 CEK PEMBAYARAN</b> lalu hubungi admin bila tetap kosong."
-        )
+    text = atlantic_service.payment_text(order, transaction, store)
+    image = None
+    if str(transaction.get("method_type") or "qris") == "qris":
+        image = atlantic_service.qr_image(order["invoice"], transaction.get("qris"))
+        if image is None:
+            text += (
+                "\n\n⚠️ Gambar QR tidak tersedia. Tekan "
+                "<b>🔄 CEK PEMBAYARAN</b> lalu hubungi admin bila tetap kosong."
+            )
     await helpers.render(
         update.callback_query,
         text,
@@ -1944,6 +1946,29 @@ async def cb_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     if action == "pkc" and len(parts) >= 2 and parts[1].isdigit():
         await _cancel_atlantic(update, context, int(parts[1]))
+        return
+
+    if (
+        action == "atlm"
+        and len(parts) >= 4
+        and parts[1] == "smm"
+        and parts[2].isdigit()
+        and parts[3].isdigit()
+    ):
+        db = get_db(context)
+        order = await db.fetchone(
+            "SELECT * FROM orders WHERE id = ? AND user_telegram_id = ?",
+            (int(parts[2]), int(update.effective_user.id)),
+        )
+        chosen = await atlantic_service.method_by_id(db, int(parts[3]))
+        methods = await _active_methods(db)
+        automatic = [
+            row for row in methods if str(row.get("kind") or "") == "atlantic"
+        ]
+        if order is not None and chosen is not None and automatic:
+            await _show_atlantic_card(update, context, order, automatic[0], chosen)
+            return
+        await helpers.safe_answer(query, "Metode pembayaran tidak ditemukan.", True)
         return
 
     if action == "pmo" and len(parts) >= 3 and parts[1].isdigit():
