@@ -1289,11 +1289,31 @@ async def _test_atlantic(
     except atlantic_service.AtlanticError as exc:
         await db.set_setting("atlantic_gateway_status", "error")
         await db.set_setting("atlantic_gateway_checked_at", now)
+        hint = ""
+        code = str(exc.code)
+        if code == "cloudflare_block":
+            hint = (
+                "\n\nIni bukan masalah API key. Server bot diblokir proteksi "
+                "Cloudflare Atlantic, jadi permintaan tidak sampai ke API. "
+                "Jalankan bot di server atau jaringan lain, atau minta Atlantic "
+                "mengizinkan IP server ini."
+            )
+        elif code in ("http_401", "http_403") or "credential" in str(
+            exc.message
+        ).lower():
+            # Bantu admin mencocokkan key yang tersimpan dengan dashboard.
+            hint = (
+                "\n\nKey tersimpan: <code>{}</code>\n"
+                "Atlantic menolak key ini. Periksa: key diambil dari menu "
+                "Pengaturan → API Key di atlantich2h.com, key belum dicabut "
+                "atau dibuat ulang, langganan H2H aktif, dan IP server "
+                "diizinkan bila whitelist IP dipakai."
+            ).format(esc(secretbox.mask(atlantic_service.api_key(settings))))
         await helpers.render(
             update.callback_query,
             "❌ <b>Koneksi Atlantic gagal</b>\n\n"
             f"Kode: <code>{esc(exc.code)}</code>\n"
-            f"Pesan: {esc(exc.message)}",
+            f"Pesan: {esc(exc.message)}{hint}",
             back,
         )
         return

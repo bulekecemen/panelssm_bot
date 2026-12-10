@@ -87,6 +87,30 @@ def is_valid_api_key(text: object) -> bool:
     return 12 <= len(key) <= 512 and key.isprintable()
 
 
+# Penanda halaman proteksi Cloudflare yang muncul saat IP server diblokir.
+CLOUDFLARE_MARKERS = (
+    "just a moment",
+    "attention required",
+    "challenge-platform",
+    "cf_chl_opt",
+    "__cf_chl",
+    "cf-error-details",
+    "cloudflare",
+)
+CLOUDFLARE_BLOCK_MESSAGE = (
+    "Koneksi dari server ini diblokir proteksi Cloudflare Atlantic. "
+    "Permintaan tidak sampai ke API. Jalankan bot di server atau jaringan lain, "
+    "atau minta Atlantic mengizinkan IP server ini. Ini bukan masalah API key."
+)
+
+
+def looks_like_cloudflare_block(text: object) -> bool:
+    """True bila teks adalah halaman HTML proteksi Cloudflare."""
+
+    low = str(text or "")[:5000].lower()
+    return any(marker in low for marker in CLOUDFLARE_MARKERS)
+
+
 def gateway_enabled(settings: Mapping[str, Any]) -> bool:
     """True bila admin tidak mematikan payment gateway."""
 
@@ -148,6 +172,14 @@ async def _call(
     try:
         body = response.json()
     except ValueError as exc:
+        if response.status_code in (403, 503) and looks_like_cloudflare_block(
+            response.text
+        ):
+            logger.warning(
+                "Atlantic memblokir koneksi bot lewat Cloudflare (HTTP %s).",
+                response.status_code,
+            )
+            raise AtlanticError("cloudflare_block", CLOUDFLARE_BLOCK_MESSAGE) from exc
         raise AtlanticError(
             "invalid_response", "Atlantic mengirim balasan yang tidak dikenali."
         ) from exc

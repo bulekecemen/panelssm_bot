@@ -877,6 +877,8 @@ Selain itu sudah diverifikasi: seluruh file berhasil dikompilasi, semua modul da
 | "Belum ada layanan" | Tambahkan provider, tes koneksi, lalu sinkron layanan. |
 | "Format daftar layanan tidak dikenali" | Sesuaikan `actions`/`service_fields` di config provider (bagian 9.3). |
 | API error 401/403 | API key salah atau IP VPS belum di-whitelist provider. |
+| Tes Atlantic gagal `Invalid Credential` (401/403) | Atlantic menolak API key. Ambil ulang key dari menu Pengaturan → API Key di atlantich2h.com, pastikan langganan H2H aktif dan key belum dicabut, lalu cek whitelist IP di dashboard. Layar tes menampilkan key tersimpan dalam bentuk tersamar untuk dicocokkan. |
+| Tes Atlantic gagal karena Cloudflare (HTTP 403 halaman HTML) | IP server bot diblokir proteksi Cloudflare Atlantic, bukan API key salah. Jalankan bot di server/jaringan lain, atau minta Atlantic mengizinkan IP server. Pesan di layar tes menyebut blokir Cloudflare, bukan "balasan tidak dikenali". |
 | Harga tidak berubah | Lakukan sinkron layanan; markup admin tidak ditimpa sync. |
 | Pelanggan tidak bisa bayar | Pastikan minimal satu metode pembayaran aktif. |
 | Alert `Error bot: NetworkError: httpx.ReadError` | Gangguan koneksi Telegram sesaat, bukan bug bot. Sejak versi terbaru error ini hanya dicatat di log (tidak lagi dikirim sebagai alert admin). Bila berulang, cek koneksi/DNS server dan `HTTP_TIMEOUT`. |

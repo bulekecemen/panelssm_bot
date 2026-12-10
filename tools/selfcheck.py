@@ -517,6 +517,35 @@ class FakeAsyncClient:
         return await self.post(url, data=params, headers=headers)
 
 
+class CloudflareResponse:
+    """Balasan Atlantic berupa halaman HTML proteksi Cloudflare."""
+
+    status_code = 403
+    text = (
+        "<!DOCTYPE html><html><head><title>Just a moment...</title></head>"
+        "<body><div id=\"cf-challenge\">Cloudflare</div></body></html>"
+    )
+
+    def json(self) -> dict:
+        raise ValueError("Expecting value: line 1 column 1 (char 0)")
+
+
+class CloudflareAsyncClient:
+    """Pengganti httpx.AsyncClient yang meniru blokir Cloudflare."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        pass
+
+    async def __aenter__(self) -> "CloudflareAsyncClient":
+        return self
+
+    async def __aexit__(self, *exc) -> bool:
+        return False
+
+    async def request(self, method, url, data=None, headers=None):
+        return CloudflareResponse()
+
+
 async def seed(db: Database) -> "dict[str, int]":
     now = utc_iso()
     await db.execute(
@@ -1305,6 +1334,34 @@ async def run() -> None:
             and not atlantic_service.is_valid_api_key("pendek12")
             and not atlantic_service.is_valid_api_key("x" * 600),
             "validasi API key Atlantic menolak key kosong, terlalu pendek, terlalu panjang",
+        )
+        check(
+            atlantic_service.looks_like_cloudflare_block(CloudflareResponse.text)
+            and not atlantic_service.looks_like_cloudflare_block(
+                '{"status": true, "data": {}}'
+            ),
+            "halaman blokir Cloudflare dikenali, balasan JSON biasa tidak",
+        )
+        original_cf_client = atlantic_service.httpx.AsyncClient
+        atlantic_service.httpx.AsyncClient = CloudflareAsyncClient
+        try:
+            try:
+                await atlantic_service._call(
+                    {"atlantic_api_key": "dUIc5hKuHqvwoT5CHNljN2VEvYq1ukmX"},
+                    "POST",
+                    "/get_profile",
+                )
+                cloudflare_error = None
+            except atlantic_service.AtlanticError as exc:
+                cloudflare_error = exc
+        finally:
+            atlantic_service.httpx.AsyncClient = original_cf_client
+        check(
+            cloudflare_error is not None
+            and cloudflare_error.code == "cloudflare_block"
+            and "Cloudflare" in cloudflare_error.message
+            and "tidak dikenali" not in cloudflare_error.message,
+            "HTTP 403 halaman Cloudflare → pesan blokir jelas, bukan balasan tidak dikenali",
         )
         check(
             await db.get_setting("atlantic_enabled") == "1"
