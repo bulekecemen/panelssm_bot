@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 from pathlib import Path
 
 from telegram import BotCommand, Update
@@ -234,6 +235,47 @@ def _prepare_event_loop() -> None:
         asyncio.set_event_loop(asyncio.new_event_loop())
 
 
+def _run_polling_with_retry(
+    application: Application, attempts: int = 5, delay: float = 10.0
+) -> None:
+    """Jalankan polling; coba lagi bila koneksi awal ke Telegram gagal.
+
+    Di jaringan seluler, ``get_me`` saat start bisa timeout sesaat. Tanpa
+    percobaan ulang, bot langsung berhenti dan hanya menampilkan traceback.
+    """
+
+    from telegram.error import NetworkError
+
+    for attempt in range(1, attempts + 1):
+        try:
+            application.run_polling(
+                allowed_updates=Update.ALL_TYPES,
+                drop_pending_updates=False,
+            )
+            return
+        except NetworkError as exc:
+            if attempt >= attempts:
+                logger.critical(
+                    "Tidak dapat terhubung ke Telegram setelah %s percobaan: %s\n"
+                    "Periksa internet, DNS, atau VPN di perangkat ini. Bila "
+                    "memakai Termux, coba: curl -m 15 https://api.telegram.org",
+                    attempts,
+                    exc,
+                )
+                raise
+            logger.warning(
+                "Koneksi ke Telegram gagal (%s). Mencoba lagi dalam %.0f "
+                "detik (%s/%s).",
+                exc,
+                delay,
+                attempt,
+                attempts,
+            )
+            time.sleep(delay)
+            # run_polling menutup event loop saat gagal; siapkan loop baru.
+            _prepare_event_loop()
+
+
 def main() -> None:
     ensure_directories()
     setup_logging()
@@ -277,10 +319,7 @@ def main() -> None:
         )
     else:
         logger.info("Memulai polling Telegram…")
-        application.run_polling(
-            allowed_updates=Update.ALL_TYPES,
-            drop_pending_updates=False,
-        )
+        _run_polling_with_retry(application)
 
 
 if __name__ == "__main__":
