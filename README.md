@@ -625,6 +625,12 @@ Catatan:
   admin diberi tahu untuk menindaklanjuti (refund/pesanan baru).
 - `ATLANTIC_BASE_URL` bisa diubah dari panel (**🔗 Ubah Base URL**) bila endpoint
   berubah.
+- `created_at`/`expired_at` dari Atlantic dikirim tanpa zona waktu, jadi bot
+  membacanya sebagai zona gateway. Bawaannya `Asia/Jakarta` (WIB, UTC+7) dan
+  bisa diubah admin lewat **🕒 Zona Waktu Gateway** (nama zona IANA, mis.
+  `Asia/Makassar` atau `Asia/Jayapura`; `-` mengembalikan ke bawaan). Bisa juga
+  lewat `ATLANTIC_TIMEZONE` di `.env`. Waktu yang sudah memuat zona sendiri
+  tidak diubah.
 - Generate API key tidak perlu mengedit file: semua pengaturan gateway ada di
   **⚙️ Pengaturan Payment Gateway**. Bot menolak membuat QRIS baru saat gateway
   dinonaktifkan, tetapi transaksi yang sudah lunas tetap diproses.

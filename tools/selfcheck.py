@@ -1532,6 +1532,45 @@ async def run() -> None:
             and atlantic_service.gateway_enabled({"atlantic_enabled": "0"}) is False,
             "payment gateway aktif secara bawaan & bisa dinonaktifkan admin",
         )
+        check(
+            await db.get_setting("atlantic_timezone") == "Asia/Jakarta",
+            "zona waktu gateway bawaan adalah WIB (Asia/Jakarta)",
+        )
+        check(
+            helpers.utc_iso(
+                atlantic_service.parse_gateway_dt("2023-12-26 14:16:19", {})
+            )
+            == "2023-12-26T07:16:19+00:00"
+            and helpers.utc_iso(
+                atlantic_service.parse_gateway_dt("2023-12-26T07:16:19Z", {})
+            )
+            == "2023-12-26T07:16:19+00:00",
+            "timestamp Atlantic tanpa zona dibaca sebagai WIB, bukan UTC",
+        )
+        check(
+            helpers.utc_iso(
+                atlantic_service.parse_gateway_dt(
+                    "2023-12-26 14:16:19", {"atlantic_timezone": "Asia/Makassar"}
+                )
+            )
+            == "2023-12-26T06:16:19+00:00",
+            "zona waktu gateway bisa diubah admin (WITA)",
+        )
+        check(
+            atlantic_service.is_valid_timezone("Asia/Jayapura")
+            and not atlantic_service.is_valid_timezone("bukan/zona")
+            and not atlantic_service.is_valid_timezone("")
+            and atlantic_service.gateway_timezone_name(
+                {"atlantic_timezone": "bukan/zona"}
+            )
+            == "Asia/Jakarta",
+            "nama zona waktu salah ditolak & kembali ke WIB",
+        )
+        check(
+            atlantic_service._expiry_stamp("2999-01-01 00:00:00", {})
+            == "2998-12-31T17:00:00+00:00",
+            "batas waktu QRIS Atlantic digeser 7 jam ke UTC saat disimpan",
+        )
         pk_db = Database(str(Path(tmp) / "atlantic.db"))
         await pk_db.connect()
         pk_method_id, pk_created = await admin_panel.create_atlantic_method(pk_db)

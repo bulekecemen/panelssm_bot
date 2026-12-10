@@ -25,13 +25,20 @@ import importlib.util
 import logging
 import struct
 import zlib
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
-from config import HTTP_TIMEOUT, ATLANTIC_API_KEY, ATLANTIC_BASE_URL, RECEIPT_DIR
+from config import (
+    HTTP_TIMEOUT,
+    ATLANTIC_API_KEY,
+    ATLANTIC_BASE_URL,
+    ATLANTIC_TIMEZONE,
+    RECEIPT_DIR,
+)
 from database import Database
 from utils import secretbox
 from utils.helpers import esc, fmt_deadline, format_rupiah, now_utc, parse_dt, utc_iso
@@ -39,6 +46,9 @@ from utils.helpers import esc, fmt_deadline, format_rupiah, now_utc, parse_dt, u
 logger = logging.getLogger(__name__)
 
 DEFAULT_BASE_URL = "https://atlantich2h.com"
+# Atlantic mengirim created_at/expired_at tanpa zona waktu, memakai WIB.
+DEFAULT_GATEWAY_TIMEZONE = ATLANTIC_TIMEZONE
+GATEWAY_TIMEZONE_FALLBACK = timezone(timedelta(hours=7))
 # Status pesanan yang masih boleh dilunasi otomatis.
 PAYABLE_STATUSES = ("pending_payment", "rejected", "resend_requested")
 # Status Atlantic yang menutup transaksi tanpa pembayaran.
@@ -210,6 +220,59 @@ def gateway_enabled(settings: Mapping[str, Any]) -> bool:
 def base_url(settings: Mapping[str, Any]) -> str:
     raw = str(settings.get("atlantic_base_url") or ATLANTIC_BASE_URL or "").strip()
     return (raw or DEFAULT_BASE_URL).rstrip("/")
+
+
+def is_valid_timezone(name: object) -> bool:
+    """True bila ``name`` adalah nama zona IANA yang dikenal, mis. Asia/Jakarta."""
+
+    try:
+        ZoneInfo(str(name or "").strip())
+    except (ZoneInfoNotFoundError, ValueError):
+        return False
+    return True
+
+
+def gateway_timezone(settings: Mapping[str, Any]):
+    """Zona waktu timestamp Atlantic; nilai tidak dikenal kembali ke WIB."""
+
+    name = str(settings.get("atlantic_timezone") or "").strip()
+    for candidate in (name, DEFAULT_GATEWAY_TIMEZONE):
+        if not candidate:
+            continue
+        try:
+            return ZoneInfo(candidate)
+        except (ZoneInfoNotFoundError, ValueError):
+            continue
+    return GATEWAY_TIMEZONE_FALLBACK  # pragma: no cover - server tanpa tzdata
+
+
+def gateway_timezone_name(settings: Mapping[str, Any]) -> str:
+    """Nama zona waktu gateway untuk ditampilkan ke admin."""
+
+    return getattr(gateway_timezone(settings), "key", DEFAULT_GATEWAY_TIMEZONE)
+
+
+def parse_gateway_dt(
+    value: object, settings: Mapping[str, Any]
+) -> "datetime | None":
+    """Baca timestamp Atlantic; waktu tanpa zona dianggap zona gateway.
+
+    Contoh response ``/deposit/create``: ``"2023-12-26 14:16:19"`` adalah WIB.
+    Bila teks sudah memuat zona (``Z`` atau ``+07:00``), zona itu yang dipakai.
+    """
+
+    text = str(value if value is not None else "").strip()
+    if not text:
+        return None
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=gateway_timezone(settings))
+    return dt
 
 
 def is_configured(settings: Mapping[str, Any]) -> bool:
@@ -510,19 +573,20 @@ def qr_value(data: Mapping[str, Any]) -> str:
             return candidate
     return ""
 
-def _expiry_stamp(value: Any) -> "str | None":
+def _expiry_stamp(value: Any, settings: Mapping[str, Any]) -> "str | None":
     """Batas waktu Atlantic dalam UTC ISO, atau ``None`` bila tidak layak.
 
-    Atlantic kadang mengirim waktu tanpa zona, berupa angka epoch, atau waktu
-    yang sudah lewat. Nilai seperti itu tidak disimpan supaya kartu pembayaran
-    tidak menampilkan batas waktu yang salah; pemanggil lalu memakai batas
-    waktu pesanan buatan bot.
+    Waktu tanpa zona dibaca memakai zona gateway (bawaan WIB), karena Atlantic
+    mengirim ``expired_at`` dalam WIB. Atlantic kadang juga mengirim angka
+    epoch atau waktu yang sudah lewat. Nilai seperti itu tidak disimpan supaya
+    kartu pembayaran tidak menampilkan batas waktu yang salah; pemanggil lalu
+    memakai batas waktu pesanan buatan bot.
     """
 
     text = str(value if value is not None else "").strip()
     if not text:
         return None
-    dt = parse_dt(text[:-1] + "+00:00" if text.endswith("Z") else text)
+    dt = parse_gateway_dt(text, settings)
     if dt is None and text.replace(".", "", 1).isdigit():
         stamp = int(float(text))
         if stamp > 10_000_000_000:  # milidetik
@@ -774,7 +838,9 @@ async def _ensure_transaction(
 
     now = utc_iso()
     pay_amount = int(data.get("nominal") or data.get("pay_amount") or base_amount)
-    expires_at = _expiry_stamp(data.get("expired_at") or data.get("expires_at"))
+    expires_at = _expiry_stamp(
+        data.get("expired_at") or data.get("expires_at"), settings
+    )
     # Simpan batas waktu terdekat supaya baris kedaluwarsa tepat waktu dan
     # kartu tidak pernah menawarkan tagihan yang sudah mati.
     stamp = parse_dt(expires_at)

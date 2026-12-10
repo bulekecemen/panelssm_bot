@@ -109,6 +109,8 @@ ATLANTIC_API_KEY: str = _clean(os.getenv("ATLANTIC_API_KEY"))
 ATLANTIC_BASE_URL: str = _clean(
     os.getenv("ATLANTIC_BASE_URL"), "https://atlantich2h.com"
 )
+# Atlantic mengirim created_at/expired_at tanpa zona; bawaan WIB.
+ATLANTIC_TIMEZONE: str = _clean(os.getenv("ATLANTIC_TIMEZONE"), "Asia/Jakarta")
 
 # ----------------------------------------------------- transfer bank pribadi
 # Rekening tujuan transfer. Nilai ini menjadi bawaan; admin bisa mengubahnya

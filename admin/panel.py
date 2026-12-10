@@ -1270,6 +1270,7 @@ async def _show_atlantic(
         f"🕒 API key diperbarui: {esc(fmt_dt(updated) if updated else '-')}\n"
         f"🧪 Tes terakhir: {esc(fmt_dt(checked) if checked else '-')}\n"
         f"🌐 Base URL: <code>{esc(atlantic_service.base_url(settings))}</code>\n"
+        f"🕒 Zona waktu timestamp: <b>{esc(atlantic_service.gateway_timezone_name(settings))}</b>\n"
         f"🏦 Metode deposit tersimpan: <b>{deposit_methods}</b>\n"
         f"📱 Metode aktif: <b>{methods}</b>\n\n"
         "Bot membuat order LIVE lewat API Atlantic, menampilkan QRIS dinamis "
@@ -2388,6 +2389,25 @@ async def _route(
                 admin_kb.back_admin("adm:pk", "⬅️ Payment Gateway"),
             )
             return
+        if action == "tz":
+            settings = await db.get_settings()
+            context.user_data["admin_input"] = {"kind": "atlantic_tz"}
+            context.user_data["state"] = "admin_input"
+            await helpers.render(
+                update.callback_query,
+                "🕒 <b>Zona Waktu Timestamp Atlantic</b>\n\n"
+                f"Sekarang: <b>{esc(atlantic_service.gateway_timezone_name(settings))}</b>\n\n"
+                "Atlantic mengirim <code>created_at</code> dan "
+                "<code>expired_at</code> tanpa zona waktu. Bot membacanya "
+                "sebagai zona ini, supaya batas waktu QRIS tidak tampil 7 jam "
+                "lebih lambat.\n\n"
+                "Kirim nama zona IANA, mis. <code>Asia/Jakarta</code> (WIB), "
+                "<code>Asia/Makassar</code> (WITA), atau "
+                "<code>Asia/Jayapura</code> (WIT).\n"
+                "Ketik <code>-</code> untuk kembali ke WIB.",
+                admin_kb.back_admin("adm:pk", "⬅️ Payment Gateway"),
+            )
+            return
         if action == "url":
             context.user_data["admin_input"] = {"kind": "atlantic_url"}
             context.user_data["state"] = "admin_input"
@@ -2923,6 +2943,34 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         await db.set_setting("atlantic_base_url", text.rstrip("/"))
         await done(
             "Base URL Atlantic disimpan.",
+            admin_kb.back_admin("adm:pk", "⬅️ Payment Gateway"),
+        )
+        return True
+
+    if kind == "atlantic_tz":
+        name = text.strip()
+        if name == "-":
+            await db.set_setting(
+                "atlantic_timezone", atlantic_service.DEFAULT_GATEWAY_TIMEZONE
+            )
+            await db.audit(uid, "atlantic_timezone", "reset WIB")
+            await done(
+                "Zona waktu gateway kembali ke "
+                f"{atlantic_service.DEFAULT_GATEWAY_TIMEZONE}.",
+                admin_kb.back_admin("adm:pk", "⬅️ Payment Gateway"),
+            )
+            return True
+        if not atlantic_service.is_valid_timezone(name):
+            await fail(
+                "Nama zona waktu tidak dikenal. Contoh: "
+                "<code>Asia/Jakarta</code> atau <code>Asia/Makassar</code>.",
+                admin_kb.back_admin("adm:pk", "⬅️ Payment Gateway"),
+            )
+            return True
+        await db.set_setting("atlantic_timezone", name)
+        await db.audit(uid, "atlantic_timezone", name[:80])
+        await done(
+            f"Zona waktu gateway disimpan: {esc(name)}",
             admin_kb.back_admin("adm:pk", "⬅️ Payment Gateway"),
         )
         return True

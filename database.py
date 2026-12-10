@@ -28,6 +28,7 @@ from config import (
     PAYMENT_TIMEOUT_MINUTES,
     ATLANTIC_API_KEY,
     ATLANTIC_BASE_URL,
+    ATLANTIC_TIMEZONE,
     STATUS_SYNC_INTERVAL,
     UNIQUE_CODE_MAX,
     UNIQUE_CODE_MIN,
@@ -482,6 +483,8 @@ DEFAULT_SETTINGS = {
     # API key disimpan terenkripsi; lihat utils/secretbox.py.
     "atlantic_api_key": ATLANTIC_API_KEY,
     "atlantic_base_url": ATLANTIC_BASE_URL,
+    # Zona waktu created_at/expired_at Atlantic (tanpa zona di response JSON).
+    "atlantic_timezone": ATLANTIC_TIMEZONE,
     "atlantic_enabled": "1",
     "atlantic_username": "",
     "atlantic_type_qris": "1",
