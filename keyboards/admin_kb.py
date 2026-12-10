@@ -571,10 +571,23 @@ WEBHOOK_FILTERS = (
 )
 
 
+WEBHOOK_DATE_FILTERS = (
+    (0, "Semua"),
+    (1, "24 jam"),
+    (7, "7 hari"),
+    (30, "30 hari"),
+)
+
+
 def atlantic_webhook_list(
-    kind: str, page: int, pages: int, log_ids: Sequence[int]
+    kind: str,
+    page: int,
+    pages: int,
+    log_ids: Sequence[int],
+    query: str = "",
+    days: int = 0,
 ) -> InlineKeyboardMarkup:
-    """Filter jenis webhook, tombol detail log, dan navigasi halaman."""
+    """Filter jenis/tanggal, cari ID atau reff_id, tombol detail, navigasi."""
 
     rows: "list[list[InlineKeyboardButton]]" = []
     filters: "list[InlineKeyboardButton]" = []
@@ -587,6 +600,21 @@ def atlantic_webhook_list(
             )
         )
     rows.extend(_grid(filters, 2))
+    rows.append(
+        [btn("🔍 Cari ID / Reff ID", "adm:pk:whq", style="primary")]
+    )
+    dates: "list[InlineKeyboardButton]" = []
+    for value, label in WEBHOOK_DATE_FILTERS:
+        dates.append(
+            btn(
+                ("• " if value == days else "") + label,
+                f"adm:pk:whf:{value}",
+                style="success" if value == days else "primary",
+            )
+        )
+    rows.extend(_grid(dates, 2))
+    if query or days:
+        rows.append([btn("❌ Hapus Filter & Pencarian", "adm:pk:whx", style="danger")])
     detail = [
         btn(f"#{log_id}", f"adm:pk:whd:{log_id}", style="primary")
         for log_id in log_ids

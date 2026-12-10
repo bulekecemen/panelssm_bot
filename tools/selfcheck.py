@@ -1366,6 +1366,44 @@ async def run() -> None:
             and "tidak dikenali" not in cloudflare_error.message,
             "HTTP 403 halaman Cloudflare → pesan blokir jelas, bukan balasan tidak dikenali",
         )
+        deposit_msg = (
+            "API Deposit tidak tersedia,silahkan gunakan Dompetx.com untuk "
+            "kebutuhan payment gateway"
+        )
+        deposit_hint = atlantic_service.access_help(deposit_msg)
+        check(
+            atlantic_service.deposit_unavailable(deposit_msg)
+            and "API Deposit" in deposit_hint
+            and "coba ulang tidak akan menolong" in deposit_hint
+            and atlantic_service.access_help("Gangguan sesaat") == "",
+            "API Deposit tidak tersedia → saran jelas, bukan anjuran coba ulang",
+        )
+        check(
+            "2404:c0:4810:5d8b:fcc8:3bff:fe33:bb63"
+            in atlantic_service.access_help(
+                "IP Address tidak dikenal "
+                "(2404:c0:4810:5d8b:fcc8:3bff:fe33:bb63)"
+            ),
+            "saran IP Atlantic memuat alamat IP yang ditolak",
+        )
+        ip_message = (
+            "IP Address tidak dikenal "
+            "(2404:c0:4810:5d8b:fcc8:3bff:fe33:bb63)"
+        )
+        check(
+            atlantic_service.is_ip_not_allowed(ip_message)
+            and atlantic_service.denied_ip(ip_message)
+            == "2404:c0:4810:5d8b:fcc8:3bff:fe33:bb63"
+            and not atlantic_service.is_ip_not_allowed("Credential tidak valid"),
+            "penolakan IP Atlantic dikenali & alamat IP-nya diambil",
+        )
+        check(
+            atlantic_service.denied_ip("IP Address tidak dikenal (203.0.113.9) x")
+            == "203.0.113.9"
+            and atlantic_service.denied_ip("tanpa alamat") == ""
+            and atlantic_service.denied_ip("IP tidak dikenal (bukan ip)") == "",
+            "alamat IP hanya diambil bila isinya benar-benar IPv4/IPv6",
+        )
         check(
             atlantic_service.signature_matches(
                 "akunAtlantic", hashlib.md5(b"akunAtlantic").hexdigest()
@@ -1576,12 +1614,17 @@ async def run() -> None:
             and int(pk_trx["pay_amount"]) == int(pk_order["total_price"]) + 123
             and str(pk_trx["qris"]).startswith("000201")
             and fake_calls
-            and fake_calls[0]["reference"] == pk_order["invoice"],
-            "transaksi Atlantic menyimpan nominal, QRIS, & referensi invoice",
+            and fake_calls[0]["reference"].startswith(pk_order["invoice"] + "-"),
+            "transaksi Atlantic menyimpan nominal, QRIS, & reff_id unik",
         )
         check(
             len(fake_calls) == 1 and pk_trx_again["id"] == pk_trx["id"],
             "transaksi QRIS yang masih aktif dipakai ulang, bukan dibuat dobel",
+        )
+        check(
+            str(pk_trx.get("reff_id") or "")
+            == fake_calls[0]["reference"],
+            "reff_id yang dikirim ke Atlantic tersimpan di transaksi",
         )
 
         approved: "list[tuple[int, int]]" = []
@@ -1838,6 +1881,41 @@ async def run() -> None:
         check(
             len(fake_calls) == calls_before + 1,
             "QRIS baru dibuat setelah pembayaran dibatalkan",
+        )
+        check(
+            fake_calls[-1]["reference"] != fake_calls[0]["reference"],
+            "reff_id baru berbeda setelah transaksi lama dibatalkan",
+        )
+
+        async def fake_processing(settings_, atlantic_id_):
+            return {"id": atlantic_id_, "status": "processing"}
+
+        original_fetch = atlantic_service.fetch_order
+        atlantic_service.fetch_order = fake_processing
+        try:
+            proc_ok, proc_msg, _ = await atlantic_service.check_and_settle(
+                bot, db, pk_settings, "smm", int(pending_order["id"])
+            )
+        finally:
+            atlantic_service.fetch_order = original_fetch
+        proc_row = await db.fetchone(
+            "SELECT * FROM atlantic_orders WHERE order_kind = 'smm' AND order_id = ?",
+            (int(pending_order["id"]),),
+        )
+        proc_audit = await db.fetchone(
+            "SELECT * FROM audit_log WHERE action = 'atlantic_status' "
+            "ORDER BY id DESC LIMIT 1"
+        )
+        check(
+            not proc_ok
+            and "sedang diproses" in proc_msg.lower()
+            and str(proc_row["status"]) == "pending"
+            and str(proc_row["gateway_status"]) == "processing",
+            "status processing tidak melunasi & tercatat sedang diproses",
+        )
+        check(
+            proc_audit is not None and "processing" in str(proc_audit["detail"]),
+            "perubahan status Atlantic dicatat di audit log",
         )
 
         # ------------------------------------------- webhook Atlantic
@@ -2213,6 +2291,56 @@ async def run() -> None:
             "adm:pk:whr:1" not in wh_bad_retry
             and "adm:pk:whr:1" in wh_ok_retry,
             "proses ulang hanya untuk log signature valid yang belum berhasil",
+        )
+
+        # Pencarian ID/reff_id & filter tanggal di panel webhook.
+        wh_search_cb = {
+            b.callback_data
+            for row in admin_kb.atlantic_webhook_list("all", 0, 1, [1], "ATL", 0).inline_keyboard
+            for b in row
+        }
+        wh_search_days = {
+            b.callback_data
+            for row in admin_kb.atlantic_webhook_list("all", 0, 1, [1], "", 7).inline_keyboard
+            for b in row
+        }
+        check(
+            "adm:pk:whq" in wh_search_cb
+            and "adm:pk:whf:7" in wh_search_days
+            and "adm:pk:whx" in wh_search_days,
+            "panel webhook punya tombol cari ID/reff, filter tanggal, & hapus filter",
+        )
+        wh_where, wh_params = admin_panel.webhook_filter_where("deposit", "50%", 7)
+        check(
+            "kind = ?" in wh_where
+            and "atlantic_id LIKE ?" in wh_where
+            and "reff_id LIKE ?" in wh_where
+            and "created_at >= ?" in wh_where
+            and wh_params[0] == "deposit"
+            and wh_params[1] == "%50\\%%"
+            and wh_params[2] == "%50\\%%"
+            and str(wh_params[3]).startswith("20"),
+            "filter webhook menyusun klausa jenis, LIKE aman, & tanggal",
+        )
+        wh_found = await db.fetchall(
+            "SELECT * FROM atlantic_webhooks WHERE "
+            + admin_panel.webhook_filter_where("prabayar", "ATL-PR-1", 0)[0],
+            admin_panel.webhook_filter_where("prabayar", "ATL-PR-1", 0)[1],
+        )
+        wh_missed = await db.fetchall(
+            "SELECT * FROM atlantic_webhooks WHERE "
+            + admin_panel.webhook_filter_where("prabayar", "tidak-ada-xyz", 0)[0],
+            admin_panel.webhook_filter_where("prabayar", "tidak-ada-xyz", 0)[1],
+        )
+        wh_recent = await db.scalar(
+            "SELECT COUNT(*) FROM atlantic_webhooks WHERE "
+            + admin_panel.webhook_filter_where("all", "", 30)[0],
+            admin_panel.webhook_filter_where("all", "", 30)[1],
+            default=0,
+        )
+        check(
+            bool(wh_found) and not wh_missed and int(wh_recent) >= len(wh_found),
+            "pencarian webhook menemukan ID yang ada & menyaring yang tidak ada",
         )
 
         # -------------------------------------- notifikasi panjang & throttle

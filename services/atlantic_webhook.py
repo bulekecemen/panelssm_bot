@@ -190,20 +190,23 @@ async def _process_deposit(
     db: Database, bot, settings: Mapping[str, Any], parsed: "dict[str, Any]"
 ) -> "tuple[int, str]":
     row = await db.fetchone(
-        "SELECT * FROM atlantic_orders WHERE atlantic_id = ? OR reference = ? "
-        "ORDER BY id DESC LIMIT 1",
-        (parsed["atlantic_id"], parsed["reff_id"]),
+        "SELECT * FROM atlantic_orders WHERE atlantic_id = ? OR reff_id = ? "
+        "OR (reff_id IS NULL AND reference = ?) ORDER BY id DESC LIMIT 1",
+        (parsed["atlantic_id"], parsed["reff_id"], parsed["reff_id"]),
     )
     if row is None:
         return PROCESSED_UNMATCHED, "Transaksi deposit tidak ditemukan di database."
     status = parsed["status"]
     if status == "processing" or status not in KNOWN_STATUSES:
-        if str(row["status"]) == "pending":
+        if str(row["status"]) == "pending" and (
+            str(row.get("gateway_status") or "") != "processing"
+        ):
             await db.execute(
                 "UPDATE atlantic_orders SET gateway_status = 'processing', "
                 "updated_at = ? WHERE id = ? AND status = 'pending'",
                 (utc_iso(), int(row["id"])),
             )
+            await atlantic.audit_status(db, row, "processing")
         return PROCESSED_OK, "Deposit masih diproses; saldo/pesanan belum diubah."
     if status == "success":
         # Konfirmasi ulang lewat API: webhook saja tidak cukup untuk melunasi.
@@ -238,6 +241,7 @@ async def _process_deposit(
             "UPDATE atlantic_orders SET status = ? WHERE id = ? AND status = 'pending'",
             ("expired" if new_status in ("expired",) else "failed", int(row["id"])),
         )
+        await atlantic.audit_status(db, row, status)
     table = "nokos_orders" if str(row["order_kind"]) == "nokos" else "orders"
     order = await db.fetchone(
         f"SELECT invoice, user_telegram_id FROM {table} WHERE id = ?",

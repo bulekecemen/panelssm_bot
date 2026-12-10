@@ -36,6 +36,7 @@ from utils.helpers import (
     LOCAL_TZ,
     esc,
     fmt_dt,
+    now_utc,
     format_price,
     format_rupiah,
     utc_iso,
@@ -1305,6 +1306,18 @@ async def _test_atlantic(
                 "Jalankan bot di server atau jaringan lain, atau minta Atlantic "
                 "mengizinkan IP server ini."
             )
+        elif atlantic_service.is_ip_not_allowed(exc.message):
+            # Atlantic memakai whitelist IP; IP server bot belum terdaftar.
+            ip = atlantic_service.denied_ip(exc.message)
+            hint = (
+                "\n\n<b>IP server belum diizinkan Atlantic.</b>\n"
+                f"IP yang dipakai bot: <code>{esc(ip or '-')}</code>\n"
+                "Tambahkan IP itu ke daftar IP yang diizinkan di dashboard "
+                "Atlantic, lalu tes lagi. Ini bukan masalah API key.\n"
+                "Bila IP itu mengandung titik dua (<code>:</code>), itu IPv6. "
+                "Banyak gateway hanya menerima IPv4, jadi minta hosting memakai "
+                "IPv4 atau minta Atlantic mengizinkan IPv6 tersebut."
+            )
         elif code in ("http_401", "http_403") or "credential" in str(
             exc.message
         ).lower():
@@ -1421,6 +1434,57 @@ WEBHOOK_STATUS_LABELS = {
     3: "⚠️ Tidak cocok",
     4: "❌ Gagal",
 }
+WEBHOOK_DATE_LABELS = {
+    0: "Semua tanggal",
+    1: "24 jam terakhir",
+    7: "7 hari terakhir",
+    30: "30 hari terakhir",
+}
+WEBHOOK_QUERY_MAX = 64
+
+
+def webhook_like_pattern(value: str) -> str:
+    """Pola LIKE aman: karakter khusus dicari apa adanya, bukan wildcard."""
+
+    escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+def webhook_filter_where(
+    kind: str = "all", query: str = "", days: int = 0
+) -> "tuple[str, tuple[Any, ...]]":
+    """Klausa WHERE untuk filter jenis, ID/reff_id, dan tanggal webhook."""
+
+    clauses: "list[str]" = []
+    params: "list[Any]" = []
+    if kind != "all":
+        clauses.append("kind = ?")
+        params.append(kind)
+    if query:
+        pattern = webhook_like_pattern(query)
+        clauses.append(
+            "(atlantic_id LIKE ? ESCAPE '\\' OR reff_id LIKE ? ESCAPE '\\')"
+        )
+        params.extend((pattern, pattern))
+    if days > 0:
+        cutoff = utc_iso(now_utc() - timedelta(days=int(days)))
+        clauses.append("created_at >= ?")
+        params.append(cutoff)
+    return " AND ".join(clauses) or "1 = 1", tuple(params)
+
+
+def webhook_filter_state(context: ContextTypes.DEFAULT_TYPE) -> "tuple[str, int]":
+    """Kata kunci dan jumlah hari filter yang tersimpan di sesi admin."""
+
+    raw = context.user_data.get("webhook_filter") or {}
+    query = str(raw.get("q") or "").strip()[:WEBHOOK_QUERY_MAX]
+    try:
+        days = int(raw.get("days") or 0)
+    except (TypeError, ValueError):
+        days = 0
+    if days not in WEBHOOK_DATE_LABELS:
+        days = 0
+    return query, days
 
 
 async def _show_atlantic_webhooks(
@@ -1433,6 +1497,7 @@ async def _show_atlantic_webhooks(
 
     db = get_db(context)
     kind = kind if kind in WEBHOOK_KIND_LABELS else "all"
+    query, days = webhook_filter_state(context)
     counts: "dict[tuple[str, int], int]" = {}
     for row in await db.fetchall(
         "SELECT kind, processed, COUNT(*) AS c FROM atlantic_webhooks "
@@ -1446,11 +1511,7 @@ async def _show_atlantic_webhooks(
             default=0,
         )
     )
-    where = "1 = 1"
-    params: "list[Any]" = []
-    if kind != "all":
-        where = "kind = ?"
-        params.append(kind)
+    where, params = webhook_filter_where(kind, query, days)
     filtered = int(
         await db.scalar(
             f"SELECT COUNT(*) FROM atlantic_webhooks WHERE {where}",
@@ -1482,6 +1543,9 @@ async def _show_atlantic_webhooks(
         )
     lines.append("")
     lines.append(f"Filter: <b>{WEBHOOK_KIND_LABELS[kind]}</b> — {filtered} log")
+    if query:
+        lines.append(f"Pencarian: <code>{esc(query)}</code> (ID Atlantic / Reff ID)")
+    lines.append(f"Tanggal: <b>{WEBHOOK_DATE_LABELS[days]}</b>")
     if not rows:
         lines.append("Belum ada webhook pada filter ini.")
     for row in rows:
@@ -1494,11 +1558,14 @@ async def _show_atlantic_webhooks(
             f"Reff: <code>{esc(helpers.clip(row['reff_id'] or '-', 32))}</code>\n"
             f"   {esc(fmt_dt(row['created_at']))}"
         )
-    await helpers.render(
-        update.callback_query,
-        "\n".join(lines),
-        admin_kb.atlantic_webhook_list(kind, page, pages, [int(r["id"]) for r in rows]),
+    text = "\n".join(lines)
+    markup = admin_kb.atlantic_webhook_list(
+        kind, page, pages, [int(r["id"]) for r in rows], query, days
     )
+    if update.callback_query:
+        await helpers.render(update.callback_query, text, markup)
+    else:
+        await _reply(update, text, markup)
 
 
 async def _show_atlantic_webhook_detail(
@@ -2240,6 +2307,30 @@ async def _route(
             wh_page = int(args[2]) if len(args) > 2 and args[2].isdigit() else 0
             await _show_atlantic_webhooks(update, context, wh_kind, wh_page)
             return
+        if action == "whq":
+            context.user_data["admin_input"] = {"kind": "webhook_search"}
+            context.user_data["state"] = "admin_input"
+            await helpers.render(
+                update.callback_query,
+                "🔍 <b>Cari Webhook Atlantic</b>\n\n"
+                "Kirim ID transaksi Atlantic atau Reff ID (invoice) yang dicari.\n"
+                "Kirim <b>-</b> untuk menghapus kata kunci.",
+                admin_kb.back_admin("adm:pk:wh:all:0", "⬅️ Webhook"),
+            )
+            return
+        if action == "whf":
+            days = int(args[1]) if len(args) > 1 and args[1].isdigit() else 0
+            if days not in WEBHOOK_DATE_LABELS:
+                days = 0
+            filters = dict(context.user_data.get("webhook_filter") or {})
+            filters["days"] = days
+            context.user_data["webhook_filter"] = filters
+            await _show_atlantic_webhooks(update, context, "all", 0)
+            return
+        if action == "whx":
+            context.user_data.pop("webhook_filter", None)
+            await _show_atlantic_webhooks(update, context, "all", 0)
+            return
         if action == "whd" and len(args) > 1 and args[1].isdigit():
             await _show_atlantic_webhook_detail(update, context, int(args[1]))
             return
@@ -2779,6 +2870,18 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         return True
 
     # ------------------------------------------------------------- Atlantic
+    if kind == "webhook_search":
+        filters = dict(context.user_data.get("webhook_filter") or {})
+        if text == "-":
+            filters.pop("q", None)
+        else:
+            filters["q"] = text[:WEBHOOK_QUERY_MAX]
+        context.user_data["webhook_filter"] = filters
+        context.user_data.pop("admin_input", None)
+        context.user_data.pop("state", None)
+        await _show_atlantic_webhooks(update, context, "all", 0)
+        return True
+
     if kind == "atlantic_key":
         # Atlantic memakai token panjang huruf/angka tanpa awalan khusus.
         # Spasi dan baris baru dari hasil salin dibuang, bukan ditolak.

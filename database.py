@@ -126,6 +126,7 @@ CREATE TABLE IF NOT EXISTS atlantic_orders (
     order_id      INTEGER NOT NULL,
     atlantic_id    TEXT NOT NULL UNIQUE,
     reference     TEXT,
+    reff_id       TEXT,
     base_amount   INTEGER NOT NULL DEFAULT 0,
     pay_amount    INTEGER NOT NULL DEFAULT 0,
     qris          TEXT,
@@ -708,6 +709,7 @@ class Database:
         columns = {row["name"] for row in await cursor.fetchall()}
         await cursor.close()
         additions = (
+            ("reff_id", "TEXT"),
             ("method_type", "TEXT NOT NULL DEFAULT 'qris'"),
             ("metode", "TEXT NOT NULL DEFAULT 'qris'"),
             ("fee", "INTEGER NOT NULL DEFAULT 0"),

@@ -646,10 +646,20 @@ Catatan:
 - `processing` tidak pernah dianggap lunas. Status final tidak bisa dimundurkan
   oleh webhook yang datang terlambat. Notifikasi memakai klaim idempoten, jadi
   tidak terkirim dua kali.
+- Setiap `POST /deposit/create` memakai **`reff_id` unik** (`INVOICE-<epoch>`),
+  bukan nomor invoice saja, karena invoice yang sama dipakai lagi setelah
+  tagihan lama kedaluwarsa atau dibatalkan. Nilainya disimpan di
+  `atlantic_orders.reff_id` agar webhook tetap bisa mencocokkan transaksi lama
+  (baris lama tanpa `reff_id` dicocokkan lewat `reference`).
+- Saat Atlantic mengirim `processing`, transaksi tetap `pending` dengan
+  `gateway_status = 'processing'`, tidak ditandai kedaluwarsa, dan pembatalan
+  ditolak sampai hasil akhir keluar. Setiap perubahan status dicatat di
+  `audit_log` dengan aksi `atlantic_status`.
 - Log webhook disimpan di `atlantic_webhooks` dengan `fingerprint` unik
   (`jenis:event:ID:status`), payload asli, status pemrosesan, pesan error, dan
   waktu terima/proses. Admin membukanya di **⚙️ Pengaturan Payment Gateway →
-  🔔 Webhook Atlantic**: filter jenis, detail payload, dan **🔄 Proses Ulang**
+  🔔 Webhook Atlantic**: filter jenis, **🔍 cari ID transaksi/reff_id**, filter
+  tanggal (24 jam/7 hari/30 hari), detail payload, dan **🔄 Proses Ulang**
   (hanya untuk log signature valid yang belum berhasil).
 - Balasan HTTP: 200 diproses/duplikat, juga 200 untuk prabayar/pascabayar yang
   tidak cocok; 400 payload/event tidak valid, 403 signature salah, 404 deposit/

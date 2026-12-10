@@ -785,14 +785,17 @@ async def _show_atlantic_card(
         logger.warning(
             "Atlantic gagal membuat order nokos %s: %s", order["invoice"], exc.message
         )
-        await _render(
-            update,
+        hint = atlantic_service.access_help(exc.message)
+        text = (
             "❌ <b>Pembayaran otomatis gagal dibuat</b>\n\n"
             f"{esc(exc.message)}\n\n"
-            f"Kode: <code>{esc(exc.code)}</code>\n"
-            "Coba lagi beberapa saat atau pilih metode pembayaran lain.",
-            back,
+            f"Kode: <code>{esc(exc.code)}</code>"
         )
+        if hint:
+            text += "\n\n" + hint
+        else:
+            text += "\nCoba lagi beberapa saat atau pilih metode pembayaran lain."
+        await _render(update, text, back)
         return
 
     store = str(settings.get("bot_name") or "PENELSSMSTORE").strip() or "PENELSSMSTORE"

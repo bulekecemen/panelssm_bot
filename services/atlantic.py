@@ -124,6 +124,82 @@ def looks_like_cloudflare_block(text: object) -> bool:
     return any(marker in low for marker in CLOUDFLARE_MARKERS)
 
 
+# Balasan Atlantic saat IP server bot belum masuk daftar IP yang diizinkan.
+IP_DENIED_MARKERS = (
+    "ip address tidak dikenal",
+    "ip tidak dikenal",
+    "alamat ip tidak dikenal",
+    "ip address not allowed",
+    "ip not allowed",
+    "unknown ip address",
+)
+
+
+def is_ip_not_allowed(message: object) -> bool:
+    """True bila Atlantic menolak karena IP server belum diizinkan."""
+
+    low = str(message or "").lower()
+    return any(marker in low for marker in IP_DENIED_MARKERS)
+
+
+DEPOSIT_UNAVAILABLE_MARKERS = (
+    "api deposit tidak tersedia",
+    "api deposit not available",
+    "deposit tidak tersedia",
+    "deposit not available",
+)
+
+
+def deposit_unavailable(message: object) -> bool:
+    """True bila akun Atlantic belum mengaktifkan API Deposit."""
+
+    low = str(message or "").lower()
+    return any(marker in low for marker in DEPOSIT_UNAVAILABLE_MARKERS)
+
+
+def access_help(message: object) -> str:
+    """Saran untuk kegagalan akses; kosong bila mencoba ulang masih berguna."""
+
+    if deposit_unavailable(message):
+        return (
+            "⚠️ Akun Atlantic ini belum mengaktifkan <b>API Deposit</b>. "
+            "Aktifkan produk Deposit di dashboard Atlantic atau hubungi dukungan "
+            "Atlantic. Selama belum aktif, semua metode deposit Atlantic akan "
+            "gagal, jadi coba ulang tidak akan menolong."
+        )
+    if is_ip_not_allowed(message):
+        ip = denied_ip(message)
+        return (
+            "⚠️ IP server bot belum diizinkan Atlantic"
+            + (f" (<code>{esc(ip)}</code>)" if ip else "")
+            + ". Tambahkan IP itu ke daftar IP yang diizinkan di dashboard "
+            "Atlantic. Ini bukan masalah API key."
+        )
+    low = str(message or "").lower()
+    if "credential" in low or "api key" in low or "api_key" in low:
+        return (
+            "⚠️ Atlantic menolak API key. Periksa key di dashboard Atlantic "
+            "(Pengaturan → API Key) dan pastikan langganan masih aktif."
+        )
+    return ""
+
+
+def denied_ip(message: object) -> str:
+    """Alamat IP yang disebut Atlantic di dalam tanda kurung, atau ``""``."""
+
+    text = str(message or "")
+    start = text.find("(")
+    if start == -1:
+        return ""
+    end = text.find(")", start + 1)
+    candidate = text[start + 1 : end if end != -1 else len(text)].strip()
+    allowed = set("0123456789abcdefABCDEF:.")
+    if candidate and all(ch in allowed for ch in candidate):
+        if ":" in candidate or "." in candidate:
+            return candidate
+    return ""
+
+
 def gateway_enabled(settings: Mapping[str, Any]) -> bool:
     """True bila admin tidak mematikan payment gateway."""
 
@@ -491,6 +567,46 @@ async def get_profile(settings: Mapping[str, Any]) -> "dict[str, Any]":
     return await _call(settings, "POST", "/get_profile", {})
 
 
+async def _unique_reff_id(db: Database, invoice: object) -> str:
+    """reff_id baru yang belum pernah dipakai deposit lain.
+
+    Spesifikasi Atlantic minta ``reff_id`` unik per request. Nomor invoice saja
+    tidak cukup karena invoice yang sama dipakai lagi setelah tagihan lama
+    kedaluwarsa atau dibatalkan.
+    """
+
+    base = f"{str(invoice or 'INV').strip()}-{int(now_utc().timestamp())}"
+    candidate = base[:110]
+    suffix = 1
+    while (
+        await db.fetchone(
+            "SELECT 1 AS ada FROM atlantic_orders "
+            "WHERE reff_id = ? OR reference = ? LIMIT 1",
+            (candidate, candidate),
+        )
+        is not None
+    ):
+        suffix += 1
+        candidate = f"{base[:110]}-{suffix}"
+    return candidate
+
+
+async def audit_status(
+    db: Database, row: Mapping[str, Any], new_status: str
+) -> None:
+    """Catat perubahan status transaksi Atlantic di audit log."""
+
+    detail = (
+        f"{row.get('reference') or '-'} {row.get('status')}->{new_status} "
+        f"atlantic={row.get('atlantic_id') or '-'}"
+    )
+    await db.execute(
+        "INSERT INTO audit_log(actor_id, action, detail, created_at) "
+        "VALUES(0, 'atlantic_status', ?, ?)",
+        (detail[:900], utc_iso()),
+    )
+
+
 async def create_deposit(
     settings: Mapping[str, Any],
     base_amount: int,
@@ -639,8 +755,9 @@ async def _ensure_transaction(
         # Tagihan lama sudah lewat waktu dan tidak bisa dibayar.
         await _close_stale(db, settings, existing)
 
+    reference = await _unique_reff_id(db, order["invoice"])
     data = await create_deposit(
-        settings, base_amount, str(order["invoice"]), metode, method_type
+        settings, base_amount, reference, metode, method_type
     )
     atlantic_id = str(data.get("id") or "").strip()
     if not atlantic_id:
@@ -666,14 +783,15 @@ async def _ensure_transaction(
     await db.execute(
         """
         INSERT INTO atlantic_orders(
-            order_kind, order_id, atlantic_id, reference, base_amount,
+            order_kind, order_id, atlantic_id, reference, reff_id, base_amount,
             pay_amount, qris, status, gateway_status, method_id, method_label,
             method_type, metode, fee, tambahan, pay_url, va_number, bank_code,
             account_number, account_holder, expires_at, created_at, updated_at
-        ) VALUES(?, ?, ?, ?, ?, ?, ?, 'pending', 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(order_kind, order_id) DO UPDATE SET
             atlantic_id  = excluded.atlantic_id,
             reference   = excluded.reference,
+            reff_id     = excluded.reff_id,
             base_amount = excluded.base_amount,
             pay_amount  = excluded.pay_amount,
             qris        = excluded.qris,
@@ -699,6 +817,7 @@ async def _ensure_transaction(
             order_id,
             atlantic_id,
             str(order["invoice"]),
+            reference,
             base_amount,
             pay_amount,
             qr_value(data) or None,
@@ -1071,6 +1190,19 @@ async def check_and_settle(
         return False, exc.message, dict(row)
 
     status = str(data.get("status") or "pending").lower()
+    if status == "processing":
+        if str(row.get("gateway_status") or "") != "processing":
+            await db.execute(
+                "UPDATE atlantic_orders SET gateway_status = 'processing', "
+                "updated_at = ? WHERE id = ? AND status = 'pending'",
+                (utc_iso(), int(row["id"])),
+            )
+            await audit_status(db, row, "processing")
+        return (
+            False,
+            "Pembayaran sedang diproses Atlantic. Tunggu sebentar lalu cek lagi.",
+            dict(row),
+        )
     if status in ("paid", "success"):
         settled = await settle_paid(bot, db, row, data)
         return (
@@ -1086,6 +1218,7 @@ async def check_and_settle(
             "updated_at = ? WHERE id = ?",
             (status, status, utc_iso(), int(row["id"])),
         )
+        await audit_status(db, row, status)
         label = STATUS_LABELS.get(status, status)
         return False, f"Transaksi QRIS {label.lower()}. Silakan buat ulang.", dict(row)
     return False, "Pembayaran belum terdeteksi. Tunggu sebentar lalu cek lagi.", dict(row)
@@ -1120,7 +1253,10 @@ def payment_text(
         f"Batas Waktu: {deadline}",
     ]
     if fee:
-        lines.append(f"Biaya gateway: {format_rupiah(fee)} (sudah dihitung)")
+        lines.append(
+            f"Biaya gateway: {format_rupiah(fee)} "
+            "(sudah termasuk dalam nominal di atas)"
+        )
     lines.extend(["", "<b>Cara bayar</b>"])
     if method_type == "bank":
         lines.extend(
@@ -1202,6 +1338,11 @@ async def cancel_transaction(
                 f"Transaksi QRIS sudah {STATUS_LABELS.get(status, status).lower()}. "
                 "Buat QRIS baru bila ingin membayar."
             )
+        if str(row.get("gateway_status") or "") == "processing":
+            return False, (
+                "Pembayaran sedang diproses Atlantic dan tidak bisa dibatalkan "
+                "sekarang. Tunggu hasilnya lalu cek lagi."
+            )
 
         if is_configured(settings):
             try:
@@ -1220,6 +1361,17 @@ async def cancel_transaction(
                     return False, (
                         "Pembayaran QRIS ternyata sudah diterima. Pesanan "
                         "diproses, QRIS tidak dibatalkan."
+                    )
+                if remote == "processing":
+                    await db.execute(
+                        "UPDATE atlantic_orders SET gateway_status = 'processing', "
+                        "updated_at = ? WHERE id = ? AND status = 'pending'",
+                        (utc_iso(), int(row["id"])),
+                    )
+                    await audit_status(db, row, "processing")
+                    return False, (
+                        "Pembayaran sedang diproses Atlantic dan tidak bisa "
+                        "dibatalkan sekarang. Tunggu hasilnya lalu cek lagi."
                     )
             try:
                 await cancel_order(settings, str(row["atlantic_id"]))
@@ -1260,6 +1412,15 @@ async def poll_pending(bot, db: Database, limit: int = 10) -> int:
             logger.info("Cek status Atlantic %s gagal: %s", row["atlantic_id"], exc.message)
             continue
         status = str(data.get("status") or "pending").lower()
+        if status == "processing":
+            if str(row.get("gateway_status") or "") != "processing":
+                await db.execute(
+                    "UPDATE atlantic_orders SET gateway_status = 'processing', "
+                    "updated_at = ? WHERE id = ? AND status = 'pending'",
+                    (utc_iso(), int(row["id"])),
+                )
+                await audit_status(db, row, "processing")
+            continue
         if status in ("paid", "success"):
             if await settle_paid(bot, db, row, data):
                 settled += 1
@@ -1270,6 +1431,7 @@ async def poll_pending(bot, db: Database, limit: int = 10) -> int:
                 "updated_at = ? WHERE id = ?",
                 (status, status, utc_iso(), int(row["id"])),
             )
+            await audit_status(db, row, status)
             continue
         expires = parse_dt(row.get("expires_at"))
         if expires is not None and expires < now_utc():
