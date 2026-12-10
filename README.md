@@ -573,11 +573,12 @@ Metode berjenis `atlantic` membuat QRIS dinamis dari API
 
 1. Menu Admin → **💳 Metode Pembayaran** → **⚡ Tambah QRIS Otomatis**.
 2. Buka **⚙️ Pengaturan Payment Gateway** (juga ada di **⚙️ Pengaturan Bot**),
-   lalu tekan **🔑 Simpan / Perbarui API Key**. Tempel API key `pk_live_...` dari
-   dashboard Atlantic Pedia (Pengaturan → API Key). Bisa juga lewat
+   lalu tekan **🔑 Simpan / Perbarui API Key**. Tempel API key dari dashboard
+   Atlantic Pedia (Pengaturan → API Key). Key dari Atlantic berupa deretan
+   panjang huruf dan angka, tanpa awalan `pk_live_`. Bisa juga lewat
    `ATLANTIC_API_KEY` di `.env`. Pesan berisi key dihapus otomatis setelah
    disimpan. Key disimpan **terenkripsi** di tabel `settings`, hanya ditampilkan
-   sebagian (`pk_live_…abcd`), dan tidak pernah masuk log atau pesan error.
+   sebagian (`abcd1234…wxyz`), dan tidak pernah masuk log atau pesan error.
    Kunci enkripsi dibuat otomatis di `data/.secretbox.key`, atau diambil dari
    `PAYMENT_KEY_SECRET` bila diisi. Key baru langsung menimpa key lama.
 3. Pastikan QRIS statis sudah terpasang dan status pembayaran otomatis siap di

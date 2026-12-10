@@ -1210,8 +1210,8 @@ async def _add_atlantic_method(
             [
                 "",
                 "⚠️ <b>Gateway otomatis belum siap.</b> Tekan tombol ⚙️ "
-                "Pengaturan Payment Gateway, isi API key "
-                "<code>pk_live_...</code>, dan pastikan gateway aktif.",
+                "Pengaturan Payment Gateway, isi API key dari dashboard "
+                "Atlantic, dan pastikan gateway aktif.",
                 "Pastikan juga QRIS statis sudah aktif di akun merchant Atlantic Pedia.",
             ]
         )
@@ -2030,8 +2030,8 @@ async def _route(
             await helpers.render(
                 update.callback_query,
                 "🔑 <b>API Key Atlantic</b>\n\n"
-                "Kirim API key <code>pk_live_...</code> dari dashboard Atlantic "
-                "(Pengaturan → API Key).\n\n"
+                "Kirim API key dari dashboard Atlantic "
+                "(Pengaturan → API Key). Salin apa adanya, tanpa spasi.\n\n"
                 "Pesan berisi key akan dihapus otomatis setelah disimpan.",
                 admin_kb.back_admin("adm:pk", "⬅️ Payment Gateway"),
             )
@@ -2059,8 +2059,8 @@ async def _route(
                 "dan masuk ke akun merchant Atlantic Pedia.\n"
                 "2. Buat/pilih Project untuk bot ini.\n"
                 "3. Aktifkan langganan, lalu buka Pengaturan → API Key.\n"
-                "4. Salin key <code>pk_live_...</code> dan kirim ke bot ini lewat "
-                "tombol 🔑 Isi / Ganti API Key.\n"
+                "4. Salin key (boleh berupa deretan huruf dan angka) dan kirim "
+                "ke bot ini lewat tombol 🔑 Isi / Ganti API Key.\n"
                 "5. Pastikan QRIS statis sudah terpasang dan status pembayaran "
                 "otomatis siap di akun merchant.\n\n"
                 "Jangan pernah menempelkan API key ke chat selain lewat menu ini.",
@@ -2519,11 +2519,13 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
     # ------------------------------------------------------------- Atlantic
     if kind == "atlantic_key":
-        key = text.strip()
-        if not key.startswith("pk_") or len(key) < 12 or " " in key:
+        # Atlantic memakai token panjang huruf/angka tanpa awalan khusus.
+        # Spasi dan baris baru dari hasil salin dibuang, bukan ditolak.
+        key = "".join(text.split())
+        if not key or not 12 <= len(key) <= 512 or not key.isprintable():
             await fail(
-                "API key tidak valid. Salin key <code>pk_live_...</code> dari "
-                "dashboard Atlantic tanpa spasi.",
+                "API key tidak valid. Salin API key dari dashboard Atlantic "
+                "(Pengaturan → API Key) lalu kirim ulang.",
                 admin_kb.back_admin("adm:pk", "⬅️ Payment Gateway"),
             )
             return True
