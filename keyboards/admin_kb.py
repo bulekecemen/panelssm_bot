@@ -476,6 +476,7 @@ def payment_methods_list(
             btn("🔑 Atlantic", "adm:pk", style="primary"),
         ]
     )
+    rows.append([btn("🛍️ TOKOSHOPP", "adm:tks", style="primary")])
     rows.append([btn("⬅️ Admin", "adm:home", style="primary")])
     return kb(rows)
 
@@ -504,6 +505,21 @@ def payment_method_actions(method: Mapping[str, Any]) -> InlineKeyboardMarkup:
         )
     rows.append([btn("🗑️ Hapus Metode", f"adm:pm:del:{method_id}", style="danger")])
     rows.append([btn("⬅️ Daftar Metode", "adm:pm:0", style="primary")])
+    return kb(rows)
+
+
+def tokoshopp_menu(configured: bool = False) -> InlineKeyboardMarkup:
+    """Pengaturan gateway TOKOSHOPP (API key & tes koneksi)."""
+
+    rows: "list[list[InlineKeyboardButton]]" = [
+        [btn("🔑 Simpan / Perbarui API Key", "adm:tks:key", style="primary")],
+        [btn("🧪 Tes Koneksi API", "adm:tks:test", style="success")],
+    ]
+    if not configured:
+        rows.insert(
+            0, [btn("📖 Cara Mendapatkan API Key", "adm:tks:cara", style="primary")]
+        )
+    rows.append([btn("⬅️ Payment Gateway", "adm:pk", style="primary")])
     return kb(rows)
 
 
@@ -748,6 +764,7 @@ def settings_menu() -> InlineKeyboardMarkup:
             [btn("📖 Panduan Pembelian", "adm:set:k:guide_text", style="primary")],
             [btn("⚙️ Nokos", "adm:nks:set", style="primary")],
             [btn("⚙️ Pengaturan Payment Gateway", "adm:pk", style="primary")],
+            [btn("🛍️ Pengaturan TOKOSHOPP", "adm:tks", style="primary")],
             [btn("📜 Riwayat Transaksi Atlantic", "adm:pktx:all:0", style="primary")],
             [btn("🏦 Rekening Transfer", "adm:mut", style="primary")],
             [

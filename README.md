@@ -48,7 +48,7 @@ Bot Telegram profesional untuk berjualan layanan **SMM Panel** (followers, likes
 | Platform | Empat tombol hijau di paling atas daftar layanan, urut **Instagram → TikTok → Telegram → WhatsApp**. Tiap tombol membuka sub-kategori platform itu + daftar gabungannya dengan pagination |
 | Tampilan | Tombol berwarna Bot API 9.4 (`style`) dengan bentuk pil seragam: **hijau** untuk aksi utama (beli, konfirmasi, kirim bukti, verifikasi), **biru** untuk navigasi & pilihan, **merah** untuk batal/tutup/hapus/tolak, tanpa warna untuk info sekunder. Aksi utama satu baris sendiri, navigasi 2–3 tombol per baris, tombol keluar di baris bawah; teks penjelas panjang memakai blockquote |
 | Anti-duplikasi | `update_id` Telegram, pembayaran, OTP, bukti foto, dan struk diproses tepat sekali; status pengiriman struk disimpan di SQLite sehingga aman setelah restart |
-| Pembayaran | Manual: transfer bank, QRIS (dengan gambar), e-wallet, lainnya. Tanpa deposit/saldo |
+| Pembayaran | Manual: transfer bank, QRIS (dengan gambar), e-wallet, lainnya. Tanpa deposit/saldo. Webhook pembayaran generik bisa melunasi pesanan otomatis |
 | Verifikasi | Bukti foto diteruskan ke admin, admin pilih **Verifikasi** / **Tolak**. Foto bukti bisa dibuka lagi dari detail pesanan pelanggan maupun menu admin |
 | Struk | Struk pembelian **PNG** otomatis (desain Canva-inspired, logo & 16 informasi transaksi) setelah pesanan selesai; bisa dibuka lagi dari riwayat |
 | Channel Telegram | Struk & notifikasi toko dikirim otomatis ke channel yang diatur admin dari panel (lihat [bagian 22](#22-struk-pembelian-channel-telegram--kelola-riwayat-chat)) |
@@ -646,6 +646,36 @@ Catatan:
   - `/webhook/atlantic/pascabayar` → event `transaksi.pascabayar`
   - `/webhook/atlantic/deposit` → event `deposit` / `deposit.fast`
   - `/webhook/atlantic/transfer` → event `transfer`
+  - `/webhook/pay/<provider>` → webhook pembayaran generik (lihat bawah)
+
+### Webhook pembayaran generik
+
+Bot belum punya saldo/deposit pengguna, jadi webhook ini melunasi **pesanan
+SMM dan nokos**, bukan menambah saldo.
+
+- Aktifkan dengan env `PAY_WEBHOOK_SECRET`. Tanpa secret, endpoint membalas 503.
+- Alamat: `POST https://domain-anda/webhook/pay/<nama-gateway>`
+  (misal `/webhook/pay/tripay`; tanpa nama memakai `generic`).
+- Signature: header `X-Signature` (atau `X-Webhook-Signature`,
+  `X-Callback-Signature`, `X-Hub-Signature-256`) berisi
+  `sha256=<hex HMAC-SHA256(body mentah, PAY_WEBHOOK_SECRET)>`.
+- Field yang dibaca: referensi (`reference`/`invoice`/`merchant_ref`/
+  `external_id`/`order_id`), status (`status`/`payment_status`/
+  `transaction_status`), nominal (`amount`/`total`/`gross_amount`/
+  `total_amount`), dan ID gateway (`id`/`transaction_id`/`invoice_id`). Field di
+  dalam objek `data` juga dibaca.
+- Status lunas: `paid`, `success`, `settlement`, `settled`, `completed`,
+  `capture`, `captured`. Status gagal: `failed`, `expired`, `cancel`,
+  `cancelled`, `denied`.
+- Lunas → nominal dicek terhadap `pay_amount`/`total_price`, pesanan ditandai
+  `awaiting_verification`, lalu dilunasi lewat `approve_payment` yang idempoten.
+  Nominal beda tidak dilunasi (500, gateway boleh mengulang).
+- Gagal/kedaluwarsa → hanya pesanan `pending_payment` yang ditutup
+  (`payment_expired`) dan pelanggan diberi notifikasi.
+- Semua event dicatat di tabel `pay_webhooks` dengan `fingerprint` unik, jadi
+  event yang sama tidak diproses dua kali.
+- Balasan HTTP: 200 diproses/duplikat, 400 payload tidak valid, 401 signature
+  salah, 404 referensi tidak ditemukan, 500 gagal diproses, 503 secret kosong.
 - Signature: header `X-ATL-Signature` harus sama dengan `md5(username
   Atlantic)`. Username diisi otomatis saat **🧪 Tes Koneksi API** berhasil.
   Perbandingan memakai `hmac.compare_digest`. Signature salah → 403 dan payload

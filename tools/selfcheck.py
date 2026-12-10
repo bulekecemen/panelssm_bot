@@ -41,10 +41,12 @@ from services import (  # noqa: E402
     orders as order_service,
     atlantic as atlantic_service,
     atlantic_webhook as atlantic_webhook_service,
+    pay_webhook as pay_webhook_service,
     ppob as ppob_service,
     pricing,
     receipts,
     smm_api,
+    tokoshopp_pay as tokoshopp_service,
 )
 from admin import panel as admin_panel  # noqa: E402
 from keyboards import admin_kb, menus, nokos_kb  # noqa: E402
@@ -2454,6 +2456,118 @@ async def run() -> None:
         check(
             bool(wh_found) and not wh_missed and int(wh_recent) >= len(wh_found),
             "pencarian webhook menemukan ID yang ada & menyaring yang tidak ada",
+        )
+
+        # ----------------------------------- webhook pembayaran generik
+        print("\n[12h] Webhook pembayaran generik (SMM & nokos)")
+        import hashlib as _hashlib
+        import hmac as _hmac
+
+        pay_body = b'{"reference":"INV-9","status":"paid"}'
+        good_header = "sha256=" + _hmac.new(
+            b"uji", pay_body, _hashlib.sha256
+        ).hexdigest()
+        check(
+            pay_webhook_service.signature_matches("uji", good_header, pay_body)
+            and not pay_webhook_service.signature_matches("uji", "sha256=00", pay_body)
+            and not pay_webhook_service.signature_matches("", good_header, pay_body),
+            "HMAC-SHA256 webhook pembayaran: benar diterima, salah/kosong ditolak",
+        )
+        parsed_pay = pay_webhook_service.parse_payload(
+            "tripay",
+            {
+                "data": {
+                    "reference": "inv-9",
+                    "status": "PAID",
+                    "total_amount": "15000",
+                }
+            },
+        )
+        check(
+            parsed_pay["reference"] == "INV-9"
+            and parsed_pay["amount"] == 15000
+            and pay_webhook_service.status_group(parsed_pay["status"]) == "paid"
+            and pay_webhook_service.parse_payload(
+                "x", {"merchant_ref": "A", "transaction_status": "expired"}
+            )["reference"]
+            == "A",
+            "payload berbagai gateway dibaca: referensi, nominal, status",
+        )
+        try:
+            pay_webhook_service.parse_payload("x", {"status": "paid"})
+            pay_error = None
+        except pay_webhook_service.WebhookError as exc:
+            pay_error = exc
+        check(
+            pay_error is not None and pay_error.code == "payload_invalid",
+            "webhook pembayaran tanpa referensi ditolak",
+        )
+        no_secret_code, _, _ = await pay_webhook_service.ingest(
+            db, None, "tripay", {"reference": "INV-9", "status": "paid"}, "{}", "", ""
+        )
+        bad_code, bad_log, _ = await pay_webhook_service.ingest(
+            db,
+            None,
+            "tripay",
+            {"reference": "INV-9", "status": "paid"},
+            pay_body.decode(),
+            "uji",
+            "sha256=00",
+        )
+        bad_row = await db.fetchone(
+            "SELECT * FROM pay_webhooks WHERE id = ?", (bad_log,)
+        )
+        check(
+            no_secret_code == 503
+            and bad_code == 401
+            and bad_row is not None
+            and int(bad_row["signature_ok"]) == 0,
+            "webhook pembayaran: tanpa secret 503, signature salah 401",
+        )
+
+        # ---------------------------------- pengaturan TOKOSHOPP di admin
+        print("\n[12i] Pengaturan API key TOKOSHOPP di panel admin")
+        tks_menu = _markup_callbacks(admin_kb.payment_methods_list([], 0, 1))
+        check(
+            "adm:tks" in tks_menu
+            and "adm:tks" in _markup_callbacks(admin_kb.settings_menu()),
+            "tombol pengaturan TOKOSHOPP bisa dijangkau admin",
+        )
+        check(
+            {"adm:tks:key", "adm:tks:test"}
+            <= _markup_callbacks(admin_kb.tokoshopp_menu(True)),
+            "panel TOKOSHOPP punya simpan key & tes koneksi",
+        )
+        tks_sealed = secretbox.seal("tksRahasia123456")
+        check(
+            tks_sealed.startswith("enc:v1:")
+            and "Rahasia" not in tks_sealed
+            and tokoshopp_service.api_key({"tokoshopp_api_key": tks_sealed})
+            == "tksRahasia123456"
+            and "Rahasia" not in tokoshopp_service.mask(
+                {"tokoshopp_api_key": tks_sealed}
+            ),
+            "API key TOKOSHOPP terenkripsi di database & ditampilkan sebagian",
+        )
+        check(
+            tokoshopp_service.is_valid_api_key("tksKey12345678")
+            and tokoshopp_service.clean_api_key(" a b \n c ") == "abc"
+            and not tokoshopp_service.is_valid_api_key("")
+            and not tokoshopp_service.is_valid_api_key("pendek")
+            and not tokoshopp_service.is_valid_api_key("x" * 300),
+            "validasi API key TOKOSHOPP terima key wajar & tolak key kosong/pendek",
+        )
+        check(
+            tokoshopp_service.base_url({}) == "https://tokoshopp.web.id"
+            and tokoshopp_service.base_url(
+                {"tokoshopp_base_url": "https://contoh.test/"}
+            )
+            == "https://contoh.test"
+            and not tokoshopp_service.is_configured({})
+            and tokoshopp_service.is_configured(
+                {"tokoshopp_api_key": secretbox.seal("tksKey12345678")}
+            ),
+            "base URL & status terkonfigurasi TOKOSHOPP benar",
         )
 
         # -------------------------------------- notifikasi panjang & throttle

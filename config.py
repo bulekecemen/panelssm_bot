@@ -112,6 +112,13 @@ ATLANTIC_BASE_URL: str = _clean(
 # Atlantic mengirim created_at/expired_at tanpa zona; bawaan WIB.
 ATLANTIC_TIMEZONE: str = _clean(os.getenv("ATLANTIC_TIMEZONE"), "Asia/Jakarta")
 
+# TOKOSHOPP (tokoshopp.web.id) untuk QRIS & withdraw. API key juga bisa diisi
+# dari Menu Admin → Metode Pembayaran → 🛍️ TOKOSHOPP; nilai di .env cadangan.
+TOKOSHOPP_API_KEY: str = _clean(os.getenv("TOKOSHOPP_API_KEY"))
+TOKOSHOPP_BASE_URL: str = _clean(
+    os.getenv("TOKOSHOPP_BASE_URL"), "https://tokoshopp.web.id"
+)
+
 # ----------------------------------------------------- transfer bank pribadi
 # Rekening tujuan transfer. Nilai ini menjadi bawaan; admin bisa mengubahnya
 # dari Menu Admin → Rekening Transfer tanpa restart bot.
@@ -131,6 +138,10 @@ WEBHOOK_LISTEN: str = _clean(os.getenv("WEBHOOK_LISTEN"), "0.0.0.0")
 WEBHOOK_PORT: int = _env_int("WEBHOOK_PORT", 8443)
 WEBHOOK_PATH: str = _clean(os.getenv("WEBHOOK_PATH"), "webhook")
 WEBHOOK_SECRET: str = _clean(os.getenv("WEBHOOK_SECRET"))
+
+# Webhook pembayaran generik: gateway apa pun mengirim POST ke
+# /webhook/pay/<provider> dengan header X-Signature = sha256=HMAC(body).
+PAY_WEBHOOK_SECRET: str = _clean(os.getenv("PAY_WEBHOOK_SECRET"))
 
 # Batas pesan masuk per pengguna per menit (anti-flood). 0 = nonaktif.
 INBOUND_RATE_LIMIT_PER_MINUTE: int = _env_int("INBOUND_RATE_LIMIT_PER_MINUTE", 30)

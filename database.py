@@ -191,6 +191,28 @@ CREATE INDEX IF NOT EXISTS idx_atlantic_webhooks_kind ON atlantic_webhooks(kind)
 CREATE INDEX IF NOT EXISTS idx_atlantic_webhooks_atlantic ON atlantic_webhooks(atlantic_id);
 CREATE INDEX IF NOT EXISTS idx_atlantic_webhooks_reff ON atlantic_webhooks(reff_id);
 
+-- Log webhook pembayaran generik (gateway apa pun). ``fingerprint`` mencegah
+-- event yang sama diproses dua kali. Isi payload disimpan tanpa secret.
+CREATE TABLE IF NOT EXISTS pay_webhooks (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    provider     TEXT NOT NULL DEFAULT '',
+    event        TEXT NOT NULL DEFAULT '',
+    fingerprint  TEXT NOT NULL UNIQUE,
+    reference    TEXT,
+    external_id  TEXT,
+    status       TEXT,
+    amount       INTEGER NOT NULL DEFAULT 0,
+    signature_ok INTEGER NOT NULL DEFAULT 0,
+    processed    INTEGER NOT NULL DEFAULT 0,
+    error        TEXT,
+    payload      TEXT NOT NULL DEFAULT '',
+    created_at   TEXT NOT NULL,
+    processed_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_pay_webhooks_provider ON pay_webhooks(provider);
+CREATE INDEX IF NOT EXISTS idx_pay_webhooks_reference ON pay_webhooks(reference);
+
 -- Transfer Atlantic. Tabel ini dipakai webhook transfer untuk mencocokkan ID
 -- dan reff_id. Pembuatan transfer lewat API belum diaktifkan di bot ini.
 CREATE TABLE IF NOT EXISTS atlantic_transfers (

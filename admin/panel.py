@@ -30,6 +30,7 @@ from services import (
     ppob as ppob_service,
     pricing,
     receipts,
+    tokoshopp_pay as tokoshopp_service,
 )
 from services.smm_api import ProviderError, get_adapter, mask_key
 from utils import helpers, secretbox, validators
@@ -1246,6 +1247,62 @@ def _gateway_indicator(settings: "dict[str, Any]") -> str:
     return "⚪ Siap (belum dites)"
 
 
+async def _show_tokoshopp(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """Pengaturan gateway TOKOSHOPP (API key, status, base URL)."""
+
+    db = get_db(context)
+    settings = await db.get_settings()
+    key = tokoshopp_service.api_key(settings)
+    updated = settings.get("tokoshopp_api_key_updated_at") or ""
+    checked = settings.get("tokoshopp_checked_at") or ""
+    status = str(settings.get("tokoshopp_status") or "").strip()
+    label = {
+        "connected": "Terhubung 🟢",
+        "error": "Gagal 🔴",
+    }.get(status, "Siap (belum dites) ⚪")
+    text = (
+        "🛍️ <b>Payment Gateway TOKOSHOPP</b>\n\n"
+        f"🔑 API Key: <b>{esc(tokoshopp_service.mask(settings))}</b>\n"
+        f"🌐 Base URL: <code>{esc(tokoshopp_service.base_url(settings))}</code>\n"
+        f"📡 Status koneksi: <b>{esc(label)}</b>\n"
+        f"🕒 API key diperbarui: {esc(fmt_dt(updated) if updated else '-')}\n"
+        f"🧪 Tes terakhir: {esc(fmt_dt(checked) if checked else '-')}\n\n"
+        "API key disimpan terenkripsi di database dan hanya ditampilkan "
+        "sebagian. Salin key dari dashboard TOKOSHOPP, lalu kirim lewat "
+        "tombol di bawah. Pesan berisi key dihapus otomatis setelah disimpan."
+    )
+    await helpers.render(
+        update.callback_query, text, admin_kb.tokoshopp_menu(bool(key))
+    )
+
+
+async def _test_tokoshopp(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """Uji API key TOKOSHOPP dengan membaca saldo, tanpa transaksi."""
+
+    db = get_db(context)
+    settings = await db.get_settings()
+    ok, message = await tokoshopp_service.check_connection(settings)
+    await db.set_setting("tokoshopp_status", "connected" if ok else "error")
+    await db.set_setting("tokoshopp_checked_at", utc_iso())
+    await db.audit(
+        int(update.effective_user.id), "tokoshopp_test", "ok" if ok else message[:200]
+    )
+    text = (
+        "✅ <b>Koneksi TOKOSHOPP berhasil</b>"
+        if ok
+        else "❌ <b>Koneksi TOKOSHOPP gagal</b>"
+    )
+    await helpers.render(
+        update.callback_query,
+        f"{text}\n\n{esc(message)}",
+        admin_kb.back_admin("adm:tks", "⬅️ TOKOSHOPP"),
+    )
+
+
 async def _show_atlantic(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ) -> None:
@@ -2305,6 +2362,39 @@ async def _route(
         await _show_atlantic_transactions(update, context, filter_key, page)
         return
 
+    if section == "tks":
+        action = args[0] if args else "home"
+        if action == "key":
+            context.user_data["admin_input"] = {"kind": "tokoshopp_key"}
+            context.user_data["state"] = "admin_input"
+            await helpers.render(
+                update.callback_query,
+                "🔑 <b>API Key TOKOSHOPP</b>\n\n"
+                "Kirim API key dari dashboard TOKOSHOPP. Salin apa adanya, "
+                "tanpa spasi.\n\n"
+                "Pesan berisi key akan dihapus otomatis setelah disimpan.",
+                admin_kb.back_admin("adm:tks", "⬅️ TOKOSHOPP"),
+            )
+            return
+        if action == "test":
+            await _test_tokoshopp(update, context)
+            return
+        if action == "cara":
+            await helpers.render(
+                update.callback_query,
+                "📖 <b>Cara Mendapatkan API Key TOKOSHOPP</b>\n\n"
+                "1. Buka <a href=\"https://tokoshopp.web.id\">tokoshopp.web.id</a> "
+                "dan masuk ke akun merchant.\n"
+                "2. Buka menu API / Developer, lalu buat atau salin API key.\n"
+                "3. Kirim key ke bot ini lewat tombol 🔑 Simpan / Perbarui API Key.\n"
+                "4. Tekan 🧪 Tes Koneksi API untuk memastikan key diterima.\n\n"
+                "Jangan pernah menempelkan API key ke chat selain lewat menu ini.",
+                admin_kb.back_admin("adm:tks", "⬅️ TOKOSHOPP"),
+            )
+            return
+        await _show_tokoshopp(update, context)
+        return
+
     if section == "pk":
         action = args[0] if args else "home"
         if action == "m":
@@ -2923,6 +3013,29 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     from admin import channel_panel
 
     if await channel_panel.handle_text(update, context):
+        return True
+
+    # ------------------------------------------------------------ TOKOSHOPP
+    if kind == "tokoshopp_key":
+        key = tokoshopp_service.clean_api_key(text)
+        if not tokoshopp_service.is_valid_api_key(key):
+            await fail(
+                "API key tidak valid. Salin API key dari dashboard TOKOSHOPP "
+                "lalu kirim ulang.",
+                admin_kb.back_admin("adm:tks", "⬅️ TOKOSHOPP"),
+            )
+            return True
+        # Key baru menimpa key lama; disimpan terenkripsi, tidak pernah di log.
+        await db.set_setting("tokoshopp_api_key", secretbox.seal(key))
+        await db.set_setting("tokoshopp_api_key_updated_at", utc_iso())
+        await db.set_setting("tokoshopp_status", "")
+        await db.audit(uid, "tokoshopp_api_key", "diperbarui")
+        await _finish_secret_input(
+            update,
+            context,
+            "API key TOKOSHOPP",
+            admin_kb.back_admin("adm:tks", "⬅️ TOKOSHOPP"),
+        )
         return True
 
     # ------------------------------------------------------------- Atlantic
