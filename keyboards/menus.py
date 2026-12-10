@@ -286,8 +286,12 @@ def payment_methods(
     tidak berubah.
     """
 
-    automatic = [row for row in methods if str(row.get("kind") or "") == "atlantic"]
-    manual = [row for row in methods if str(row.get("kind") or "") != "atlantic"]
+    automatic = [
+        row for row in methods if str(row.get("kind") or "") in ("atlantic", "tokoshopp")
+    ]
+    manual = [
+        row for row in methods if str(row.get("kind") or "") not in ("atlantic", "tokoshopp")
+    ]
     rows: list[list[InlineKeyboardButton]] = [
         [success(f"⚡ {row['label']}", f"pm:{order_id}:{row['id']}")]
         for row in automatic

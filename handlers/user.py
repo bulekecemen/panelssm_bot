@@ -21,6 +21,7 @@ from services import (
     notify,
     orders as order_service,
     atlantic as atlantic_service,
+    tokoshopp_flow as tokoshopp_service,
     pricing,
     receipts,
 )
@@ -743,6 +744,23 @@ async def _active_methods(db) -> "list[dict[str, Any]]":
     )
 
 
+def _is_automatic(method: Mapping[str, Any]) -> bool:
+    """True untuk gateway otomatis: Atlantic atau TOKOSHOPP."""
+
+    return str(method.get("kind") or "") in ("atlantic", "tokoshopp")
+
+
+async def _method_kind(db: Database, method_id: int) -> str:
+    """Jenis metode pembayaran dari ID tombol, atau ``""``."""
+
+    if not method_id:
+        return ""
+    row = await db.fetchone(
+        "SELECT kind FROM payment_methods WHERE id = ?", (int(method_id),)
+    )
+    return str(row["kind"] or "") if row else ""
+
+
 async def _show_payment_card(
     update: Update, context: ContextTypes.DEFAULT_TYPE, order: Mapping[str, Any]
 ) -> None:
@@ -763,8 +781,8 @@ async def _show_payment_card(
         lines.append(f"Nominal Bayar: <b>{format_rupiah(_pay_amount(order))}</b>")
     lines.append(f"Batas Bayar: {fmt_dt(order.get('payment_deadline'))}")
     lines.append("")
-    automatic = [row for row in methods if str(row.get("kind") or "") == "atlantic"]
-    manual = [row for row in methods if str(row.get("kind") or "") != "atlantic"]
+    automatic = [row for row in methods if _is_automatic(row)]
+    manual = [row for row in methods if not _is_automatic(row)]
     if automatic:
         lines.append("💳 <b>Pembayaran Otomatis</b>")
         lines.append("QRIS dinamis. Gambar QR dikirim di chat ini dan pembayaran dicek sistem.")
@@ -820,8 +838,8 @@ async def _show_payment_group(
         return
 
     methods = await _active_methods(db)
-    automatic = [row for row in methods if str(row.get("kind") or "") == "atlantic"]
-    manual = [row for row in methods if str(row.get("kind") or "") != "atlantic"]
+    automatic = [row for row in methods if _is_automatic(row)]
+    manual = [row for row in methods if not _is_automatic(row)]
     selected = automatic if group == "a" else manual
     if not selected:
         await helpers.safe_answer(
@@ -867,6 +885,9 @@ async def _show_payment_card_method(
 
     if str(method.get("kind") or "") == "atlantic":
         await _show_atlantic_card(update, context, order, method)
+        return
+    if str(method.get("kind") or "") == "tokoshopp":
+        await _show_tokoshopp_card(update, context, order, method)
         return
 
     code = int(order.get("unique_code") or 0)
@@ -1013,10 +1034,83 @@ async def _show_atlantic_card(
     )
 
 
+async def _show_tokoshopp_card(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    order: Mapping[str, Any],
+    method: Mapping[str, Any],
+) -> None:
+    """Pembayaran QRIS otomatis TOKOSHOPP untuk pesanan SMM."""
+
+    if atlantic_service.deadline_passed(order):
+        await helpers.render(
+            update.callback_query,
+            "⏰ <b>Waktu pembayaran sudah lewat</b>\n\n"
+            f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+            f"Batas waktu: {fmt_dt(order.get('payment_deadline'))}\n\n"
+            "Pembayaran ini tidak bisa dilanjutkan. Silakan buat pesanan baru.",
+            menus.kb(
+                [
+                    [menus.success("🛒 Pesan Baru", "m:buy")],
+                    [menus.neutral("🔎 Cek Pesanan", f"od:{order['id']}")],
+                ]
+            ),
+        )
+        return
+
+    db = get_db(context)
+    settings = await db.get_settings()
+    back = menus.back_menu("⬅️ Metode Pembayaran", f"pm:{order['id']}")
+    if not tokoshopp_service.is_ready(settings):
+        await helpers.render(
+            update.callback_query,
+            "⚡ <b>Pembayaran Otomatis belum aktif</b>\n\n"
+            "Admin belum mengisi API key TOKOSHOPP. Pilih metode lain atau "
+            "hubungi admin.",
+            back,
+        )
+        return
+
+    try:
+        transaction = await tokoshopp_service.ensure_transaction(
+            db, "smm", order, settings, method
+        )
+    except tokoshopp_service.TokoshoppError as exc:
+        logger.warning(
+            "TOKOSHOPP gagal membuat order %s: %s", order["invoice"], exc
+        )
+        await helpers.render(
+            update.callback_query,
+            "❌ <b>Pembayaran otomatis gagal dibuat</b>\n\n"
+            f"{esc(str(exc))}\n\n"
+            "Coba lagi beberapa saat atau pilih metode pembayaran lain.",
+            back,
+        )
+        return
+
+    store = str(settings.get("bot_name") or "PENELSSMSTORE").strip() or "PENELSSMSTORE"
+    text = tokoshopp_service.payment_text(order, transaction, store)
+    image = tokoshopp_service.qr_image(
+        order["invoice"], transaction.get("qr_image")
+    )
+    if image is None:
+        text += (
+            "\n\n⚠️ Gambar QR tidak tersedia. Tekan "
+            "<b>🔄 CEK PEMBAYARAN</b> lalu hubungi admin bila tetap kosong."
+        )
+    await helpers.render(
+        update.callback_query,
+        text,
+        menus.atlantic_card(int(order["id"]), int(method.get("id") or 0)),
+        photo=image,
+    )
+
+
 async def _check_atlantic_payment(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
     order_id: int,
+    method_id: int = 0,
 ) -> None:
     """Tombol Cek Status: verifikasi pembayaran QRIS saat itu juga."""
 
@@ -1038,9 +1132,14 @@ async def _check_atlantic_payment(
         return
 
     settings = await db.get_settings()
-    ok, message, transaction = await atlantic_service.check_and_settle(
-        context.bot, db, settings, "smm", order_id
-    )
+    if await _method_kind(db, method_id) == "tokoshopp":
+        ok, message, transaction = await tokoshopp_service.check_and_settle(
+            context.bot, db, settings, "smm", order_id
+        )
+    else:
+        ok, message, transaction = await atlantic_service.check_and_settle(
+            context.bot, db, settings, "smm", order_id
+        )
     await helpers.safe_answer(query, message, show_alert=True)
     status = str((transaction or {}).get("status") or "").lower()
     if ok:
@@ -1061,6 +1160,7 @@ async def _cancel_atlantic(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
     order_id: int,
+    method_id: int = 0,
 ) -> None:
     """Tombol Batalkan Pembayaran: tutup QRIS aktif lalu hapus tampilannya."""
 
@@ -1075,9 +1175,14 @@ async def _cancel_atlantic(
         return
 
     settings = await db.get_settings()
-    ok, message = await atlantic_service.cancel_transaction(
-        context.bot, db, settings, "smm", order_id
-    )
+    if await _method_kind(db, method_id) == "tokoshopp":
+        ok, message = await tokoshopp_service.cancel_transaction(
+            context.bot, db, settings, "smm", order_id
+        )
+    else:
+        ok, message = await atlantic_service.cancel_transaction(
+            context.bot, db, settings, "smm", order_id
+        )
     await helpers.safe_answer(query, message, show_alert=not ok)
     if not ok:
         await _show_order_detail(update, context, order_id)
@@ -1946,11 +2051,13 @@ async def cb_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     if action == "pk" and len(parts) >= 2 and parts[1].isdigit():
-        await _check_atlantic_payment(update, context, int(parts[1]))
+        method = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
+        await _check_atlantic_payment(update, context, int(parts[1]), method)
         return
 
     if action == "pkc" and len(parts) >= 2 and parts[1].isdigit():
-        await _cancel_atlantic(update, context, int(parts[1]))
+        method = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
+        await _cancel_atlantic(update, context, int(parts[1]), method)
         return
 
     if (

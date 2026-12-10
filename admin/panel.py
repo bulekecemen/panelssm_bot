@@ -1303,6 +1303,56 @@ async def _test_tokoshopp(
     )
 
 
+async def _enable_tokoshopp_method(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """Buat atau aktifkan metode pembayaran QRIS otomatis TOKOSHOPP."""
+
+    db = get_db(context)
+    settings = await db.get_settings()
+    if not tokoshopp_service.is_configured(settings):
+        await helpers.render(
+            update.callback_query,
+            "⚠️ Isi API key TOKOSHOPP lebih dulu lewat tombol "
+            "🔑 Simpan / Perbarui API Key.",
+            admin_kb.back_admin("adm:tks", "⬅️ TOKOSHOPP"),
+        )
+        return
+
+    existing = await db.fetchone(
+        "SELECT * FROM payment_methods WHERE kind = 'tokoshopp' ORDER BY id LIMIT 1"
+    )
+    if existing is not None:
+        await db.execute(
+            "UPDATE payment_methods SET is_active = 1 WHERE id = ?",
+            (int(existing["id"]),),
+        )
+        message = "Metode QRIS TOKOSHOPP diaktifkan kembali."
+    else:
+        await db.execute(
+            "INSERT INTO payment_methods(kind, label, details, instructions, "
+            "is_active, sort_order, created_at) VALUES('tokoshopp', ?, ?, ?, 1, 0, ?)",
+            (
+                "QRIS Otomatis (TOKOSHOPP)",
+                "QRIS dinamis dari gateway TOKOSHOPP",
+                "Scan QRIS yang dikirim bot. Nominal terisi otomatis.",
+                utc_iso(),
+            ),
+        )
+        message = "Metode QRIS TOKOSHOPP ditambahkan ke daftar pembayaran."
+    await db.audit(
+        int(update.effective_user.id), "tokoshopp_method", "aktif"
+    )
+    await helpers.render(
+        update.callback_query,
+        "✅ <b>Metode pembayaran aktif</b>\n\n"
+        f"{esc(message)}\n\n"
+        "Pembeli sekarang melihat <b>Pembayaran Otomatis → "
+        "QRIS Otomatis (TOKOSHOPP)</b> saat membayar pesanan.",
+        admin_kb.back_admin("adm:tks", "⬅️ TOKOSHOPP"),
+    )
+
+
 async def _show_atlantic(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ) -> None:
@@ -2378,6 +2428,9 @@ async def _route(
             return
         if action == "test":
             await _test_tokoshopp(update, context)
+            return
+        if action == "add":
+            await _enable_tokoshopp_method(update, context)
             return
         if action == "cara":
             await helpers.render(

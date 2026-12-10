@@ -46,8 +46,11 @@ from services import (  # noqa: E402
     pricing,
     receipts,
     smm_api,
+    jobs as jobs_service,
+    tokoshopp_flow as tokoshopp_flow_service,
     tokoshopp_pay as tokoshopp_service,
 )
+from tokoshopp.models import PaymentStatus, QrisTransaction  # noqa: E402
 from admin import panel as admin_panel  # noqa: E402
 from keyboards import admin_kb, menus, nokos_kb  # noqa: E402
 from telegram.error import Forbidden, TelegramError  # noqa: E402
@@ -2569,6 +2572,82 @@ async def run() -> None:
             ),
             "base URL & status terkonfigurasi TOKOSHOPP benar",
         )
+
+        # ---------------------------------- pembayaran otomatis TOKOSHOPP
+        print("\n[12j] Pembayaran QRIS otomatis TOKOSHOPP")
+        check(
+            "adm:tks:add" in _markup_callbacks(admin_kb.tokoshopp_menu(True))
+            and hasattr(jobs_service, "tokoshopp_sync_job"),
+            "admin bisa mengaktifkan metode TOKOSHOPP & job sinkron terdaftar",
+        )
+        tks_methods_kb = _markup_callbacks(
+            menus.payment_methods(
+                1,
+                [
+                    {"id": 2, "kind": "tokoshopp", "label": "QRIS Otomatis (TOKOSHOPP)"},
+                    {"id": 3, "kind": "bank", "label": "Transfer BCA"},
+                ],
+            )
+        )
+        check(
+            "pm:1:2" in tks_methods_kb and "pm:1:3" in tks_methods_kb,
+            "TOKOSHOPP masuk kelompok pembayaran otomatis, bank tetap manual",
+        )
+
+        tks_db = Database(str(Path(tmp) / "tokoshopp_flow.db"))
+        await tks_db.connect()
+        await tks_db.set_setting(
+            "tokoshopp_api_key", secretbox.seal("tksKey12345678")
+        )
+        tks_png = (
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNg"
+            "AAAAAgABVKJPXwAAAABJRU5ErkJggg=="
+        )
+
+        async def _fake_tks_run(settings, method, *args, **kwargs):
+            if method == "create_payment":
+                return QrisTransaction(
+                    transaction_id="TRX-SC",
+                    total=25_000,
+                    qr_image=tks_png,
+                    expires_at=utc_iso(helpers.now_utc() + timedelta(minutes=5)),
+                )
+            return PaymentStatus(transaction_id="TRX-SC", status="pending")
+
+        _original_tks_run = tokoshopp_flow_service._run
+        tokoshopp_flow_service._run = _fake_tks_run
+        tks_order = {
+            "id": 1,
+            "invoice": "INV-TKS-1",
+            "total_price": 25_000,
+            "service_name": "Tes",
+            "payment_deadline": utc_iso(helpers.now_utc() + timedelta(minutes=30)),
+        }
+        try:
+            tks_row = await tokoshopp_flow_service.ensure_transaction(
+                tks_db,
+                "smm",
+                tks_order,
+                await tks_db.get_settings(),
+                {"id": 2, "label": "QRIS Otomatis (TOKOSHOPP)"},
+            )
+            tks_text = tokoshopp_flow_service.payment_text(tks_order, tks_row, "Toko")
+            tks_ok, tks_message, _ = await tokoshopp_flow_service.check_and_settle(
+                None, tks_db, await tks_db.get_settings(), "smm", 1
+            )
+        finally:
+            tokoshopp_flow_service._run = _original_tks_run
+        check(
+            tks_row["transaction_id"] == "TRX-SC"
+            and tks_row["status"] == "pending"
+            and tks_row["pay_amount"] == 25_000
+            and "TRX-SC" in tks_text
+            and "25.000" in tks_text
+            and not tks_ok
+            and "belum terdeteksi" in tks_message.lower(),
+            "QRIS TOKOSHOPP tersimpan, nominal & kartu benar, status dicek",
+        )
+        await tks_db.close()
 
         # -------------------------------------- notifikasi panjang & throttle
         print("\n[13] Notifikasi panjang & throttle per chat")

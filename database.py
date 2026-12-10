@@ -168,6 +168,31 @@ CREATE TABLE IF NOT EXISTS atlantic_methods (
     UNIQUE (metode, type)
 );
 
+-- Transaksi QRIS otomatis TOKOSHOPP. Satu pesanan hanya punya satu baris;
+-- transaksi baru menimpa baris lama agar tidak ada dua QR aktif sekaligus.
+CREATE TABLE IF NOT EXISTS tokoshopp_orders (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_kind     TEXT NOT NULL DEFAULT 'smm',
+    order_id       INTEGER NOT NULL,
+    transaction_id TEXT NOT NULL UNIQUE,
+    gateway_order_id TEXT,
+    base_amount    INTEGER NOT NULL DEFAULT 0,
+    pay_amount     INTEGER NOT NULL DEFAULT 0,
+    qr_image       TEXT,
+    status         TEXT NOT NULL DEFAULT 'pending',
+    gateway_status TEXT NOT NULL DEFAULT 'pending',
+    method_id      INTEGER,
+    method_label   TEXT NOT NULL DEFAULT '',
+    expires_at     TEXT,
+    paid_at        TEXT,
+    created_at     TEXT NOT NULL,
+    updated_at     TEXT NOT NULL,
+    UNIQUE (order_kind, order_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_tokoshopp_orders_status
+    ON tokoshopp_orders(status);
+
 -- Log webhook Atlantic. ``fingerprint`` mencegah event status yang sama
 -- diproses dua kali, tetapi status berikutnya (processing -> success) tetap
 -- diterima karena fingerprint berbeda. Isi payload disimpan tanpa API key.

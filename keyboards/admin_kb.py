@@ -515,6 +515,10 @@ def tokoshopp_menu(configured: bool = False) -> InlineKeyboardMarkup:
         [btn("🔑 Simpan / Perbarui API Key", "adm:tks:key", style="primary")],
         [btn("🧪 Tes Koneksi API", "adm:tks:test", style="success")],
     ]
+    if configured:
+        rows.append(
+            [btn("➕ Aktifkan Metode QRIS", "adm:tks:add", style="success")]
+        )
     if not configured:
         rows.insert(
             0, [btn("📖 Cara Mendapatkan API Key", "adm:tks:cara", style="primary")]

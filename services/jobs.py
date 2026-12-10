@@ -13,6 +13,7 @@ from services import (
     nokos as nokos_service,
     orders,
     atlantic as atlantic_service,
+    tokoshopp_flow as tokoshopp_service,
     receipts,
 )
 from utils.helpers import utc_iso
@@ -27,6 +28,8 @@ SYNC_BATCH = 20
 STUCK_INTERVAL = 120
 # QRIS otomatis diperiksa cepat agar pesanan lunas langsung diproses.
 ATLANTIC_INTERVAL = 30
+# QRIS TOKOSHOPP hanya berlaku 5 menit, jadi diperiksa lebih sering.
+TOKOSHOPP_INTERVAL = 20
 # Daftar metode deposit diambil ulang tiap 30 menit agar batas & biaya terbaru.
 ATLANTIC_METHODS_INTERVAL = 1800
 
@@ -87,6 +90,18 @@ async def atlantic_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
             logger.info("%s pembayaran QRIS otomatis diverifikasi.", settled)
     except Exception:  # noqa: BLE001 - job tidak boleh mematikan bot
         logger.exception("Job sinkronisasi Atlantic gagal.")
+
+
+async def tokoshopp_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Verifikasi otomatis QRIS TOKOSHOPP yang masih menunggu pembayaran."""
+
+    db = context.application.bot_data["db"]
+    try:
+        settled = await tokoshopp_service.poll_pending(context.bot, db)
+        if settled:
+            logger.info("%s pembayaran QRIS TOKOSHOPP terverifikasi.", settled)
+    except Exception:  # noqa: BLE001 - job tidak boleh mematikan bot
+        logger.exception("Job sinkronisasi TOKOSHOPP gagal.")
 
 
 async def atlantic_methods_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -202,6 +217,12 @@ def setup_jobs(application, sync_interval: int = 300) -> None:
     )
     job_queue.run_repeating(
         atlantic_sync_job, interval=ATLANTIC_INTERVAL, first=40, name="atlantic_sync"
+    )
+    job_queue.run_repeating(
+        tokoshopp_sync_job,
+        interval=TOKOSHOPP_INTERVAL,
+        first=50,
+        name="tokoshopp_sync",
     )
     job_queue.run_repeating(
         atlantic_methods_job,
