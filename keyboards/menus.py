@@ -114,7 +114,10 @@ def main_menu(is_admin_user: bool = False) -> InlineKeyboardMarkup:
             primary("🔎 Cek Pesanan", "m:check"),
         ],
         [
+            success("⚡ Pulsa & PLN", "ppb:home"),
             primary("📱 Nokos", "nks:home"),
+        ],
+        [
             primary("🧾 Riwayat", "m:hist"),
             primary("📖 Panduan", "m:guide"),
         ],

@@ -62,6 +62,24 @@ def service_unit_price(service: Mapping[str, Any], settings: Mapping[str, Any]) 
     return price.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
+def is_ppob(service: Mapping[str, Any]) -> bool:
+    """True bila layanan adalah produk PPOB (harga per item, bukan per 1.000)."""
+
+    return str(service.get("provider_adapter") or "") == "atlantic_ppob"
+
+
+def ppob_total(
+    cost: Any, service: Mapping[str, Any], settings: Mapping[str, Any]
+) -> int:
+    """Harga jual satu produk PPOB: modal + markup, dibulatkan ke atas."""
+
+    percent, fixed = effective_markup(service, settings)
+    price = to_decimal(cost) * (ONE + percent / Decimal("100")) + fixed
+    if price < ZERO:
+        price = ZERO
+    return int(price.quantize(Decimal("1"), rounding=ROUND_CEILING))
+
+
 def order_total(unit_price: Any, quantity: int) -> int:
     """Total bayar dalam rupiah, dibulatkan KE ATAS agar tidak merugikan penjual."""
 

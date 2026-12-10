@@ -27,6 +27,7 @@ from services import (
     orders as order_service,
     atlantic as atlantic_service,
     atlantic_webhook as atlantic_webhook_service,
+    ppob as ppob_service,
     pricing,
     receipts,
 )
@@ -180,7 +181,13 @@ async def create_qris_method(db) -> "tuple[int, bool]":
     )
     return method_id, True
 
-PROVIDER_ADAPTERS = ("standard", "perfectpanel", "pusatpanel", "custom")
+PROVIDER_ADAPTERS = (
+    "standard",
+    "perfectpanel",
+    "pusatpanel",
+    "custom",
+    "atlantic_ppob",
+)
 
 
 def _detect_adapter(url: str) -> str:
@@ -2405,6 +2412,35 @@ async def _route(
                 "<code>Asia/Makassar</code> (WITA), atau "
                 "<code>Asia/Jayapura</code> (WIT).\n"
                 "Ketik <code>-</code> untuk kembali ke WIB.",
+                admin_kb.back_admin("adm:pk", "⬅️ Payment Gateway"),
+            )
+            return
+        if action == "ppob":
+            settings = await db.get_settings()
+            try:
+                stats = await ppob_service.sync_catalog(db, settings)
+            except (atlantic_service.AtlanticError, ProviderError) as exc:
+                await helpers.render(
+                    update.callback_query,
+                    "❌ <b>Sinkron produk PPOB gagal</b>\n\n"
+                    + esc(getattr(exc, "message", str(exc))),
+                    admin_kb.back_admin("adm:pk", "⬅️ Payment Gateway"),
+                )
+                return
+            await db.audit(
+                uid,
+                "atlantic_ppob_sync",
+                f"total={stats.get('total')} baru={stats.get('created')} "
+                f"nonaktif={stats.get('deactivated')}",
+            )
+            await helpers.render(
+                update.callback_query,
+                "🛒 <b>Produk PPOB Disimpan</b>\n\n"
+                f"Total produk: <b>{int(stats.get('total') or 0)}</b>\n"
+                f"Baru: {int(stats.get('created') or 0)}\n"
+                f"Diperbarui: {int(stats.get('updated') or 0)}\n"
+                f"Dinonaktifkan: {int(stats.get('deactivated') or 0)}\n\n"
+                "Produk tampil di menu pelanggan <b>⚡ Pulsa & PLN</b>.",
                 admin_kb.back_admin("adm:pk", "⬅️ Payment Gateway"),
             )
             return

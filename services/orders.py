@@ -176,9 +176,16 @@ async def create_order(
 ) -> "dict[str, Any]":
     """Buat invoice baru (belum dibayar) dan kembalikan baris pesanan."""
 
-    unit_price = pricing.service_unit_price(service, settings)
-    total = pricing.order_total(unit_price, quantity)
-    cost = pricing.provider_cost(service["provider_rate"], quantity)
+    if pricing.is_ppob(service):
+        # Produk PPOB dijual per item; satu pesanan selalu 1 produk.
+        quantity = 1
+        cost = pricing.provider_cost(service["provider_rate"], 1)
+        total = pricing.ppob_total(cost, service, settings)
+        unit_price: Any = total
+    else:
+        unit_price = pricing.service_unit_price(service, settings)
+        total = pricing.order_total(unit_price, quantity)
+        cost = pricing.provider_cost(service["provider_rate"], quantity)
     timeout_minutes = mutations.expire_minutes(settings)
     bank = mutations.bank_config(settings)
     now = utc_iso()
@@ -967,7 +974,10 @@ async def submit_to_provider(bot: Bot, db: Database, order_id: int) -> "tuple[bo
     adapter = get_adapter(provider)
     try:
         result = await adapter.create_order(
-            order["provider_service_id"], order["target"], int(order["quantity"])
+            order["provider_service_id"],
+            order["target"],
+            int(order["quantity"]),
+            reff_id=str(order["invoice"]),
         )
     except ProviderError as exc:
         logger.warning("Kirim pesanan %s gagal: %s", order["invoice"], exc)
@@ -1191,6 +1201,14 @@ async def refresh_status(bot: Bot, db: Database, order_id: int) -> "tuple[bool, 
         details.append(f"Start: {result['start_count']}")
     if result.get("remains") is not None:
         details.append(f"Sisa: {result['remains']}")
+    sn = str(result.get("sn") or "").strip()
+    if sn:
+        details.append(f"SN: {sn}")
+        if sn != str(order.get("provider_sn") or ""):
+            await db.execute(
+                "UPDATE orders SET provider_sn = ?, updated_at = ? WHERE id = ?",
+                (sn, utc_iso(), order_id),
+            )
     note = " | ".join(str(item) for item in details) or None
 
     if new_status != order["order_status"]:

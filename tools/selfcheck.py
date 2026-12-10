@@ -41,6 +41,7 @@ from services import (  # noqa: E402
     orders as order_service,
     atlantic as atlantic_service,
     atlantic_webhook as atlantic_webhook_service,
+    ppob as ppob_service,
     pricing,
     receipts,
     smm_api,
@@ -450,7 +451,7 @@ class FakeProviderAdapter:
     def __init__(self, provider, timeout=None) -> None:
         self.provider = provider
 
-    async def create_order(self, service_id, link, quantity):
+    async def create_order(self, service_id, link, quantity, reff_id=""):
         FakeProviderAdapter.calls.append((service_id, link, quantity))
         return {"order_id": "PRV-1001", "status": "pending", "raw": {}}
 
@@ -1570,6 +1571,79 @@ async def run() -> None:
             atlantic_service._expiry_stamp("2999-01-01 00:00:00", {})
             == "2998-12-31T17:00:00+00:00",
             "batas waktu QRIS Atlantic digeser 7 jam ke UTC saat disimpan",
+        )
+        ppob_item = ppob_service.service_payload(
+            {
+                "code": "PLN50",
+                "name": "PLN 50.000",
+                "price": "50113",
+                "category": "PLN",
+                "note": "masukkan nomor meter",
+            }
+        ) or {}
+        check(
+            ppob_item.get("provider_rate") == "50113000"
+            and ppob_item.get("min_order") == 1
+            and ppob_item.get("max_order") == 1
+            and ppob_item.get("provider_service_id") == "PLN50",
+            "produk PPOB menyimpan rate per 1.000 agar harga per item benar",
+        )
+        check(
+            pricing.ppob_total(
+                50113,
+                {"provider_adapter": "atlantic_ppob"},
+                {"markup_percent": "10", "markup_fixed": "0"},
+            )
+            == 55125,
+            "harga jual PPOB = modal + markup per item (bukan per 1.000)",
+        )
+        check(
+            ppob_service.status_from_atlantic("success") == "completed"
+            and ppob_service.status_from_atlantic("pending") == "pending"
+            and ppob_service.status_from_atlantic("failed") == "failed",
+            "status transaksi prabayar Atlantic dipetakan ke status pesanan bot",
+        )
+        ppob_adapter = smm_api.get_adapter(
+            {
+                "adapter": "atlantic_ppob",
+                "api_url": "https://atlantich2h.com",
+                "api_key": "kunci-uji",
+            }
+        )
+        check(
+            isinstance(ppob_adapter, ppob_service.AtlanticPPOBAdapter)
+            and ppob_adapter.adapter_name == "atlantic_ppob",
+            "adapter PPOB Atlantic terdaftar di get_adapter",
+        )
+        async with db.transaction() as conn:
+            cursor = await conn.execute(
+                "INSERT INTO providers(name, api_url, api_key, adapter, is_active, "
+                "created_at) VALUES('Atlantic PPOB', 'https://atlantich2h.com', "
+                "'kunci-uji', 'atlantic_ppob', 1, ?)",
+                (utc_iso(),),
+            )
+            ppob_provider = int(cursor.lastrowid)
+            await cursor.close()
+            cursor = await conn.execute(
+                "INSERT INTO categories(provider_id, name, created_at) "
+                "VALUES(?, 'PPOB Uji', ?)",
+                (ppob_provider, utc_iso()),
+            )
+            ppob_category = int(cursor.lastrowid)
+            await cursor.close()
+            await conn.execute(
+                "INSERT INTO services(provider_id, category_id, "
+                "provider_service_id, name, provider_rate, updated_at) "
+                "VALUES(?, ?, 'PLN50', 'PLN 50.000', '50113000', ?)",
+                (ppob_provider, ppob_category, utc_iso()),
+            )
+        smm_categories = {str(row["name"]) for row in await catalog.list_categories(db)}
+        ppob_categories = await ppob_service.list_categories(db)
+        check(
+            "PPOB Uji" not in smm_categories
+            and [row["name"] for row in ppob_categories] == ["PPOB Uji"]
+            and int(ppob_categories[0]["total"]) == 1,
+            "produk PPOB tidak tercampur katalog SMM & tampil di menu PPOB",
         )
         pk_db = Database(str(Path(tmp) / "atlantic.db"))
         await pk_db.connect()
@@ -3082,7 +3156,7 @@ async def run() -> None:
             calls: "list[tuple]" = []
             hook = None
 
-            async def create_order(self, service_id, link, quantity):
+            async def create_order(self, service_id, link, quantity, reff_id=""):
                 FakeLateProviderAdapter.calls.append((service_id, link, quantity))
                 if FakeLateProviderAdapter.hook is not None:
                     await FakeLateProviderAdapter.hook()

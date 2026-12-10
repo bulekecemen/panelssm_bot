@@ -30,7 +30,7 @@ from config import (
 )
 from admin import admin_entry, cb_admin
 from database import open_database
-from handlers import common, nokos as nokos_handlers, user as user_handlers
+from handlers import common, nokos as nokos_handlers, ppob as ppob_handlers, user as user_handlers
 from services import chatlog, receipts as receipts_service
 from services.jobs import setup_jobs
 from utils.logger import setup_logging
@@ -42,6 +42,7 @@ COMMANDS = [
     BotCommand("menu", "Buka menu utama"),
     BotCommand("search", "Cari layanan"),
     BotCommand("nokos", "Nokos / nomor virtual"),
+    BotCommand("ppob", "Pulsa, PLN & voucher"),
     BotCommand("panduan", "Panduan pembelian"),
     BotCommand("id", "Lihat Telegram ID saya"),
     BotCommand("cancel", "Batalkan proses berjalan"),
@@ -126,6 +127,9 @@ def register_handlers(application: Application) -> None:
     application.add_handler(CommandHandler(["panduan", "help"], user_handlers.guide_command))
     application.add_handler(CommandHandler("search", user_handlers.search_command))
     application.add_handler(CommandHandler("nokos", nokos_handlers.nokos_command))
+    application.add_handler(
+        CommandHandler(["ppob", "pulsa"], ppob_handlers.ppob_command)
+    )
     application.add_handler(CommandHandler("admin", admin_entry))
     application.add_handler(CommandHandler("id", common.id_command))
     application.add_handler(CommandHandler("cancel", common.cancel))
@@ -134,6 +138,9 @@ def register_handlers(application: Application) -> None:
     )
     application.add_handler(
         CallbackQueryHandler(nokos_handlers.cb_nokos, pattern=r"^nks:")
+    )
+    application.add_handler(
+        CallbackQueryHandler(ppob_handlers.cb_ppob, pattern=r"^ppb:")
     )
     application.add_handler(
         CallbackQueryHandler(user_handlers.cb_menu, pattern=r"^m:")

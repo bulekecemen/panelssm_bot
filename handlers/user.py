@@ -1602,6 +1602,8 @@ def order_detail_text(
         lines.append(f"Dibayar Pada: {fmt_dt(order['paid_at'])}")
     if order.get("provider_order_id"):
         lines.append(f"ID Pesanan: <code>{esc(order['provider_order_id'])}</code>")
+    if order.get("provider_sn"):
+        lines.append(f"SN: <code>{esc(order['provider_sn'])}</code>")
     if order.get("admin_note"):
         lines.append(f"Catatan Admin: {helpers.clip_html(order['admin_note'], 200)}")
     if has_proof:

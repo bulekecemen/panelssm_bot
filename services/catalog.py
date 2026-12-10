@@ -16,7 +16,8 @@ SELECT s.*,
        c.name                 AS category_name,
        c.markup_percent       AS category_markup_percent,
        c.markup_fixed         AS category_markup_fixed,
-       p.name                 AS provider_name
+       p.name                 AS provider_name,
+       p.adapter              AS provider_adapter
 FROM services s
 JOIN categories c ON c.id = s.category_id
 JOIN providers  p ON p.id = s.provider_id
@@ -161,7 +162,7 @@ async def list_categories(db: Database) -> "list[dict[str, Any]]":
         FROM categories c
         JOIN services  s ON s.category_id = c.id AND s.is_active = 1
         JOIN providers p ON p.id = c.provider_id AND p.is_active = 1
-        WHERE c.is_active = 1
+        WHERE c.is_active = 1 AND p.adapter <> 'atlantic_ppob'
         GROUP BY c.id
         ORDER BY c.sort_order ASC, c.name COLLATE NOCASE ASC
         """
@@ -174,6 +175,7 @@ async def services_in_category(db: Database, category_id: int) -> "list[dict[str
         + """
         WHERE s.category_id = ? AND s.is_active = 1
           AND c.is_active = 1 AND p.is_active = 1
+          AND p.adapter <> 'atlantic_ppob'
         ORDER BY s.name COLLATE NOCASE ASC
         """,
         (category_id,),
@@ -200,7 +202,7 @@ async def platform_categories(db: Database, keyword: str) -> "list[dict[str, Any
         FROM categories c
         JOIN services  s ON s.category_id = c.id AND s.is_active = 1
         JOIN providers p ON p.id = c.provider_id AND p.is_active = 1
-        WHERE c.is_active = 1
+        WHERE c.is_active = 1 AND p.adapter <> 'atlantic_ppob'
           AND (LOWER(c.name) LIKE ? OR LOWER(s.name) LIKE ?)
         GROUP BY c.id
         ORDER BY c.name COLLATE NOCASE ASC
@@ -217,6 +219,7 @@ async def platform_services(db: Database, keyword: str) -> "list[dict[str, Any]]
         SERVICE_SELECT
         + """
         WHERE s.is_active = 1 AND c.is_active = 1 AND p.is_active = 1
+          AND p.adapter <> 'atlantic_ppob'
           AND (LOWER(c.name) LIKE ? OR LOWER(s.name) LIKE ?)
         ORDER BY c.name COLLATE NOCASE ASC, s.name COLLATE NOCASE ASC
         """,
@@ -241,6 +244,7 @@ async def get_service(db: Database, service_id: int) -> "dict[str, Any] | None":
         SERVICE_SELECT
         + """
         WHERE s.id = ? AND s.is_active = 1 AND c.is_active = 1 AND p.is_active = 1
+          AND p.adapter <> 'atlantic_ppob'
         """,
         (service_id,),
     )
@@ -254,6 +258,7 @@ async def search_services(
         SERVICE_SELECT
         + """
         WHERE s.is_active = 1 AND c.is_active = 1 AND p.is_active = 1
+          AND p.adapter <> 'atlantic_ppob'
           AND (s.name LIKE ? OR s.provider_service_id LIKE ? OR c.name LIKE ?)
         ORDER BY s.name COLLATE NOCASE ASC
         LIMIT ?

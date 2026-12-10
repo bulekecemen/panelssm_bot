@@ -525,6 +525,7 @@ def atlantic_menu(configured: bool, enabled: bool = True) -> InlineKeyboardMarku
         rows.append([btn("▶️ Aktifkan Gateway", "adm:pk:on", style="success")])
     rows.append([btn("🔗 Ubah Base URL", "adm:pk:url", style="primary")])
     rows.append([btn("🕒 Zona Waktu Gateway", "adm:pk:tz", style="primary")])
+    rows.append([btn("🛒 Sinkron Produk PPOB", "adm:pk:ppob", style="success")])
     rows.append([btn("📱 Tambah QRIS Otomatis", "adm:pm:pkadd", style="success")])
     if not configured:
         rows.insert(

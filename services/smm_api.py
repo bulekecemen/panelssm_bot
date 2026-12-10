@@ -263,7 +263,11 @@ class SMMAdapter:
 
     # ----------------------------------------------------------------- order
     async def create_order(
-        self, provider_service_id: str, link: str, quantity: int
+        self,
+        provider_service_id: str,
+        link: str,
+        quantity: int,
+        reff_id: str = "",
     ) -> "dict[str, Any]":
         data = await self._request(
             "add",
@@ -437,7 +441,11 @@ class PusatPanelAdapter(SMMAdapter):
 
     # ----------------------------------------------------------------- order
     async def create_order(
-        self, provider_service_id: str, link: str, quantity: int
+        self,
+        provider_service_id: str,
+        link: str,
+        quantity: int,
+        reff_id: str = "",
     ) -> "dict[str, Any]":
         data = await self._call(
             "order",
@@ -507,6 +515,11 @@ ADAPTERS: "dict[str, type[SMMAdapter]]" = {
 
 def get_adapter(provider: Mapping[str, Any]) -> SMMAdapter:
     name = str(provider.get("adapter") or "standard").strip().lower()
+    if name == "atlantic_ppob":
+        # Import di dalam fungsi agar services.ppob bebas mengimpor SMMAdapter.
+        from services.ppob import AtlanticPPOBAdapter
+
+        return AtlanticPPOBAdapter(provider)
     adapter_class = ADAPTERS.get(name, SMMAdapter)
     return adapter_class(provider)
 

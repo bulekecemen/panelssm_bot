@@ -631,6 +631,13 @@ Catatan:
   `Asia/Makassar` atau `Asia/Jayapura`; `-` mengembalikan ke bawaan). Bisa juga
   lewat `ATLANTIC_TIMEZONE` di `.env`. Waktu yang sudah memuat zona sendiri
   tidak diubah.
+- Produk **PPOB prabayar** (pulsa, PLN, voucher) memakai API Atlantic yang sama.
+  Admin menekan **🛒 Sinkron Produk PPOB** di menu Atlantic untuk mengambil price
+  list `prabayar` dan menyimpannya sebagai katalog. Pelanggan membuka
+  **⚡ Pulsa & PLN** atau `/ppob`, memilih produk, lalu mengirim nomor tujuan.
+  Pesanan memakai invoice dan pembayaran yang sama; setelah lunas, bot memanggil
+  `/transaksi/create` dengan `reff_id` = nomor invoice agar idempoten. Status
+  dan SN diambil dari `/transaksi/status` dan webhook prabayar.
 - Generate API key tidak perlu mengedit file: semua pengaturan gateway ada di
   **⚙️ Pengaturan Payment Gateway**. Bot menolak membuat QRIS baru saat gateway
   dinonaktifkan, tetapi transaksi yang sudah lunas tetap diproses.
