@@ -112,12 +112,62 @@
         },
         {
             "name": "Batas Bayar (menit)",
-            "description": "Invoice kedaluwarsa setelah sekian menit.",
-            "env_variable": "PAYMENT_TIMEOUT_MINUTES",
-            "default_value": "120",
+            "description": "Masa berlaku invoice setelah nominal berkode dibuat. Isi 5 - 1440 menit.",
+            "env_variable": "PAYMENT_EXPIRE_MINUTES",
+            "default_value": "30",
             "user_viewable": true,
             "user_editable": true,
-            "rules": "required|integer|min:1",
+            "rules": "required|integer|min:5|max:1440",
+            "field_type": "text"
+        },
+        {
+            "name": "Kode Unik Min",
+            "description": "Batas bawah kode unik yang ditambahkan ke total belanja (100 - 999).",
+            "env_variable": "UNIQUE_CODE_MIN",
+            "default_value": "100",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|integer|min:1|max:999",
+            "field_type": "text"
+        },
+        {
+            "name": "Kode Unik Max",
+            "description": "Batas atas kode unik yang ditambahkan ke total belanja (100 - 999).",
+            "env_variable": "UNIQUE_CODE_MAX",
+            "default_value": "999",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|integer|min:1|max:999",
+            "field_type": "text"
+        },
+        {
+            "name": "Nama Bank",
+            "description": "Bank tujuan transfer manual, contoh BCA. Bisa diubah dari Menu Admin.",
+            "env_variable": "BANK_NAME",
+            "default_value": "BCA",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string",
+            "field_type": "text"
+        },
+        {
+            "name": "Nomor Rekening",
+            "description": "Nomor rekening tujuan transfer. Kosong = pelanggan melihat rekening kosong, jadi isi sebelum jualan.",
+            "env_variable": "BANK_ACCOUNT_NUMBER",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string",
+            "field_type": "text"
+        },
+        {
+            "name": "Nama Pemilik Rekening",
+            "description": "Nama pemilik rekening sesuai buku tabungan.",
+            "env_variable": "BANK_ACCOUNT_HOLDER",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string",
             "field_type": "text"
         },
         {
