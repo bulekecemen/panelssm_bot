@@ -4,7 +4,7 @@ Panduan ini memasang **Pterodactyl Panel 1.x (stabil)** dan **Wings** di VPS Ubu
 
 - Panel = website pengatur server.
 - Wings = penjalan server (bot Anda jalan di sini).
-- Bot memakai **long polling**, jadi tidak butuh port atau domain sendiri.
+- Bot memakai **long polling** secara bawaan, jadi tidak butuh port atau domain sendiri. Mode webhook opsional, lihat bagian 12.1.
 
 Contoh domain yang dipakai di sini:
 
@@ -477,7 +477,87 @@ Lalu di Telegram:
    - **Pengaturan Bot**: nama toko, banner, animasi.
 4. Uji dengan satu pesanan kecil.
 
-Bot tidak butuh domain. Cukup koneksi keluar ke internet.
+Bawaan bot memakai **long polling**. Bot cukup punya koneksi keluar ke internet, tanpa domain dan tanpa port terbuka.
+
+Kalau ingin bot memakai **webhook**, lanjut ke bagian 12.1. Kalau tidak, langsung ke bagian 13.
+
+---
+
+## 12.1 Mode webhook (opsional)
+
+Webhook berarti Telegram mengirim pesan ke URL bot Anda, bukan bot yang bertanya ke Telegram. Bot ini sudah mendukung keduanya. Mode dipilih otomatis dari isi `WEBHOOK_URL`:
+
+- `WEBHOOK_URL` kosong → long polling.
+- `WEBHOOK_URL` terisi → webhook.
+
+Webhook butuh 3 hal: port yang bisa diakses dari internet, domain, dan HTTPS.
+
+### Langkah 1 — Buka port di server bot
+
+1. Buka server bot di panel → tab **Network**.
+2. Tambahkan **Allocation** (port). Catat port host, misal `25570`.
+3. Port container `8443` dipetakan ke port host itu. Di panel, isi allocation `0.0.0.0:25570` dan catat pasangannya.
+
+### Langkah 2 — Pasang nginx dan HTTPS di VPS
+
+Di VPS panel (atau VPS lain yang punya domain), buat file `/etc/nginx/sites-available/bot`:
+
+```nginx
+server {
+    listen 80;
+    server_name bot.domainanda.com;
+
+    location / {
+        proxy_pass http://127.0.0.1:25570;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+Ganti `25570` dengan port host dari langkah 1. Lalu:
+
+```bash
+ln -s /etc/nginx/sites-available/bot /etc/nginx/sites-enabled/bot
+nginx -t && systemctl reload nginx
+certbot --nginx -d bot.domainanda.com
+```
+
+Arahkan A record `bot.domainanda.com` ke IP VPS lebih dulu.
+
+### Langkah 3 — Isi variabel di tab Startup
+
+| Variabel | Nilai |
+|---|---|
+| Mode Webhook | `https://bot.domainanda.com` |
+| Port Webhook | `8443` |
+| Path Webhook | `webhook` |
+| Secret Webhook | hasil `openssl rand -hex 32` |
+
+Restart server. Console akan menampilkan `Memulai webhook Telegram di https://bot.domainanda.com…`.
+
+### Langkah 4 — Cek
+
+```bash
+curl -s "https://api.telegram.org/bot<TOKEN>/getWebhookInfo"
+```
+
+Hasil yang benar: `"url": "https://bot.domainanda.com/webhook"` dan `"last_error_message"` tidak ada.
+
+### Kembali ke polling
+
+Kosongkan **Mode Webhook**, lalu restart. Bot menghapus webhook lama sendiri, jadi tidak ada error `409 Conflict`.
+
+### Kalau webhook gagal
+
+| Gejala | Solusi |
+|---|---|
+| `last_error_message: 502` | Bot tidak menerima koneksi. Cek port host di panel dan `proxy_pass` di nginx. |
+| `last_error_message: 404` | `Path Webhook` tidak sama dengan `location` di nginx. |
+| Webhook benar, bot diam | `WEBHOOK_SECRET` di Startup berbeda dengan yang dipakai saat webhook dipasang. Kosongkan secret atau restart bot. |
+| `409 Conflict` | Masih ada instance bot lain dengan token sama. Hentikan. |
 
 ---
 

@@ -7,7 +7,7 @@
     "exported_at": "2026-12-07T00:00:00+00:00",
     "name": "PENELSSMSTORE - Bot Telegram SMM Panel",
     "author": "bulekecemen@users.noreply.github.com",
-    "description": "Egg Python untuk bot Telegram PENELSSMSTORE (jual layanan SMM, pembayaran manual + verifikasi admin, API SMM).\r\n\r\nBot berjalan dengan long polling, jadi tidak butuh port/domain.\r\nToken dan pengaturan dibaca dari variabel di tab Startup (setara isi .env).\r\nData SQLite, log, dan backup tersimpan di folder server sehingga aman saat restart.",
+    "description": "Egg Python untuk bot Telegram PENELSSMSTORE (jual layanan SMM, pembayaran manual + verifikasi admin, API SMM).\r\n\r\nBawaan: long polling, jadi tidak butuh port/domain. Mode webhook bisa diaktifkan dari tab Startup (isi Mode Webhook).\r\nToken dan pengaturan dibaca dari variabel di tab Startup (setara isi .env).\r\nData SQLite, log, dan backup tersimpan di folder server sehingga aman saat restart.",
     "features": null,
     "docker_images": {
         "Python 3.12": "ghcr.io/parkervcp/yolks:python_3.12",
@@ -208,6 +208,46 @@
             "user_viewable": true,
             "user_editable": true,
             "rules": "required|boolean",
+            "field_type": "text"
+        },
+        {
+            "name": "Mode Webhook",
+            "description": "Kosong = long polling (bawaan). Isi URL https publik, contoh https://bot.domainanda.com, untuk menerima update lewat webhook. Port Webhook harus bisa diakses dari internet.",
+            "env_variable": "WEBHOOK_URL",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string",
+            "field_type": "text"
+        },
+        {
+            "name": "Port Webhook",
+            "description": "Port dalam container yang dipakai bot saat mode webhook. Harus sama dengan port allocation server dan port di nginx.",
+            "env_variable": "WEBHOOK_PORT",
+            "default_value": "8443",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|integer|min:1024|max:65535",
+            "field_type": "text"
+        },
+        {
+            "name": "Path Webhook",
+            "description": "Alamat path setelah domain. Bawaan: webhook (menjadi https://domain/webhook).",
+            "env_variable": "WEBHOOK_PATH",
+            "default_value": "webhook",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string",
+            "field_type": "text"
+        },
+        {
+            "name": "Secret Webhook",
+            "description": "Nilai acak panjang (contoh hasil openssl rand -hex 32). Kosong = endpoint webhook tidak dijaga secret.",
+            "env_variable": "WEBHOOK_SECRET",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string",
             "field_type": "text"
         }
     ]
