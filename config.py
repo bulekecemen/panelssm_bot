@@ -96,6 +96,27 @@ DEFAULT_MARKUP_FIXED: str = _clean(os.getenv("DEFAULT_MARKUP_FIXED"), "0")
 # Kosong = otomatis memakai assets/banner.jpg bila file-nya ada.
 MENU_BANNER: str = _clean(os.getenv("MENU_BANNER"))
 
+# Animasi bot (GIF, animated sticker, confetti). Media utama diatur admin dari
+# Menu Admin → Pengaturan Bot → 🎬 Animasi. Nilai environment hanya cadangan
+# agar hosting bisa mengisi tanpa panel.
+ANIMATIONS_ENABLED: bool = _clean(os.getenv("ANIMATIONS_ENABLED"), "1") == "1"
+ANIMATIONS_COOLDOWN: int = _env_int("ANIMATIONS_COOLDOWN_SECONDS", 10)
+ANIMATION_EVENTS: tuple[str, ...] = (
+    "welcome",
+    "loading",
+    "catalog",
+    "processing",
+    "verifying",
+    "success",
+    "failed",
+    "celebration",
+)
+ANIMATION_FALLBACKS: dict[str, str] = {
+    f"{event}:{kind}": _clean(os.getenv(f"ANIM_{event.upper()}_{kind.upper()}"))
+    for event in ANIMATION_EVENTS
+    for kind in ("gif", "sticker")
+}
+
 # Layanan Nokos (nomor virtual) memakai API penyedia nomor virtual.
 # API key bisa juga diisi dari Menu Admin; nilai di .env menjadi cadangan.
 FIVESIM_API_KEY: str = _clean(os.getenv("FIVESIM_API_KEY"))

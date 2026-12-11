@@ -638,9 +638,70 @@ def settings_menu() -> InlineKeyboardMarkup:
                     style="primary",
                 )
             ],
+            [btn("🎬 Animasi (GIF & Sticker)", "adm:set:anim", style="primary")],
             [btn("⬅️ Admin", "adm:home", style="primary")],
         ]
     )
+
+
+ANIMATION_ROW_LABELS = (
+    ("welcome", "Sambutan /start"),
+    ("loading", "Menyiapkan menu"),
+    ("catalog", "Membuka katalog"),
+    ("processing", "Pesanan diproses"),
+    ("verifying", "Memeriksa pembayaran"),
+    ("success", "Transaksi berhasil"),
+    ("failed", "Transaksi gagal"),
+    ("celebration", "Confetti perayaan"),
+)
+ANIMATION_STICKER_EVENTS = {
+    "welcome",
+    "loading",
+    "processing",
+    "success",
+    "failed",
+    "celebration",
+}
+
+
+def animations_menu(settings: "Mapping[str, Any] | None" = None) -> InlineKeyboardMarkup:
+    """Atur media GIF/sticker per event; status tampil di tombolnya."""
+
+    data = settings or {}
+    enabled = str(data.get("animations_enabled", "1")) != "0"
+    rows: "list[list[InlineKeyboardButton]]" = [
+        [
+            btn(
+                "🚫 Matikan Animasi" if enabled else "✅ Aktifkan Animasi",
+                "adm:set:anim:toggle",
+                style="danger" if enabled else "success",
+            )
+        ],
+        [btn("▶️ Tes Media Sambutan", "adm:set:anim:test")],
+    ]
+    for event, label in ANIMATION_ROW_LABELS:
+        gif_ready = bool(str(data.get(f"anim_{event}_gif") or "").strip())
+        row = [
+            btn(
+                f"{'✅' if gif_ready else '🎞️'} {label} GIF",
+                f"adm:set:anim:{event}:gif",
+                style="success" if gif_ready else "primary",
+            )
+        ]
+        if event in ANIMATION_STICKER_EVENTS:
+            sticker_ready = bool(
+                str(data.get(f"anim_{event}_sticker") or "").strip()
+            )
+            row.append(
+                btn(
+                    f"{'✅' if sticker_ready else '🎟️'} Sticker",
+                    f"adm:set:anim:{event}:sticker",
+                    style="success" if sticker_ready else "primary",
+                )
+            )
+        rows.append(row)
+    rows.append([btn("⬅️ Pengaturan", "adm:set", style="primary")])
+    return kb(rows)
 
 
 def bank_menu() -> InlineKeyboardMarkup:

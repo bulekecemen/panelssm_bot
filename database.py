@@ -466,6 +466,26 @@ DEFAULT_SETTINGS = {
     # Pesan sementara (konfirmasi/instruksi) dihapus otomatis setelah N detik.
     # 0 = jangan dihapus otomatis.
     "notice_autodelete_seconds": "45",
+    # Animasi bot (GIF, animated sticker, confetti). Kosong = tidak dikirim.
+    # Diisi admin dari Menu Admin → Pengaturan Bot → 🎬 Animasi.
+    "animations_enabled": "1",
+    "animations_cooldown_seconds": "10",
+    "anim_welcome_gif": "",
+    "anim_welcome_sticker": "",
+    "anim_loading_gif": "",
+    "anim_loading_sticker": "",
+    "anim_catalog_gif": "",
+    "anim_catalog_sticker": "",
+    "anim_processing_gif": "",
+    "anim_processing_sticker": "",
+    "anim_verifying_gif": "",
+    "anim_verifying_sticker": "",
+    "anim_success_gif": "",
+    "anim_success_sticker": "",
+    "anim_failed_gif": "",
+    "anim_failed_sticker": "",
+    "anim_celebration_gif": "",
+    "anim_celebration_sticker": "",
     # Rekening tujuan transfer & aturan kode unik (dapat diubah dari panel).
     "bank_name": BANK_NAME,
     "bank_account_number": BANK_ACCOUNT_NUMBER,

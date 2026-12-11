@@ -19,6 +19,7 @@ from config import BACKUP_DIR, is_admin
 from database import Database
 from keyboards import admin_kb
 from services import (
+    animations as animations_service,
     catalog,
     history as history_service,
     jobs as jobs_service,
@@ -56,6 +57,26 @@ ORDER_FILTERS = {
         (),
     ),
     "done": ("order_status IN ('completed','partial','canceled','failed')", ()),
+}
+
+ANIMATION_LABELS = {
+    "welcome": "Sambutan /start",
+    "loading": "Menyiapkan menu",
+    "catalog": "Membuka katalog",
+    "processing": "Pesanan diproses",
+    "verifying": "Memeriksa pembayaran",
+    "success": "Transaksi berhasil",
+    "failed": "Transaksi gagal",
+    "celebration": "Confetti perayaan",
+}
+
+ANIMATION_STICKERS = {
+    "welcome",
+    "loading",
+    "processing",
+    "success",
+    "failed",
+    "celebration",
 }
 
 SETTING_HINTS = {
@@ -1515,11 +1536,47 @@ async def _show_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         f"🔄 Interval Sinkron Status: <b>{esc(settings.get('status_sync_interval'))} detik</b>\n"
         f"⏱️ Auto Hapus Pesan: <b>"
         f"{helpers.auto_delete_seconds(settings) or 'Mati'}"
-        f"{' detik' if helpers.auto_delete_seconds(settings) else ''}</b>\n\n"
+        f"{' detik' if helpers.auto_delete_seconds(settings) else ''}</b>\n"
+        f"🎬 Animasi: <b>"
+        f"{'Aktif' if animations_service.is_enabled(settings) else 'Mati'}</b>\n\n"
         f"📝 Info Toko:\n<pre>{esc(helpers.clip(settings.get('store_info'), 400))}</pre>\n\n"
         f"📖 Panduan:\n<pre>{esc(helpers.clip(settings.get('guide_text'), 500))}</pre>"
     )
     await helpers.render(update.callback_query, text, admin_kb.settings_menu())
+
+
+async def _show_animations(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Media animasi: admin mengunggah GIF/sticker sendiri (tanpa file_id palsu)."""
+
+    db = get_db(context)
+    settings = await db.get_settings()
+    lines = [
+        "🎬 <b>Animasi Bot</b>",
+        "",
+        f"Status: <b>{'Aktif ✅' if animations_service.is_enabled(settings) else 'Mati 🚫'}</b>",
+        "",
+        "Tekan tombol GIF atau Sticker, lalu kirim medianya ke bot ini. "
+        "Boleh juga kirim URL https. Ketik <code>-</code> untuk mengosongkan.",
+        "",
+        "<b>Daftar media</b>",
+    ]
+    for event, label in ANIMATION_LABELS.items():
+        gif = animations_service.media_id(event, "gif", settings)
+        sticker = animations_service.media_id(event, "sticker", settings)
+        lines.append(
+            f"• {label}: GIF {'✅' if gif else '—'}"
+            + (f" • Sticker {'✅' if sticker else '—'}" if event in ANIMATION_STICKERS else "")
+        )
+    lines.extend(
+        [
+            "",
+            "GIF dan sticker hanya dikirim setelah admin mengisi media di atas. "
+            "Confetti memakai media <b>Confetti perayaan</b> (cadangan: Transaksi berhasil).",
+        ]
+    )
+    await helpers.render(
+        update.callback_query, "\n".join(lines), admin_kb.animations_menu(settings)
+    )
 
 
 async def _show_bank_panel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -2058,6 +2115,58 @@ async def _route(
         return
 
     if section == "set":
+        if args and args[0] == "anim":
+            if len(args) == 1:
+                await _show_animations(update, context)
+                return
+            anim_settings = await db.get_settings()
+            if args[1] == "toggle":
+                current = animations_service.is_enabled(anim_settings)
+                await db.set_setting("animations_enabled", "0" if current else "1")
+                await db.audit(uid, "animations_toggle", "off" if current else "on")
+                await _show_animations(update, context)
+                return
+            if args[1] == "test":
+                await animations_service.welcome(
+                    context.bot, int(uid), anim_settings
+                )
+                await helpers.render(
+                    update.callback_query,
+                    "🎬 Media sambutan dicoba dikirim. Bila tidak muncul, isi dulu "
+                    "GIF/sticker Sambutan /start dan pastikan animasi aktif.",
+                    admin_kb.back_admin("adm:set:anim", "⬅️ Animasi"),
+                )
+                return
+            if (
+                len(args) >= 3
+                and args[1] in ANIMATION_LABELS
+                and args[2] in ("gif", "sticker")
+            ):
+                event, media_kind = args[1], args[2]
+                if media_kind == "sticker" and event not in ANIMATION_STICKERS:
+                    await helpers.render(
+                        update.callback_query,
+                        "Event ini hanya memakai GIF.",
+                        admin_kb.back_admin("adm:set:anim", "⬅️ Animasi"),
+                    )
+                    return
+                context.user_data["admin_input"] = {
+                    "kind": "anim_media",
+                    "media_event": event,
+                    "media_kind": media_kind,
+                }
+                context.user_data["state"] = "admin_input"
+                await helpers.render(
+                    update.callback_query,
+                    f"🎬 <b>Media {ANIMATION_LABELS[event]}</b>\n\n"
+                    f"Jenis: <b>{'GIF' if media_kind == 'gif' else 'Sticker'}</b>\n\n"
+                    "Kirim file medianya sekarang, atau kirim URL <code>https://…</code>.\n"
+                    "Ketik <code>-</code> untuk mengosongkan media ini.",
+                    admin_kb.back_admin("adm:set:anim", "⬅️ Animasi"),
+                )
+                return
+            await _show_animations(update, context)
+            return
         if args and args[0] == "banner":
             context.user_data["admin_input"] = {"kind": "menu_banner"}
             context.user_data["state"] = "admin_input"
@@ -3031,6 +3140,40 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         return True
 
     # -------------------------------------------------------------- settings
+    if kind == "anim_media":
+        event = str(pending.get("media_event") or "")
+        media_kind = str(pending.get("media_kind") or "gif")
+        if event not in ANIMATION_LABELS or media_kind not in ("gif", "sticker"):
+            await fail("Media animasi tidak dikenal.")
+            return True
+        key = f"anim_{event}_{media_kind}"
+        if text.lower() in ("-", "hapus", "reset"):
+            await db.set_setting(key, "")
+            await done(
+                f"Media {ANIMATION_LABELS[event]} dikosongkan.",
+                admin_kb.back_admin("adm:set:anim", "⬅️ Animasi"),
+            )
+            return True
+        valid_file_id = (
+            20 <= len(text) <= 500
+            and not any(ch.isspace() for ch in text)
+            and not text.startswith(("http://", "https://"))
+        )
+        if not _valid_url(text) and not valid_file_id:
+            await fail(
+                "Kirim file GIF/sticker, URL https yang valid, atau tanda `-` "
+                "untuk mengosongkan.",
+                admin_kb.back_admin("adm:set:anim", "⬅️ Animasi"),
+            )
+            return True
+        await db.set_setting(key, text)
+        await done(
+            f"Media {ANIMATION_LABELS[event]} "
+            f"({'GIF' if media_kind == 'gif' else 'Sticker'}) disimpan.",
+            admin_kb.back_admin("adm:set:anim", "⬅️ Animasi"),
+        )
+        return True
+
     if kind == "menu_banner":
         value = text.strip()
         if value in ("-", "hapus", "reset"):
@@ -3155,7 +3298,9 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 async def handle_admin_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
     pending = context.user_data.get("admin_input") or {}
     kind = pending.get("kind")
-    if kind not in ("pm_image", "menu_banner") or not is_admin(update.effective_user.id):
+    if kind not in ("pm_image", "menu_banner", "anim_media") or not is_admin(
+        update.effective_user.id
+    ):
         return False
     message = update.effective_message
     file_id = None
@@ -3163,11 +3308,53 @@ async def handle_admin_photo(update: Update, context: ContextTypes.DEFAULT_TYPE)
         file_id = message.photo[-1].file_id
     elif message.document:
         file_id = message.document.file_id
+    elif message.animation:
+        file_id = message.animation.file_id
+    elif message.sticker:
+        file_id = message.sticker.file_id
+    elif message.video:
+        file_id = message.video.file_id
     if not file_id:
-        await _reply(update, "❌ Kirim gambar sebagai foto atau file gambar.")
+        await _reply(update, "❌ Kirim gambar, GIF, video, atau sticker.")
         return True
 
     db = get_db(context)
+    if kind == "anim_media":
+        event = str(pending.get("media_event") or "")
+        media_kind = str(pending.get("media_kind") or "gif")
+        if event not in ANIMATION_LABELS or media_kind not in ("gif", "sticker"):
+            await _reply(update, "❌ Media animasi tidak dikenal.")
+            return True
+        if media_kind == "gif" and not (
+            message.animation or message.video or message.document
+        ):
+            await _reply(
+                update,
+                "❌ Kirim sebagai GIF/animation (bukan foto biasa). "
+                "Di Telegram: lampirkan → File → pilih .gif, atau kirim video pendek.",
+                admin_kb.back_admin("adm:set:anim", "⬅️ Animasi"),
+            )
+            return True
+        if media_kind == "sticker" and not (message.sticker or message.document):
+            await _reply(
+                update,
+                "❌ Kirim sticker (boleh animated) atau file .webp/.tgs.",
+                admin_kb.back_admin("adm:set:anim", "⬅️ Animasi"),
+            )
+            return True
+        await db.set_setting(f"anim_{event}_{media_kind}", file_id)
+        await db.audit(
+            update.effective_user.id, "anim_media", f"{event}:{media_kind}"
+        )
+        context.user_data.pop("admin_input", None)
+        context.user_data.pop("state", None)
+        await _reply(
+            update,
+            f"✅ Media {ANIMATION_LABELS[event]} "
+            f"({'GIF' if media_kind == 'gif' else 'Sticker'}) berhasil disimpan.",
+            admin_kb.back_admin("adm:set:anim", "⬅️ Animasi"),
+        )
+        return True
     if kind == "menu_banner":
         await db.set_setting("menu_banner", file_id)
         await db.audit(update.effective_user.id, "menu_banner_set", "photo")

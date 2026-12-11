@@ -15,6 +15,7 @@ from config import ADMIN_IDS, BASE_DIR, MENU_BANNER, is_admin
 from database import Database
 from keyboards import admin_kb, menus
 from services import (
+    animations,
     catalog,
     channel,
     chatlog,
@@ -237,10 +238,10 @@ def schedule_countdown(
     """Jadwalkan edit pesan pembayaran tiap 45 detik (hitung mundur asli).
 
     ``kb`` wajib dikirim ulang setiap edit: Telegram menghapus inline keyboard
-    bila ``reply_markup`` tidak disertakan.
+    bila ``reply_markup`` tidak disertakan. Tanpa ``kb`` job tidak dijadwalkan.
     """
 
-    if message is None or table not in COUNTDOWN_TABLES:
+    if message is None or kb is None or table not in COUNTDOWN_TABLES:
         return
     left = helpers.remaining_seconds(deadline)
     if left is None or left <= 0 or left > 6 * 3600:
@@ -295,7 +296,10 @@ async def countdown_tick(context: ContextTypes.DEFAULT_TYPE) -> None:
         f"⏳ Sisa waktu: <b>{helpers.format_remaining(left)}</b>",
         str(data.get("text") or ""),
     )
+    # Tanpa keyboard, edit akan MENGHAPUS tombol. Lebih baik tidak diedit.
     markup = data.get("markup")
+    if markup is None:
+        return
     try:
         if data.get("photo"):
             await context.bot.edit_message_caption(
@@ -353,6 +357,8 @@ async def show_main(
     banner = _menu_banner(settings)
 
     if update.callback_query:
+        # Animasi "loading" hanya saat menu dibuka lewat tombol, bukan /start.
+        await animations.loading(context.bot, tg_user.id if tg_user else None, settings)
         await helpers.render(update.callback_query, text, kb, photo=banner)
         return
 
@@ -386,6 +392,18 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             "🚫 Akun kamu diblokir. Hubungi admin untuk informasi lebih lanjut."
         )
         return
+    # Animasi sambutan dikirim di latar belakang agar menu tidak tertunda.
+    try:
+        settings = await db.get_settings()
+        context.application.create_task(
+            animations.welcome(
+                context.bot, int(update.effective_user.id), settings
+            ),
+            update=update,
+            name=f"anim-welcome:{update.effective_user.id}",
+        )
+    except Exception:  # noqa: BLE001 - animasi tidak boleh menggagalkan /start
+        logger.debug("Gagal menjadwalkan animasi sambutan.", exc_info=True)
     # Struk yang sebelumnya gagal terkirim karena pembeli belum memulai bot
     # dikirim sekarang tanpa menahan tampilan menu utama.
     try:
@@ -1180,7 +1198,18 @@ async def _show_payment_card_method(
     image = method.get("image_file_id")
     kb = menus.payment_card(int(order["id"]), method_id)
     if update.callback_query:
-        await helpers.render(update.callback_query, text, kb, photo=image or None)
+        message = await helpers.render(
+            update.callback_query, text, kb, photo=image or None
+        )
+        schedule_countdown(
+            context,
+            message,
+            "orders",
+            int(order["id"]),
+            order.get("payment_deadline"),
+            text,
+            kb,
+        )
     else:
         await update.effective_message.reply_text(
             text, reply_markup=kb, parse_mode=ParseMode.HTML
@@ -1327,6 +1356,7 @@ async def _check_auto_payment(
     if flow is None:
         await helpers.safe_answer(query, "Metode pembayaran otomatis tidak aktif.", True)
         return
+    await animations.verifying(context.bot, int(update.effective_user.id), settings)
     await helpers.stage(query, "🔍 Memeriksa pembayaran…")
     ok, message, transaction = await flow.check_and_settle(
         context.bot, db, settings, "smm", order_id
@@ -1499,6 +1529,24 @@ async def _confirm_order(
         return
 
     context.user_data.clear()
+
+    # Konfeti kecil setelah pesanan benar-benar tersimpan di database.
+    try:
+        context.application.create_task(
+            animations.order_celebration(
+                context.bot,
+                db,
+                int(update.effective_user.id),
+                settings,
+                kind="smm",
+                order_id=int(order["id"]),
+                invoice=str(order["invoice"]),
+            ),
+            update=update,
+            name=f"anim-created:smm:{order['id']}",
+        )
+    except Exception:  # noqa: BLE001 - animasi tidak boleh menggagalkan order
+        logger.debug("Gagal menjadwalkan animasi pesanan dibuat.", exc_info=True)
 
     # Pembeli memilih metode dulu; bukti transfer baru diminta setelah metode
     # dipilih lewat tombol "Kirim Bukti Transfer".
@@ -2235,6 +2283,15 @@ async def cb_catalog(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     await helpers.safe_answer(query)
     parts = query.data.split(":")
     action = parts[0]
+
+    if action in ("cat", "ig", "pf", "c", "s", "srch"):
+        try:
+            settings = await get_db(context).get_settings()
+            await animations.catalog(
+                context.bot, update.effective_user.id, settings
+            )
+        except Exception:  # noqa: BLE001 - animasi tidak boleh memblokir katalog
+            logger.debug("Gagal menampilkan animasi katalog.", exc_info=True)
 
     if action == "cat":
         page = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0

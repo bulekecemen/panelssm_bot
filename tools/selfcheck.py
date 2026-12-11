@@ -30,8 +30,9 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from database import Database  # noqa: E402
+from database import DEFAULT_SETTINGS, Database  # noqa: E402
 from services import (  # noqa: E402
+    animations,
     catalog,
     channel,
     chatlog,
@@ -1375,6 +1376,19 @@ async def run() -> None:
             not _edits_without_markup(good_sample)
             and len(_edits_without_markup(bad_sample)) == 2,
             "pemeriksa menangkap edit tanpa keyboard dan meloloskan yang lengkap",
+        )
+        tick_src = _handler_source(ROOT / "handlers" / "user.py", "countdown_tick")
+        schedule_src = _handler_source(
+            ROOT / "handlers" / "user.py", "schedule_countdown"
+        )
+        check(
+            "if markup is None" in tick_src
+            and tick_src.index("if markup is None") < tick_src.index("edit_message"),
+            "hitung mundur berhenti bila keyboard tidak tersedia",
+        )
+        check(
+            "kb is None" in schedule_src,
+            "hitung mundur tidak dijadwalkan tanpa keyboard",
         )
 
         # ---------------------------- Pilihan pembayaran otomatis & manual
@@ -3468,6 +3482,86 @@ async def run() -> None:
         check(
             f"adm:pay:amt:{precheck_id}" in callbacks,
             "tombol Catat Nominal Diterima tersedia di detail pesanan",
+        )
+
+        # ------------------------------------------------ animasi GIF/sticker
+        print("\n[12f] Animasi GIF, sticker, dan confetti aman & terkonfigurasi")
+        media_keys = {
+            f"anim_{event}_{kind}"
+            for event in animations.GIF_EVENTS
+            for kind in ("gif", "sticker")
+        }
+        missing_media = sorted(media_keys - set(DEFAULT_SETTINGS))
+        check(
+            not missing_media,
+            "semua key media animasi ada di pengaturan bawaan",
+        )
+        for key in missing_media:
+            print(f"     ❌ {key}")
+        anim_src = (ROOT / "services" / "animations.py").read_text(encoding="utf-8")
+        check(
+            not re.search(r"AgAC[A-Za-z0-9_-]{20,}", anim_src),
+            "tidak ada file_id GIF/sticker yang ditanam di kode",
+        )
+        celebrate_src = _handler_source(
+            ROOT / "services" / "animations.py", "celebrate"
+        )
+        check(
+            "claim_event" in celebrate_src
+            and "send_message" not in celebrate_src,
+            "confetti idempoten per pesanan dan tidak menambah pesan ganda",
+        )
+        play_src = _handler_source(ROOT / "services" / "animations.py", "play_gif")
+        check(
+            "_allowed" in play_src and "send_animation" in play_src,
+            "GIF memakai send_animation dan jeda anti-spam",
+        )
+        sticker_src = _handler_source(
+            ROOT / "services" / "animations.py", "play_sticker"
+        )
+        check(
+            "send_sticker" in sticker_src and "STICKER_GAP_SECONDS" in sticker_src,
+            "sticker memakai send_sticker dengan jeda kirim",
+        )
+        start_src = _handler_source(ROOT / "handlers" / "user.py", "start")
+        catalog_src = _handler_source(ROOT / "handlers" / "user.py", "cb_catalog")
+        confirm_src = _handler_source(
+            ROOT / "handlers" / "user.py", "_confirm_order"
+        )
+        check(
+            "animations.welcome" in start_src
+            and "animations.catalog" in catalog_src
+            and "animations.order_celebration" in confirm_src,
+            "sambutan, katalog, dan pesanan dibuat memanggil animasi",
+        )
+        approve_src = _handler_source(
+            ROOT / "services" / "orders.py", "approve_payment"
+        )
+        refresh_src = _handler_source(
+            ROOT / "services" / "orders.py", "refresh_status"
+        )
+        check(
+            "animations.paid_celebration" in approve_src
+            and "animations.done_celebration" in refresh_src,
+            "confetti hanya setelah pembayaran lunas / pesanan selesai",
+        )
+        nokos_approve_src = _handler_source(
+            ROOT / "services" / "nokos.py", "approve_payment"
+        )
+        check(
+            "animations.paid_celebration" in nokos_approve_src,
+            "pembayaran nokos juga memicu confetti",
+        )
+        main_src = (ROOT / "main.py").read_text(encoding="utf-8")
+        check(
+            "common.on_animation" in main_src and "filters.Sticker.ALL" in main_src,
+            "GIF/video/sticker dari admin diteruskan ke pengaturan media",
+        )
+        check(
+            "adm:set:anim" in _markup_callbacks(admin_kb.settings_menu())
+            and "adm:set:anim:toggle"
+            in _markup_callbacks(admin_kb.animations_menu({})),
+            "panel admin punya menu Animasi dan tombol aktif/mati",
         )
 
         panel_path = Path(admin_panel.__file__)

@@ -21,7 +21,15 @@ from telegram import Bot
 
 from config import FIVESIM_API_KEY
 from database import Database
-from services import channel, history, mutations, notify, receipts, recovery
+from services import (
+    animations,
+    channel,
+    history,
+    mutations,
+    notify,
+    receipts,
+    recovery,
+)
 from services.nokos_api import NokosError, NokosProviderClient
 from services.orders import payment_label
 from utils.helpers import (
@@ -474,6 +482,21 @@ async def approve_payment(
         event_key=f"chan:nks-paid:{order['invoice']}",
     )
 
+    # Confetti hanya setelah status paid tersimpan dan idempoten per pesanan.
+    try:
+        settings = await db.get_settings()
+        await animations.paid_celebration(
+            bot,
+            db,
+            order["user_telegram_id"],
+            settings,
+            kind="nokos",
+            order_id=order_id,
+            invoice=str(order["invoice"]),
+        )
+    except Exception:  # noqa: BLE001 - animasi tidak boleh menggagalkan order
+        logger.debug("Animasi pembayaran nokos lunas gagal.", exc_info=True)
+
     await _issue_receipt_safe(bot, db, order_id)
 
     ok, message = await buy_number(bot, db, order_id)
@@ -559,6 +582,12 @@ async def reject_payment(
         f"Total: {format_rupiah(order['total_price'])}",
         event_key=f"chan:nks-rejected:{order['invoice']}",
     )
+    try:
+        await animations.failed(
+            bot, order["user_telegram_id"], await db.get_settings()
+        )
+    except Exception:  # noqa: BLE001 - animasi tidak boleh menggagalkan alur
+        logger.debug("Animasi pembayaran nokos ditolak gagal.", exc_info=True)
     return True, "Pembayaran ditolak dan pelanggan sudah diberi tahu."
 
 
@@ -1137,6 +1166,18 @@ async def finish_order(
         f"Invoice: <code>{esc(order['invoice'])}</code>\n"
         f"Layanan: {esc(order['product_text'])} — {esc(order['country_text'])}",
     )
+    try:
+        await animations.done_celebration(
+            bot,
+            db,
+            order["user_telegram_id"],
+            await db.get_settings(),
+            kind="nokos",
+            order_id=order_id,
+            invoice=str(order["invoice"]),
+        )
+    except Exception:  # noqa: BLE001 - animasi tidak boleh menggagalkan alur
+        logger.debug("Animasi pesanan nokos selesai gagal.", exc_info=True)
     try:
         await receipts.issue(bot, db, "nokos", order_id)
     except Exception:  # noqa: BLE001

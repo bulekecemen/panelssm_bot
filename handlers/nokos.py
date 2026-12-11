@@ -14,6 +14,7 @@ from config import ADMIN_IDS
 from handlers.user import get_db, schedule_countdown, upsert_user
 from keyboards import admin_kb, menus, nokos_kb
 from services import (
+    animations,
     channel,
     mutations,
     nokos as nokos_service,
@@ -529,6 +530,24 @@ async def _create_order(
 
     data["draft"] = None
 
+    # Konfeti kecil setelah pesanan nokos benar-benar tersimpan.
+    try:
+        context.application.create_task(
+            animations.order_celebration(
+                context.bot,
+                db,
+                int(update.effective_user.id),
+                settings,
+                kind="nokos",
+                order_id=int(order["id"]),
+                invoice=str(order["invoice"]),
+            ),
+            update=update,
+            name=f"anim-created:nokos:{order['id']}",
+        )
+    except Exception:  # noqa: BLE001 - animasi tidak boleh menggagalkan order
+        logger.debug("Gagal menjadwalkan animasi pesanan nokos.", exc_info=True)
+
     # Metode pembayaran dipilih lebih dulu; foto bukti diminta setelahnya.
     await _show_payment_card(update, context, order)
     await notify.notify_admins(
@@ -924,6 +943,7 @@ async def _check_auto_payment(
     if flow is None:
         await helpers.safe_answer(query, "Metode pembayaran otomatis tidak aktif.", True)
         return
+    await animations.verifying(context.bot, int(update.effective_user.id), settings)
     ok, message, transaction = await flow.check_and_settle(
         context.bot, db, settings, "nokos", order_id
     )

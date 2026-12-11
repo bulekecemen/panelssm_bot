@@ -124,13 +124,29 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
     if user and is_admin(user.id):
         pending = context.user_data.get("admin_input") or {}
-        if pending.get("kind") in ("pm_image", "menu_banner"):
+        if pending.get("kind") in ("pm_image", "menu_banner", "anim_media"):
             if await handle_admin_photo(update, context):
                 return
     if context.user_data.get("nokos_proof_order_id"):
         if await nokos_handlers.handle_proof_photo(update, context):
             return
     await user_handlers.handle_proof_photo(update, context)
+
+
+async def on_animation(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """GIF/video/sticker dari admin saat mengatur media animasi.
+
+    Media dari pengguna biasa diabaikan (tidak ada balasan) agar bot tidak
+    mengirim pesan tambahan yang tidak diminta.
+    """
+
+    user = update.effective_user
+    if not user or not is_admin(user.id):
+        return
+    pending = context.user_data.get("admin_input") or {}
+    if pending.get("kind") != "anim_media":
+        return
+    await handle_admin_photo(update, context)
 
 
 async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

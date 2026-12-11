@@ -31,6 +31,7 @@ Bot Telegram profesional untuk berjualan layanan **SMM Panel** (followers, likes
 21. [Pembayaran Transfer Bank + Kode Unik](#21-pembayaran-transfer-bank-pribadi--kode-unik)
 22. [Struk Pembelian, Channel Telegram & Kelola Riwayat Chat](#22-struk-pembelian-channel-telegram--kelola-riwayat-chat)
 23. [Pengalaman UI/UX (Upgrade)](#23-pengalaman-uiux-upgrade)
+24. [Animasi: GIF, Sticker & Confetti](#24-animasi-gif-sticker--confetti)
 
 ---
 
@@ -1295,3 +1296,80 @@ status palsu.
 4. Buat pesanan, buka pembayaran → baris **Sisa waktu** muncul dan berkurang tiap 45 detik.
 5. Selesaikan pembayaran → hitung mundur berhenti karena status berubah.
 6. Pesanan selesai → struk PNG dengan tombol Lihat Pesanan / Salin ID / Menu.
+
+---
+
+## 24. Animasi: GIF, Sticker & Confetti
+
+Tiga fitur animasi resmi Telegram Bot API. Semua media diatur admin; **tidak
+ada file_id yang ditanam di kode**. Selama media kosong, bot tidak mengirim
+animasi apa pun.
+
+### 24.1 Event dan media
+
+| Event | Kapan dikirim | Key GIF | Key sticker |
+|---|---|---|---|
+| `welcome` | `/start` (di latar belakang) | `anim_welcome_gif` | `anim_welcome_sticker` |
+| `loading` | Menu dibuka lewat tombol Menu/Home | `anim_loading_gif` | `anim_loading_sticker` |
+| `catalog` | Membuka kategori, platform, pencarian | `anim_catalog_gif` | — |
+| `processing` | Pesanan sedang diproses | `anim_processing_gif` | `anim_processing_sticker` |
+| `verifying` | Tombol Cek Pembayaran otomatis | `anim_verifying_gif` | — |
+| `success` | Transaksi berhasil | `anim_success_gif` | `anim_success_sticker` |
+| `failed` | Pembayaran ditolak / pesanan gagal | `anim_failed_gif` | `anim_failed_sticker` |
+| `celebration` | Confetti: lunas, pesanan dibuat, pesanan selesai | `anim_celebration_gif` | `anim_celebration_sticker` |
+
+Confetti memakai media `celebration`; bila kosong, `success` dipakai sebagai
+cadangan. Tanpa media confetti, tidak ada pesan tambahan (notifikasi
+keberhasilan yang sudah ada tetap menjadi pesan utama).
+
+### 24.2 Konfigurasi dari panel admin
+
+1. Buka **Menu Admin → ⚙️ Pengaturan Bot → 🎬 Animasi (GIF & Sticker)**.
+2. Tekan tombol **GIF** atau **Sticker** pada event yang diinginkan.
+3. Kirim file medianya ke bot, atau kirim URL `https://…`.
+4. Ketik `-` untuk mengosongkan satu media.
+5. Tombol **🚫 Matikan Animasi** menghentikan semua animasi tanpa menghapus media.
+6. Tombol **▶️ Tes Media Sambutan** mengirim media sambutan ke chat admin.
+
+Alternatif lewat `.env` (cadangan bila panel belum dipakai):
+
+```
+ANIMATIONS_ENABLED=1
+ANIMATIONS_COOLDOWN_SECONDS=10
+ANIM_WELCOME_GIF=
+ANIM_WELCOME_STICKER=
+ANIM_LOADING_GIF=
+ANIM_CATALOG_GIF=
+ANIM_PROCESSING_GIF=
+ANIM_VERIFYING_GIF=
+ANIM_SUCCESS_GIF=
+ANIM_FAILED_GIF=
+ANIM_CELEBRATION_GIF=
+ANIM_CELEBRATION_STICKER=
+```
+
+### 24.3 Perilaku teknis
+
+- GIF dikirim dengan `send_animation`, sticker dengan `send_sticker`
+  (animated `.tgs`/`.webm` didukung Telegram).
+- `file_id` hasil kiriman pertama diingat per proses, jadi media tidak diunggah
+  ulang. Mengganti media di panel otomatis memakai file baru.
+- Jeda anti-spam: minimal 1,5 detik antar animasi di satu chat, 4 detik antar
+  sticker, dan `animations_cooldown_seconds` (bawaan 10 detik) per event.
+- Confetti hanya dikirim setelah status benar-benar tersimpan: `payment_status =
+  'paid'` atau `order_status = 'completed'`. Penjaga `claim_event` membuat satu
+  pesanan hanya dirayakan sekali meski webhook/retry memanggil ulang.
+- Semua kegagalan Telegram hanya dicatat di log; alur pembayaran dan pesanan
+  tidak pernah dibatalkan karena animasi.
+- Fitur bonus belum ada di proyek ini, jadi confetti bonus belum dipicu. Event
+  `celebration` bisa dipakai untuk itu bila bonus ditambahkan nanti.
+
+### 24.4 Uji manual
+
+1. Isi `anim_welcome_gif`/`anim_welcome_sticker` lewat panel, lalu `/start`.
+2. Buka Menu Layanan dan katalog → GIF `loading` dan `catalog` muncul.
+3. Buat pesanan → pesan confetti “PESANAN BERHASIL DIBUAT” (bila media diisi).
+4. Verifikasi pembayaran → confetti “PEMBELIAN BERHASIL”. Ulangi verifikasi →
+   confetti tidak muncul dua kali.
+5. Tolak pembayaran → GIF `failed`.
+6. Selesaikan pesanan → confetti “PESANAN SELESAI”.

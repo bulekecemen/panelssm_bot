@@ -155,6 +155,12 @@ def register_handlers(application: Application) -> None:
         MessageHandler(filters.PHOTO | filters.Document.IMAGE, common.on_photo)
     )
     application.add_handler(
+        MessageHandler(
+            filters.ANIMATION | filters.VIDEO | filters.Sticker.ALL,
+            common.on_animation,
+        )
+    )
+    application.add_handler(
         MessageHandler(filters.TEXT & ~filters.COMMAND, common.on_text)
     )
     application.add_handler(MessageHandler(filters.COMMAND, common.unknown_command))

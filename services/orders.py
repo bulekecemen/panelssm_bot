@@ -18,7 +18,16 @@ import aiosqlite
 from telegram import Bot
 
 from database import Database
-from services import channel, history, mutations, notify, pricing, receipts, recovery
+from services import (
+    animations,
+    channel,
+    history,
+    mutations,
+    notify,
+    pricing,
+    receipts,
+    recovery,
+)
 from services.smm_api import ProviderError, get_adapter
 from utils.helpers import (
     LOCAL_TZ,
@@ -700,6 +709,22 @@ async def approve_payment(bot: Bot, db: Database, order_id: int, admin_id: int) 
         event_key=f"chan:paid:{order['invoice']}",
     )
 
+    # Confetti hanya setelah status paid tersimpan (di atas) dan idempoten
+    # per pesanan, jadi retry/webhook tidak memunculkannya dua kali.
+    try:
+        settings = await db.get_settings()
+        await animations.paid_celebration(
+            bot,
+            db,
+            order["user_telegram_id"],
+            settings,
+            kind="smm",
+            order_id=order_id,
+            invoice=str(order["invoice"]),
+        )
+    except Exception:  # noqa: BLE001 - animasi tidak boleh menggagalkan order
+        logger.debug("Animasi pembayaran lunas gagal.", exc_info=True)
+
     await _issue_receipt_safe(bot, db, order_id)
 
     ok, message = await submit_to_provider(bot, db, order_id)
@@ -786,6 +811,12 @@ async def reject_payment(
         f"Total: {format_rupiah(order['total_price'])}",
         event_key=f"chan:rejected:{order['invoice']}",
     )
+    try:
+        await animations.failed(
+            bot, order["user_telegram_id"], await db.get_settings()
+        )
+    except Exception:  # noqa: BLE001 - animasi tidak boleh menggagalkan alur
+        logger.debug("Animasi pembayaran ditolak gagal.", exc_info=True)
     return True, "Pembayaran ditolak dan pelanggan sudah diberi tahu."
 
 
@@ -1245,6 +1276,28 @@ async def refresh_status(bot: Bot, db: Database, order_id: int) -> "tuple[bool, 
             + "\n".join(detail_lines)
             + "</blockquote>",
         )
+        try:
+            status_settings = await db.get_settings()
+            if new_status == "completed":
+                await animations.done_celebration(
+                    bot,
+                    db,
+                    order["user_telegram_id"],
+                    status_settings,
+                    kind="smm",
+                    order_id=order_id,
+                    invoice=str(order["invoice"]),
+                )
+            elif new_status in {"pending", "processing"}:
+                await animations.processing(
+                    bot, order["user_telegram_id"], status_settings
+                )
+            elif new_status in {"failed", "canceled"}:
+                await animations.failed(
+                    bot, order["user_telegram_id"], status_settings
+                )
+        except Exception:  # noqa: BLE001 - animasi tidak boleh menggagalkan alur
+            logger.debug("Animasi status pesanan gagal.", exc_info=True)
         if new_status in {"completed", "partial", "canceled", "failed"}:
             await notify.notify_admins(
                 bot,
