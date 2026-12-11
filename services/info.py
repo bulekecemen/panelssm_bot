@@ -1,6 +1,7 @@
 """Menu Info Bot: tabel dua kolom dari data database.
 
-Tabel dibungkus ``<pre>`` oleh pemanggil agar tampil monospace. Semua nilai
+Tabel dibungkus ``<pre>`` oleh pemanggil agar tampil monospace. Garis memakai
+karakter ASCII supaya tetap sejajar di semua font Telegram. Semua nilai
 berasal dari database; tidak ada angka contoh yang ditanam di kode.
 """
 
@@ -11,8 +12,8 @@ from typing import Any, Mapping, Sequence
 
 LEFT_HEADER = "INFORMASI"
 RIGHT_HEADER = "DETAIL"
-MAX_LEFT = 22
-MAX_RIGHT = 24
+MAX_LEFT = 16
+MAX_RIGHT = 22
 
 
 def display_width(text: str) -> int:
@@ -48,7 +49,7 @@ def build_table(
     left_header: str = LEFT_HEADER,
     right_header: str = RIGHT_HEADER,
 ) -> str:
-    """Tabel dua kolom dengan garis Unicode siap dimasukkan ke ``<pre>``."""
+    """Tabel dua kolom dengan garis ASCII siap dimasukkan ke ``<pre>``."""
 
     pairs = [(str(label), str(value)) for label, value in rows]
     left_width = min(
@@ -60,15 +61,15 @@ def build_table(
         max([display_width(right_header)] + [display_width(v) for _, v in pairs]),
     )
 
-    top = f"┌{'─' * (left_width + 2)}┬{'─' * (right_width + 2)}┐"
-    header = f"│ {_pad(left_header, left_width)} │ {_pad(right_header, right_width)} │"
-    separator = f"├{'─' * (left_width + 2)}┼{'─' * (right_width + 2)}┤"
-    bottom = f"└{'─' * (left_width + 2)}┴{'─' * (right_width + 2)}┘"
+    border = f"+-{'-' * left_width}-+-{'-' * right_width}-+"
 
-    lines = [top, header, separator]
+    def row(left: Any, right: Any) -> str:
+        return f"| {_pad(left, left_width)} | {_pad(right, right_width)} |"
+
+    lines = [border, row(left_header, right_header), border]
     for label, value in pairs:
-        lines.append(f"│ {_pad(label, left_width)} │ {_pad(value, right_width)} │")
-    lines.append(bottom)
+        lines.append(row(label, value))
+    lines.append(border)
     return "\n".join(lines)
 
 
@@ -114,7 +115,7 @@ async def snapshot(
         ("Owner", owner),
         ("Versi", version or "-"),
         ("Commit", commit or "tidak diketahui"),
-        ("Status bot", "✔ Online" if online else "✖ Offline"),
+        ("Status bot", "Online" if online else "Offline"),
         ("Total pengguna", f"{total_users:,}".replace(",", ".")),
         ("Total pesanan", f"{total_orders:,}".replace(",", ".")),
         ("Pesanan lunas", f"{paid_orders:,}".replace(",", ".")),
