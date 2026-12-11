@@ -119,6 +119,25 @@ TOKOSHOPP_BASE_URL: str = _clean(
     os.getenv("TOKOSHOPP_BASE_URL"), "https://tokoshopp.web.id"
 )
 
+# ZANNPAY (api.zannpay.com) untuk QRIS otomatis. Merchant, secret key, dan PIN
+# juga bisa diisi dari Menu Admin → Metode Pembayaran → 💠 ZANNPAY; nilai di
+# .env menjadi cadangan. Secret key & PIN disimpan terenkripsi di database.
+ZANNPAY_MERCHANT: str = _clean(os.getenv("ZANNPAY_MERCHANT"))
+ZANNPAY_SECRET_KEY: str = _clean(os.getenv("ZANNPAY_SECRET_KEY"))
+ZANNPAY_PIN: str = _clean(os.getenv("ZANNPAY_PIN"))
+ZANNPAY_BASE_URL: str = _clean(
+    os.getenv("ZANNPAY_BASE_URL"), "https://api.zannpay.com/v1"
+)
+# Kode metode ZANNPAY untuk QRIS; bawaan QRIS National Nobu.
+ZANNPAY_PAYMENT: str = _clean(os.getenv("ZANNPAY_PAYMENT"), "QRISNB")
+# Beban biaya: "merchant" agar pembeli membayar tepat sebesar total pesanan.
+ZANNPAY_TYPE_FEE: str = _clean(os.getenv("ZANNPAY_TYPE_FEE"), "merchant")
+# ZANNPAY mengirim created_at/expired_at tanpa zona; bawaan WIB.
+ZANNPAY_TIMEZONE: str = _clean(os.getenv("ZANNPAY_TIMEZONE"), "Asia/Jakarta")
+# URL callback webhook ZANNPAY. Kosong = diambil dari WEBHOOK_URL +
+# /webhook/pay/zannpay.
+ZANNPAY_CALLBACK_URL: str = _clean(os.getenv("ZANNPAY_CALLBACK_URL"))
+
 # ----------------------------------------------------- transfer bank pribadi
 # Rekening tujuan transfer. Nilai ini menjadi bawaan; admin bisa mengubahnya
 # dari Menu Admin → Rekening Transfer tanpa restart bot.

@@ -13,6 +13,9 @@ Keamanan:
 * Body mentah diverifikasi HMAC-SHA256 dengan ``PAY_WEBHOOK_SECRET``.
   Header ``X-Signature`` berisi ``sha256=<hex>`` (prefix opsional).
 * Tanpa secret, endpoint menolak semua permintaan (503).
+* Khusus provider ``zannpay``, signature memakai rumus resmi ZANNPAY
+  ``sha256(merchant + secret_key + trx_id)`` dari body ``{"data": ...}``,
+  bukan HMAC body.
 * Signature salah ditolak (401) dan payload tidak diproses.
 
 Aturan pemrosesan:
@@ -435,6 +438,79 @@ async def process(
     return PROCESSED_OK, "Status masih menunggu; pesanan belum diubah."
 
 
+async def _ingest_zannpay(
+    db: Database, bot, payload: Mapping[str, Any], raw: str
+) -> "tuple[int, int, str]":
+    """Webhook ZANNPAY: signature ``sha256(merchant + secret + trx_id)``.
+
+    ZANNPAY mengirim body ``{"data": {...}}``. Signature tidak memakai HMAC
+    body, jadi verifikasi memakai rumus resmi ZANNPAY dan bukan
+    ``PAY_WEBHOOK_SECRET``.
+    """
+
+    from services import zannpay_flow, zannpay_pay
+    from zannpay import sign
+
+    settings = await db.get_settings()
+    merchant = zannpay_pay.merchant(settings)
+    secret = zannpay_pay.secret_key(settings)
+    if not merchant or not secret:
+        return 503, 0, "Merchant atau secret key ZANNPAY belum diatur."
+
+    data = payload.get("data") if isinstance(payload.get("data"), Mapping) else payload
+    fields = dict(data) if isinstance(data, Mapping) else {}
+    trx_id = str(fields.get("trx_id") or "").strip()
+    if not trx_id:
+        return 400, 0, "Field trx_id wajib diisi."
+    signature = str(fields.get("signature") or "").strip().lower()
+    valid = hmac.compare_digest(sign(merchant, secret, trx_id), signature)
+
+    status = str(fields.get("status") or "").strip().lower()
+    amount = _amount(fields.get("amount"))
+    trx_svr = str(fields.get("trx_svr") or "").strip()
+    parsed = {
+        "provider": "zannpay",
+        "reference": trx_id,
+        "status": status,
+        "amount": amount,
+        "external_id": trx_svr,
+        "fingerprint": f"zannpay:{trx_id}:{status}:{trx_svr}",
+        "payload": fields,
+    }
+    log_id, duplicate = await record(
+        db,
+        parsed,
+        raw,
+        valid,
+        error=None if valid else "Signature ZANNPAY tidak valid.",
+    )
+    if not valid:
+        return 401, log_id, "Signature tidak valid."
+    if duplicate:
+        log = await db.fetchone("SELECT * FROM pay_webhooks WHERE id = ?", (log_id,))
+        if log is not None and int(log["processed"]) in (PROCESSED_OK, PROCESSED_DUPLICATE):
+            await _mark(db, log_id, PROCESSED_DUPLICATE)
+            return 200, log_id, "Webhook sudah diproses."
+
+    group = status_group(status)
+    if group == "paid":
+        ok, message = await zannpay_flow.settle_webhook(
+            bot, db, trx_id, {"status": "paid", "amount": amount}
+        )
+        await _mark(db, log_id, PROCESSED_OK if ok else PROCESSED_ERROR, None if ok else message)
+        return 200, log_id, message
+    if group == "failed":
+        await db.execute(
+            "UPDATE zannpay_orders SET status = 'expired', gateway_status = ?, "
+            "updated_at = ? WHERE gateway_order_id = ? AND status = 'pending'",
+            (status, utc_iso(), trx_id),
+        )
+        await _mark(db, log_id, PROCESSED_OK)
+        return 200, log_id, f"Transaksi ditandai {status}."
+    await _mark(db, log_id, PROCESSED_OK)
+    return 200, log_id, "Status masih menunggu; pesanan belum diubah."
+
+
 async def ingest(
     db: Database,
     bot,
@@ -449,6 +525,10 @@ async def ingest(
     provider = str(provider or "generic").strip().lower()
     if not PROVIDER_RE.match(provider):
         return 400, 0, "Nama provider tidak valid."
+
+    if provider == "zannpay":
+        body = payload if isinstance(payload, Mapping) else {}
+        return await _ingest_zannpay(db, bot, body, raw)
 
     if not secret:
         return 503, 0, "PAY_WEBHOOK_SECRET belum diatur."

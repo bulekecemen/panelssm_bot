@@ -476,7 +476,12 @@ def payment_methods_list(
             btn("🔑 Atlantic", "adm:pk", style="primary"),
         ]
     )
-    rows.append([btn("🛍️ TOKOSHOPP", "adm:tks", style="primary")])
+    rows.append(
+        [
+            btn("🛍️ TOKOSHOPP", "adm:tks", style="primary"),
+            btn("💠 ZANNPAY", "adm:znp", style="primary"),
+        ]
+    )
     rows.append([btn("⬅️ Admin", "adm:home", style="primary")])
     return kb(rows)
 
@@ -499,7 +504,7 @@ def payment_method_actions(method: Mapping[str, Any]) -> InlineKeyboardMarkup:
         [btn("📝 Ubah Instruksi", f"adm:pm:instr:{method_id}", style="primary")],
     ]
     # QRIS otomatis membuat gambar QR sendiri; unggahan manual tidak berlaku.
-    if str(method.get("kind") or "") != "atlantic":
+    if str(method.get("kind") or "") not in ("atlantic", "tokoshopp", "zannpay"):
         rows.append(
             [btn("🖼️ Ganti Gambar QRIS", f"adm:pm:img:{method_id}", style="primary")]
         )
@@ -522,6 +527,27 @@ def tokoshopp_menu(configured: bool = False) -> InlineKeyboardMarkup:
     if not configured:
         rows.insert(
             0, [btn("📖 Cara Mendapatkan API Key", "adm:tks:cara", style="primary")]
+        )
+    rows.append([btn("⬅️ Payment Gateway", "adm:pk", style="primary")])
+    return kb(rows)
+
+
+def zannpay_menu(configured: bool = False) -> InlineKeyboardMarkup:
+    """Pengaturan gateway ZANNPAY (merchant, secret key, PIN, tes)."""
+
+    rows: "list[list[InlineKeyboardButton]]" = [
+        [btn("🏷️ Simpan Merchant ID", "adm:znp:merchant", style="primary")],
+        [btn("🔑 Simpan / Perbarui Secret Key", "adm:znp:secret", style="primary")],
+        [btn("🔢 Simpan PIN (opsional)", "adm:znp:pin", style="primary")],
+        [btn("🧪 Tes Koneksi API", "adm:znp:test", style="success")],
+    ]
+    if configured:
+        rows.append(
+            [btn("➕ Aktifkan Metode QRIS", "adm:znp:add", style="success")]
+        )
+    if not configured:
+        rows.insert(
+            0, [btn("📖 Cara Mendapatkan Kredensial", "adm:znp:cara", style="primary")]
         )
     rows.append([btn("⬅️ Payment Gateway", "adm:pk", style="primary")])
     return kb(rows)
@@ -769,6 +795,7 @@ def settings_menu() -> InlineKeyboardMarkup:
             [btn("⚙️ Nokos", "adm:nks:set", style="primary")],
             [btn("⚙️ Pengaturan Payment Gateway", "adm:pk", style="primary")],
             [btn("🛍️ Pengaturan TOKOSHOPP", "adm:tks", style="primary")],
+            [btn("💠 Pengaturan ZANNPAY", "adm:znp", style="primary")],
             [btn("📜 Riwayat Transaksi Atlantic", "adm:pktx:all:0", style="primary")],
             [btn("🏦 Rekening Transfer", "adm:mut", style="primary")],
             [

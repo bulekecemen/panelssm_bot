@@ -31,6 +31,7 @@ from services import (
     pricing,
     receipts,
     tokoshopp_pay as tokoshopp_service,
+    zannpay_pay as zannpay_service,
 )
 from services.smm_api import ProviderError, get_adapter, mask_key
 from utils import helpers, secretbox, validators
@@ -1353,6 +1354,122 @@ async def _enable_tokoshopp_method(
     )
 
 
+async def _show_zannpay(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """Pengaturan gateway ZANNPAY (merchant, secret key, PIN, status)."""
+
+    db = get_db(context)
+    settings = await db.get_settings()
+    updated = settings.get("zannpay_secret_key_updated_at") or ""
+    checked = settings.get("zannpay_checked_at") or ""
+    status = str(settings.get("zannpay_status") or "").strip()
+    label = {
+        "connected": "Terhubung 🟢",
+        "error": "Gagal 🔴",
+    }.get(status, "Siap (belum dites) ⚪")
+    pin_state = "tersimpan" if zannpay_service.pin(settings) else "belum diisi"
+    merchant = zannpay_service.merchant(settings) or "belum diisi"
+    text = (
+        "💠 <b>Payment Gateway ZANNPAY</b>\n\n"
+        f"🏷️ Merchant ID: <code>{esc(merchant)}</code>\n"
+        f"🔑 Secret Key: <b>{esc(zannpay_service.mask(settings))}</b>\n"
+        f"🔢 PIN: <b>{esc(pin_state)}</b>\n"
+        f"🌐 Base URL: <code>{esc(zannpay_service.base_url(settings))}</code>\n"
+        f"💳 Kode QRIS: <code>{esc(zannpay_service.payment_code(settings))}</code>\n"
+        f"📡 Status koneksi: <b>{esc(label)}</b>\n"
+        f"🕒 Secret diperbarui: {esc(fmt_dt(updated) if updated else '-')}\n"
+        f"🧪 Tes terakhir: {esc(fmt_dt(checked) if checked else '-')}\n\n"
+        "Secret key dan PIN disimpan terenkripsi dan hanya ditampilkan "
+        "sebagian. Pesan berisi rahasia dihapus otomatis setelah disimpan.\n\n"
+        "PIN hanya dipakai untuk tes koneksi (baca profil & saldo), bukan "
+        "untuk transaksi."
+    )
+    await helpers.render(
+        update.callback_query,
+        text,
+        admin_kb.zannpay_menu(zannpay_service.is_configured(settings)),
+    )
+
+
+async def _test_zannpay(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """Uji merchant & secret key ZANNPAY tanpa membuat transaksi."""
+
+    db = get_db(context)
+    settings = await db.get_settings()
+    ok, message = await zannpay_service.check_connection(settings)
+    await db.set_setting("zannpay_status", "connected" if ok else "error")
+    await db.set_setting("zannpay_checked_at", utc_iso())
+    await db.audit(
+        int(update.effective_user.id), "zannpay_test", "ok" if ok else message[:200]
+    )
+    text = (
+        "✅ <b>Koneksi ZANNPAY berhasil</b>"
+        if ok
+        else "❌ <b>Koneksi ZANNPAY gagal</b>"
+    )
+    await helpers.render(
+        update.callback_query,
+        f"{text}\n\n{esc(message)}",
+        admin_kb.back_admin("adm:znp", "⬅️ ZANNPAY"),
+    )
+
+
+async def _enable_zannpay_method(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """Buat atau aktifkan metode pembayaran QRIS otomatis ZANNPAY."""
+
+    db = get_db(context)
+    settings = await db.get_settings()
+    if not zannpay_service.is_configured(settings):
+        await helpers.render(
+            update.callback_query,
+            "⚠️ Isi Merchant ID dan Secret Key ZANNPAY lebih dulu lewat "
+            "tombol di bawah.",
+            admin_kb.back_admin("adm:znp", "⬅️ ZANNPAY"),
+        )
+        return
+
+    existing = await db.fetchone(
+        "SELECT * FROM payment_methods WHERE kind = 'zannpay' ORDER BY id LIMIT 1"
+    )
+    if existing is not None:
+        await db.execute(
+            "UPDATE payment_methods SET is_active = 1 WHERE id = ?",
+            (int(existing["id"]),),
+        )
+        message = "Metode QRIS ZANNPAY diaktifkan kembali."
+    else:
+        await db.execute(
+            "INSERT INTO payment_methods(kind, label, details, instructions, "
+            "is_active, sort_order, created_at) VALUES('zannpay', ?, ?, ?, 1, 0, ?)",
+            (
+                "QRIS Otomatis (ZANNPAY)",
+                "QRIS dinamis dari gateway ZANNPAY",
+                "Scan QRIS yang dikirim bot. Nominal terisi otomatis.",
+                utc_iso(),
+            ),
+        )
+        message = "Metode QRIS ZANNPAY ditambahkan ke daftar pembayaran."
+    if not zannpay_service.callback_url(settings):
+        message += (
+            "\n\n⚠️ WEBHOOK_URL atau ZANNPAY_CALLBACK_URL belum diisi. "
+            "Pembayaran tetap dicek berkala, tetapi webhook tidak aktif."
+        )
+    await db.audit(int(update.effective_user.id), "zannpay_method", "aktif")
+    await helpers.render(
+        update.callback_query,
+        "✅ <b>Metode pembayaran aktif</b>\n\n"
+        f"{esc(message)}\n\n"
+        "Pembeli sekarang melihat <b>Pembayaran Otomatis → "
+        "QRIS Otomatis (ZANNPAY)</b> saat membayar pesanan.",
+        admin_kb.back_admin("adm:znp", "⬅️ ZANNPAY"),
+    )
+
+
 async def _show_atlantic(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ) -> None:
@@ -2448,6 +2565,63 @@ async def _route(
         await _show_tokoshopp(update, context)
         return
 
+    if section == "znp":
+        action = args[0] if args else "home"
+        prompts = {
+            "merchant": (
+                "zannpay_merchant",
+                "🏷️ <b>Merchant ID ZANNPAY</b>\n\n"
+                "Kirim Merchant ID dari dashboard ZANNPAY (contoh: ZNCLLIRA). "
+                "Huruf besar dan angka, tanpa spasi.",
+            ),
+            "secret": (
+                "zannpay_secret",
+                "🔑 <b>Secret Key ZANNPAY</b>\n\n"
+                "Kirim Secret Key dari dashboard ZANNPAY. Salin apa adanya, "
+                "tanpa spasi.",
+            ),
+            "pin": (
+                "zannpay_pin",
+                "🔢 <b>PIN ZANNPAY</b>\n\n"
+                "Kirim PIN 6 digit akun merchant. PIN hanya dipakai untuk "
+                "membaca profil dan saldo saat tes koneksi.",
+            ),
+        }
+        if action in prompts:
+            kind, text = prompts[action]
+            context.user_data["admin_input"] = {"kind": kind}
+            context.user_data["state"] = "admin_input"
+            await helpers.render(
+                update.callback_query,
+                text + "\n\nPesan berisi rahasia dihapus otomatis setelah disimpan.",
+                admin_kb.back_admin("adm:znp", "⬅️ ZANNPAY"),
+            )
+            return
+        if action == "test":
+            await _test_zannpay(update, context)
+            return
+        if action == "add":
+            await _enable_zannpay_method(update, context)
+            return
+        if action == "cara":
+            await helpers.render(
+                update.callback_query,
+                "📖 <b>Cara Mendapatkan Kredensial ZANNPAY</b>\n\n"
+                "1. Buka <a href=\"https://zannpay.com\">zannpay.com</a> dan "
+                "masuk ke akun merchant.\n"
+                "2. Buka menu API / Developer. Salin Merchant ID dan Secret Key.\n"
+                "3. Kirim keduanya ke bot ini lewat tombol di menu ZANNPAY.\n"
+                "4. Tekan 🧪 Tes Koneksi API untuk memastikan kredensial diterima.\n"
+                "5. Isi WEBHOOK_URL atau ZANNPAY_CALLBACK_URL agar webhook "
+                "pembayaran aktif. Tanpa URL publik, pembayaran tetap dicek "
+                "berkala oleh bot.\n\n"
+                "Jangan pernah menempelkan secret key ke chat selain lewat menu ini.",
+                admin_kb.back_admin("adm:znp", "⬅️ ZANNPAY"),
+            )
+            return
+        await _show_zannpay(update, context)
+        return
+
     if section == "pk":
         action = args[0] if args else "home"
         if action == "m":
@@ -3088,6 +3262,67 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             context,
             "API key TOKOSHOPP",
             admin_kb.back_admin("adm:tks", "⬅️ TOKOSHOPP"),
+        )
+        return True
+
+    # -------------------------------------------------------------- ZANNPAY
+    if kind == "zannpay_merchant":
+        merchant = zannpay_service.clean_merchant(text)
+        if not zannpay_service.is_valid_merchant(merchant):
+            await fail(
+                "Merchant ID tidak valid. Gunakan huruf dan angka, 3-32 "
+                "karakter (contoh: ZNCLLIRA).",
+                admin_kb.back_admin("adm:znp", "⬅️ ZANNPAY"),
+            )
+            return True
+        await db.set_setting("zannpay_merchant", merchant)
+        await db.set_setting("zannpay_status", "")
+        await db.audit(uid, "zannpay_merchant", "diperbarui")
+        await _finish_secret_input(
+            update,
+            context,
+            "Merchant ID ZANNPAY",
+            admin_kb.back_admin("adm:znp", "⬅️ ZANNPAY"),
+        )
+        return True
+
+    if kind == "zannpay_secret":
+        secret = zannpay_service.clean_text(text)
+        if not zannpay_service.is_valid_secret(secret):
+            await fail(
+                "Secret key tidak valid. Salin Secret Key dari dashboard "
+                "ZANNPAY lalu kirim ulang.",
+                admin_kb.back_admin("adm:znp", "⬅️ ZANNPAY"),
+            )
+            return True
+        await db.set_setting("zannpay_secret_key", secretbox.seal(secret))
+        await db.set_setting("zannpay_secret_key_updated_at", utc_iso())
+        await db.set_setting("zannpay_status", "")
+        await db.audit(uid, "zannpay_secret_key", "diperbarui")
+        await _finish_secret_input(
+            update,
+            context,
+            "Secret Key ZANNPAY",
+            admin_kb.back_admin("adm:znp", "⬅️ ZANNPAY"),
+        )
+        return True
+
+    if kind == "zannpay_pin":
+        pin = zannpay_service.clean_text(text)
+        if not zannpay_service.is_valid_pin(pin):
+            await fail(
+                "PIN harus 6 angka.",
+                admin_kb.back_admin("adm:znp", "⬅️ ZANNPAY"),
+            )
+            return True
+        await db.set_setting("zannpay_pin", secretbox.seal(pin))
+        await db.set_setting("zannpay_status", "")
+        await db.audit(uid, "zannpay_pin", "diperbarui")
+        await _finish_secret_input(
+            update,
+            context,
+            "PIN ZANNPAY",
+            admin_kb.back_admin("adm:znp", "⬅️ ZANNPAY"),
         )
         return True
 

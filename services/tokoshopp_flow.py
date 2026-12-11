@@ -98,9 +98,10 @@ def _qr_file(invoice: object, raw: str) -> "Path | None":
     return path
 
 
-def qr_image(invoice: object, raw: object) -> "Path | None":
-    """Path PNG dari data base64 TOKOSHOPP, atau ``None``."""
+def qr_image(invoice: object, transaction: object) -> "Path | None":
+    """Path PNG dari baris transaksi (kolom ``qr_image``) atau data base64."""
 
+    raw = transaction.get("qr_image") if isinstance(transaction, Mapping) else transaction
     text = str(raw or "").strip()
     if not text:
         return None
@@ -651,7 +652,11 @@ def payment_text(
     return "\n".join(lines)
 
 
+# Nama kelas error dipakai handler agar dispatch gateway bisa seragam.
+GatewayError = TokoshoppError
+
 __all__ = [
+    "GatewayError",
     "LABEL",
     "MIN_AMOUNT",
     "cancel_transaction",

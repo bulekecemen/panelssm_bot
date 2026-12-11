@@ -22,6 +22,7 @@ from services import (
     orders as order_service,
     atlantic as atlantic_service,
     tokoshopp_flow as tokoshopp_service,
+    zannpay_flow as zannpay_service,
     pricing,
     receipts,
 )
@@ -37,6 +38,12 @@ from utils.helpers import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Gateway QRIS otomatis: jenis metode → modul alurnya.
+AUTO_FLOWS = {
+    "tokoshopp": tokoshopp_service,
+    "zannpay": zannpay_service,
+}
 
 PER_PAGE = 8
 HISTORY_PER_PAGE = 6
@@ -745,9 +752,10 @@ async def _active_methods(db) -> "list[dict[str, Any]]":
 
 
 def _is_automatic(method: Mapping[str, Any]) -> bool:
-    """True untuk gateway otomatis: Atlantic atau TOKOSHOPP."""
+    """True untuk gateway otomatis: Atlantic, TOKOSHOPP, atau ZANNPAY."""
 
-    return str(method.get("kind") or "") in ("atlantic", "tokoshopp")
+    kind = str(method.get("kind") or "")
+    return kind == "atlantic" or kind in AUTO_FLOWS
 
 
 async def _method_kind(db: Database, method_id: int) -> str:
@@ -886,8 +894,9 @@ async def _show_payment_card_method(
     if str(method.get("kind") or "") == "atlantic":
         await _show_atlantic_card(update, context, order, method)
         return
-    if str(method.get("kind") or "") == "tokoshopp":
-        await _show_tokoshopp_card(update, context, order, method)
+    flow = AUTO_FLOWS.get(str(method.get("kind") or ""))
+    if flow is not None:
+        await _show_qris_auto_card(update, context, order, method, flow)
         return
 
     code = int(order.get("unique_code") or 0)
@@ -1034,13 +1043,14 @@ async def _show_atlantic_card(
     )
 
 
-async def _show_tokoshopp_card(
+async def _show_qris_auto_card(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
     order: Mapping[str, Any],
     method: Mapping[str, Any],
+    flow,
 ) -> None:
-    """Pembayaran QRIS otomatis TOKOSHOPP untuk pesanan SMM."""
+    """Pembayaran QRIS otomatis (TOKOSHOPP / ZANNPAY) untuk pesanan SMM."""
 
     if atlantic_service.deadline_passed(order):
         await helpers.render(
@@ -1061,23 +1071,23 @@ async def _show_tokoshopp_card(
     db = get_db(context)
     settings = await db.get_settings()
     back = menus.back_menu("⬅️ Metode Pembayaran", f"pm:{order['id']}")
-    if not tokoshopp_service.is_ready(settings):
+    if not flow.is_ready(settings):
         await helpers.render(
             update.callback_query,
             "⚡ <b>Pembayaran Otomatis belum aktif</b>\n\n"
-            "Admin belum mengisi API key TOKOSHOPP. Pilih metode lain atau "
-            "hubungi admin.",
+            f"Admin belum mengisi pengaturan {esc(flow.LABEL)}. Pilih metode "
+            "lain atau hubungi admin.",
             back,
         )
         return
 
     try:
-        transaction = await tokoshopp_service.ensure_transaction(
+        transaction = await flow.ensure_transaction(
             db, "smm", order, settings, method
         )
-    except tokoshopp_service.TokoshoppError as exc:
+    except flow.GatewayError as exc:
         logger.warning(
-            "TOKOSHOPP gagal membuat order %s: %s", order["invoice"], exc
+            "%s gagal membuat order %s: %s", flow.LABEL, order["invoice"], exc
         )
         await helpers.render(
             update.callback_query,
@@ -1089,10 +1099,8 @@ async def _show_tokoshopp_card(
         return
 
     store = str(settings.get("bot_name") or "PENELSSMSTORE").strip() or "PENELSSMSTORE"
-    text = tokoshopp_service.payment_text(order, transaction, store)
-    image = tokoshopp_service.qr_image(
-        order["invoice"], transaction.get("qr_image")
-    )
+    text = flow.payment_text(order, transaction, store)
+    image = flow.qr_image(order["invoice"], transaction)
     if image is None:
         text += (
             "\n\n⚠️ Gambar QR tidak tersedia. Tekan "
@@ -1132,8 +1140,9 @@ async def _check_atlantic_payment(
         return
 
     settings = await db.get_settings()
-    if await _method_kind(db, method_id) == "tokoshopp":
-        ok, message, transaction = await tokoshopp_service.check_and_settle(
+    flow = AUTO_FLOWS.get(await _method_kind(db, method_id))
+    if flow is not None:
+        ok, message, transaction = await flow.check_and_settle(
             context.bot, db, settings, "smm", order_id
         )
     else:
@@ -1175,8 +1184,9 @@ async def _cancel_atlantic(
         return
 
     settings = await db.get_settings()
-    if await _method_kind(db, method_id) == "tokoshopp":
-        ok, message = await tokoshopp_service.cancel_transaction(
+    flow = AUTO_FLOWS.get(await _method_kind(db, method_id))
+    if flow is not None:
+        ok, message = await flow.cancel_transaction(
             context.bot, db, settings, "smm", order_id
         )
     else:

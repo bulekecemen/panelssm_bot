@@ -49,7 +49,10 @@ from services import (  # noqa: E402
     jobs as jobs_service,
     tokoshopp_flow as tokoshopp_flow_service,
     tokoshopp_pay as tokoshopp_service,
+    zannpay_flow as zannpay_flow_service,
+    zannpay_pay as zannpay_service,
 )
+import zannpay  # noqa: E402
 from tokoshopp.models import PaymentStatus, QrisTransaction  # noqa: E402
 from admin import panel as admin_panel  # noqa: E402
 from keyboards import admin_kb, menus, nokos_kb  # noqa: E402
@@ -2648,6 +2651,202 @@ async def run() -> None:
             "QRIS TOKOSHOPP tersimpan, nominal & kartu benar, status dicek",
         )
         await tks_db.close()
+
+        # ---------------------------------- pembayaran otomatis ZANNPAY
+        print("\n[12k] Pembayaran QRIS otomatis ZANNPAY")
+        check(
+            "adm:znp" in _markup_callbacks(admin_kb.settings_menu())
+            and "adm:znp" in _markup_callbacks(admin_kb.payment_methods_list([], 0, 1))
+            and {
+                "adm:znp:merchant",
+                "adm:znp:secret",
+                "adm:znp:pin",
+                "adm:znp:test",
+                "adm:znp:add",
+            }
+            <= _markup_callbacks(admin_kb.zannpay_menu(True))
+            and hasattr(jobs_service, "zannpay_sync_job"),
+            "panel ZANNPAY lengkap & job sinkron terdaftar",
+        )
+        check(
+            zannpay_service.merchant({"zannpay_merchant": "zncllira"}) == "ZNCLLIRA"
+            and zannpay_service.payment_code({}) == "QRISNB"
+            and zannpay_service.type_fee({}) == "merchant"
+            and zannpay_service.base_url({}) == "https://api.zannpay.com/v1"
+            and zannpay_service.is_valid_merchant("ZNCLLIRA")
+            and not zannpay_service.is_valid_merchant("Z N")
+            and zannpay_service.is_valid_secret("x" * 20)
+            and not zannpay_service.is_valid_secret("pendek")
+            and zannpay_service.is_valid_pin("123456")
+            and not zannpay_service.is_valid_pin("12345"),
+            "validasi merchant/secret/PIN & nilai bawaan ZANNPAY benar",
+        )
+        znp_sealed = secretbox.seal("zannpaySecret98765")
+        check(
+            "Secret" not in znp_sealed
+            and zannpay_service.secret_key({"zannpay_secret_key": znp_sealed})
+            == "zannpaySecret98765"
+            and "Secret" not in zannpay_service.mask({"zannpay_secret_key": znp_sealed})
+            and zannpay_service.is_configured(
+                {"zannpay_merchant": "ZNCLLIRA", "zannpay_secret_key": znp_sealed}
+            )
+            and not zannpay_service.is_configured({}),
+            "secret key ZANNPAY terenkripsi & status terkonfigurasi benar",
+        )
+        check(
+            zannpay.sign("ZNCLLIRA", "rahasia", "INV-1001")
+            == hashlib.sha256(
+                ("ZNCLLIRA" + "rahasia" + "INV-1001").encode()
+            ).hexdigest()
+            and zannpay.sign("ZNCLLIRA", "rahasia")
+            == hashlib.sha256(("ZNCLLIRA" + "rahasia").encode()).hexdigest()
+            and zannpay_service.callback_url(
+                {"zannpay_callback_url": "https://toko.test/cb"}
+            )
+            == "https://toko.test/cb",
+            "signature SHA-256 ZANNPAY sesuai rumus resmi & callback dibaca",
+        )
+
+        class _FakeZnpSession:
+            def __init__(self, payload) -> None:
+                self.payload = payload
+                self.bodies = []
+
+            def post(self, url, json=None, headers=None, timeout=None):
+                self.bodies.append(dict(json or {}))
+                return SimpleNamespace(
+                    status_code=200, headers={}, json=lambda: self.payload
+                )
+
+            def close(self) -> None:
+                return None
+
+        fake_znp = _FakeZnpSession(
+            {
+                "status": True,
+                "data": {
+                    "trx_svr": "ZP-TRX-1",
+                    "trx_id": "INV-ZNP-1",
+                    "status": "Pending",
+                    "amount": 25000,
+                    "qr_content": "000201010212",
+                },
+            }
+        )
+        znp_client = zannpay.ZannpayClient("ZNCLLIRA", "rahasia", session=fake_znp)
+        znp_trx = znp_client.create_qris(
+            "INV-ZNP-1", 25000, callback_url="https://toko.test/cb"
+        )
+        znp_client.close()
+        znp_sent = fake_znp.bodies[0] if fake_znp.bodies else {}
+        check(
+            znp_trx.trx_svr == "ZP-TRX-1"
+            and znp_trx.status == "pending"
+            and znp_trx.amount == 25_000
+            and znp_sent.get("request") == "new"
+            and znp_sent.get("merchant") == "ZNCLLIRA"
+            and znp_sent.get("type_fee") == "merchant"
+            and znp_sent.get("signature")
+            == hashlib.sha256(
+                ("ZNCLLIRA" + "rahasia" + "INV-ZNP-1").encode()
+            ).hexdigest()
+            and "rahasia" not in json.dumps(znp_sent),
+            "klien ZANNPAY kirim signature benar & rahasia tidak ikut terkirim",
+        )
+
+        znp_db = Database(str(Path(tmp) / "zannpay_flow.db"))
+        await znp_db.connect()
+        await znp_db.set_setting("zannpay_merchant", "ZNCLLIRA")
+        await znp_db.set_setting("zannpay_secret_key", secretbox.seal("rahasiaPanjang123"))
+        await znp_db.set_setting("zannpay_callback_url", "https://toko.test/cb")
+
+        async def _fake_znp_run(settings, method, *args, **kwargs):
+            if method == "create_qris":
+                return zannpay.QrisTransaction(
+                    trx_svr="ZP-SC-1",
+                    trx_id=args[0],
+                    status="pending",
+                    amount=25_000,
+                    qr_content="00020101021226670016ID.CO.QRIS",
+                )
+            return zannpay.PaymentStatus(status="Pending", amount=25_000)
+
+        _original_znp_run = zannpay_flow_service._run
+        _original_znp_dir = zannpay_flow_service.RECEIPT_DIR
+        zannpay_flow_service._run = _fake_znp_run
+        zannpay_flow_service.RECEIPT_DIR = str(Path(tmp) / "znp_qris")
+        znp_order = {
+            "id": 1,
+            "invoice": "INV-ZNP-1",
+            "total_price": 25_000,
+            "service_name": "Tes",
+            "payment_deadline": utc_iso(helpers.now_utc() + timedelta(minutes=30)),
+        }
+        try:
+            znp_row = await zannpay_flow_service.ensure_transaction(
+                znp_db,
+                "smm",
+                znp_order,
+                await znp_db.get_settings(),
+                {"id": 4, "label": "QRIS Otomatis (ZANNPAY)"},
+            )
+            znp_text = zannpay_flow_service.payment_text(znp_order, znp_row, "Toko")
+            znp_ok, znp_message, _ = await zannpay_flow_service.check_and_settle(
+                None, znp_db, await znp_db.get_settings(), "smm", 1
+            )
+            znp_png = zannpay_flow_service.qr_image("INV-ZNP-1", znp_row)
+        finally:
+            zannpay_flow_service._run = _original_znp_run
+            zannpay_flow_service.RECEIPT_DIR = _original_znp_dir
+        check(
+            znp_row["transaction_id"] == "ZP-SC-1"
+            and str(znp_row["gateway_order_id"]).startswith("INV-ZNP-1")
+            and znp_row["status"] == "pending"
+            and znp_row["pay_amount"] == 25_000
+            and znp_png is not None
+            and znp_png.exists()
+            and "ZP-SC-1" in znp_text
+            and "25.000" in znp_text
+            and not znp_ok
+            and "belum terdeteksi" in znp_message.lower(),
+            "QRIS ZANNPAY tersimpan, kartu & gambar QR benar, status dicek",
+        )
+
+        bad_sig_payload = {
+            "data": {
+                "trx_id": "INV-ZNP-1",
+                "trx_svr": "ZP-SC-1",
+                "status": "Pending",
+                "amount": "25000",
+                "signature": "salah",
+            }
+        }
+        bad_sig_code, _, _ = await pay_webhook_service.ingest(
+            znp_db,
+            None,
+            "zannpay",
+            bad_sig_payload,
+            json.dumps(bad_sig_payload),
+            "",
+            "",
+        )
+        good_payload = {
+            "data": {
+                "trx_id": "INV-ZNP-1",
+                "trx_svr": "ZP-SC-1",
+                "status": "Pending",
+                "amount": "25000",
+                "signature": zannpay.sign("ZNCLLIRA", "rahasiaPanjang123", "INV-ZNP-1"),
+            }
+        }
+        good_code, good_log, _ = await pay_webhook_service.ingest(
+            znp_db, None, "zannpay", good_payload, json.dumps(good_payload), "", ""
+        )
+        check(
+            bad_sig_code == 401 and good_code == 200 and good_log > 0,
+            "webhook ZANNPAY tolak signature salah & terima signature resmi",
+        )
+        await znp_db.close()
 
         # -------------------------------------- notifikasi panjang & throttle
         print("\n[13] Notifikasi panjang & throttle per chat")

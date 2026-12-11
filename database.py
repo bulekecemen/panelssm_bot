@@ -193,6 +193,36 @@ CREATE TABLE IF NOT EXISTS tokoshopp_orders (
 CREATE INDEX IF NOT EXISTS idx_tokoshopp_orders_status
     ON tokoshopp_orders(status);
 
+-- Transaksi QRIS otomatis ZANNPAY. ``gateway_order_id`` adalah trx_id yang
+-- dikirim ke ZANNPAY; ``transaction_id`` adalah trx_svr dari server ZANNPAY.
+-- Satu pesanan hanya punya satu baris agar tidak ada dua QR aktif sekaligus.
+CREATE TABLE IF NOT EXISTS zannpay_orders (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_kind     TEXT NOT NULL DEFAULT 'smm',
+    order_id       INTEGER NOT NULL,
+    transaction_id TEXT NOT NULL UNIQUE,
+    gateway_order_id TEXT NOT NULL,
+    base_amount    INTEGER NOT NULL DEFAULT 0,
+    pay_amount     INTEGER NOT NULL DEFAULT 0,
+    qr_content     TEXT,
+    qr_url         TEXT,
+    checkout_url   TEXT,
+    status         TEXT NOT NULL DEFAULT 'pending',
+    gateway_status TEXT NOT NULL DEFAULT 'pending',
+    method_id      INTEGER,
+    method_label   TEXT NOT NULL DEFAULT '',
+    expires_at     TEXT,
+    paid_at        TEXT,
+    created_at     TEXT NOT NULL,
+    updated_at     TEXT NOT NULL,
+    UNIQUE (order_kind, order_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_zannpay_orders_status
+    ON zannpay_orders(status);
+CREATE INDEX IF NOT EXISTS idx_zannpay_orders_gateway
+    ON zannpay_orders(gateway_order_id);
+
 -- Log webhook Atlantic. ``fingerprint`` mencegah event status yang sama
 -- diproses dua kali, tetapi status berikutnya (processing -> success) tetap
 -- diterima karena fingerprint berbeda. Isi payload disimpan tanpa API key.

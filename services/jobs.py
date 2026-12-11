@@ -14,6 +14,7 @@ from services import (
     orders,
     atlantic as atlantic_service,
     tokoshopp_flow as tokoshopp_service,
+    zannpay_flow as zannpay_service,
     receipts,
 )
 from utils.helpers import utc_iso
@@ -30,6 +31,8 @@ STUCK_INTERVAL = 120
 ATLANTIC_INTERVAL = 30
 # QRIS TOKOSHOPP hanya berlaku 5 menit, jadi diperiksa lebih sering.
 TOKOSHOPP_INTERVAL = 20
+# QRIS ZANNPAY berlaku 30 menit; cek tiap 20 detik agar lunas cepat diproses.
+ZANNPAY_INTERVAL = 20
 # Daftar metode deposit diambil ulang tiap 30 menit agar batas & biaya terbaru.
 ATLANTIC_METHODS_INTERVAL = 1800
 
@@ -102,6 +105,18 @@ async def tokoshopp_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
             logger.info("%s pembayaran QRIS TOKOSHOPP terverifikasi.", settled)
     except Exception:  # noqa: BLE001 - job tidak boleh mematikan bot
         logger.exception("Job sinkronisasi TOKOSHOPP gagal.")
+
+
+async def zannpay_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Verifikasi otomatis QRIS ZANNPAY yang masih menunggu pembayaran."""
+
+    db = context.application.bot_data["db"]
+    try:
+        settled = await zannpay_service.poll_pending(context.bot, db)
+        if settled:
+            logger.info("%s pembayaran QRIS ZANNPAY terverifikasi.", settled)
+    except Exception:  # noqa: BLE001 - job tidak boleh mematikan bot
+        logger.exception("Job sinkronisasi ZANNPAY gagal.")
 
 
 async def atlantic_methods_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -223,6 +238,12 @@ def setup_jobs(application, sync_interval: int = 300) -> None:
         interval=TOKOSHOPP_INTERVAL,
         first=50,
         name="tokoshopp_sync",
+    )
+    job_queue.run_repeating(
+        zannpay_sync_job,
+        interval=ZANNPAY_INTERVAL,
+        first=55,
+        name="zannpay_sync",
     )
     job_queue.run_repeating(
         atlantic_methods_job,

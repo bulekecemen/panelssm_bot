@@ -154,10 +154,14 @@ def payment_methods(
     """
 
     automatic = [
-        row for row in methods if str(row.get("kind") or "") in ("atlantic", "tokoshopp")
+        row
+        for row in methods
+        if str(row.get("kind") or "") in ("atlantic", "tokoshopp", "zannpay")
     ]
     manual = [
-        row for row in methods if str(row.get("kind") or "") not in ("atlantic", "tokoshopp")
+        row
+        for row in methods
+        if str(row.get("kind") or "") not in ("atlantic", "tokoshopp", "zannpay")
     ]
     rows: "list[list[InlineKeyboardButton]]" = [
         [btn(f"⚡ {row['label']}", f"nks:pm:{order_id}:{row['id']}", style="success")]
