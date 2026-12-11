@@ -259,6 +259,46 @@
             "user_editable": true,
             "rules": "nullable|string",
             "field_type": "text"
+        },
+        {
+            "name": "Mode Webhook Pembayaran",
+            "description": "1 = bot juga membuka endpoint webhook pembayaran (Flask) di Port Webhook Pembayaran. 0 = mati (pembayaran tetap dicek otomatis tiap 20 detik).",
+            "env_variable": "PAY_WEBHOOK_ENABLED",
+            "default_value": "0",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|boolean",
+            "field_type": "text"
+        },
+        {
+            "name": "Port Webhook Pembayaran",
+            "description": "Port di dalam container untuk endpoint webhook pembayaran. Harus beda dari Port Webhook Telegram, dan harus dipetakan ke allocation server.",
+            "env_variable": "PAY_WEBHOOK_PORT",
+            "default_value": "8445",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|integer|min:1024|max:65535",
+            "field_type": "text"
+        },
+        {
+            "name": "Secret Webhook Pembayaran",
+            "description": "Secret global webhook pembayaran untuk provider yang tidak punya secret sendiri.",
+            "env_variable": "PAY_WEBHOOK_SECRET",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string",
+            "field_type": "text"
+        },
+        {
+            "name": "Secret per Provider",
+            "description": "Secret khusus tiap layanan, format nama:secret dipisah koma. Contoh: tripay:abc123,midtrans:def456. Kosong = semua memakai Secret Webhook Pembayaran.",
+            "env_variable": "PAY_WEBHOOK_SECRETS",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string",
+            "field_type": "text"
         }
     ]
 }

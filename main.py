@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -129,6 +130,7 @@ def register_handlers(application: Application) -> None:
     application.add_handler(CommandHandler("nokos", nokos_handlers.nokos_command))
     application.add_handler(CommandHandler("admin", admin_entry))
     application.add_handler(CommandHandler("id", common.id_command))
+    application.add_handler(CommandHandler("webhooklog", common.webhooklog_command))
     application.add_handler(CommandHandler("cancel", common.cancel))
     application.add_handler(
         CallbackQueryHandler(cb_admin, pattern=r"^adm:")
@@ -275,6 +277,38 @@ def _run_polling_with_retry(
             _prepare_event_loop()
 
 
+def _start_pay_webhook(listen: str, port: int, telegram_port: "int | None") -> None:
+    """Jalankan webhook pembayaran di thread latar.
+
+    Port harus beda dari port webhook Telegram, karena keduanya membuka
+    socket di proses yang sama.
+    """
+
+    if telegram_port == port:
+        logger.error(
+            "PAY_WEBHOOK_PORT (%s) sama dengan WEBHOOK_PORT; webhook pembayaran "
+            "tidak dijalankan. Ganti PAY_WEBHOOK_PORT.",
+            port,
+        )
+        return
+    try:
+        from webhook import run_server
+    except Exception:  # noqa: BLE001 - bot tetap jalan tanpa webhook pembayaran
+        logger.exception("Webhook pembayaran gagal dimuat; bot tetap berjalan.")
+        return
+
+    thread = threading.Thread(
+        target=run_server,
+        args=(listen, port),
+        name="pay_webhook",
+        daemon=True,
+    )
+    thread.start()
+    logger.info(
+        "Webhook pembayaran aktif di port %s (rute /webhook/pay/<provider>).", port
+    )
+
+
 def main() -> None:
     ensure_directories()
     setup_logging()
@@ -294,7 +328,21 @@ def main() -> None:
     application = build_application()
     _prepare_event_loop()
 
-    from config import WEBHOOK_LISTEN, WEBHOOK_PORT, WEBHOOK_PATH, WEBHOOK_SECRET
+    from config import (
+        PAY_WEBHOOK_ENABLED,
+        PAY_WEBHOOK_PORT,
+        WEBHOOK_LISTEN,
+        WEBHOOK_PORT,
+        WEBHOOK_PATH,
+        WEBHOOK_SECRET,
+    )
+
+    if PAY_WEBHOOK_ENABLED:
+        _start_pay_webhook(
+            WEBHOOK_LISTEN,
+            PAY_WEBHOOK_PORT,
+            WEBHOOK_PORT if WEBHOOK_URL else None,
+        )
 
     if WEBHOOK_URL:
         logger.info("Memulai webhook Telegram di %s…", WEBHOOK_URL)

@@ -119,6 +119,20 @@ def signature_matches(secret: str, header: str, body: bytes) -> bool:
     return hmac.compare_digest(expected, value.lower())
 
 
+def token_matches(secret: str, token: str) -> bool:
+    """True bila token yang dikirim sama persis dengan secret provider.
+
+    Dipakai layanan web yang tidak bisa membuat HMAC dan hanya bisa mengirim
+    token di header atau URL.
+    """
+
+    secret = str(secret or "").strip()
+    token = str(token or "").strip()
+    if not secret or not token:
+        return False
+    return hmac.compare_digest(secret, token)
+
+
 def signature_from_headers(headers: Mapping[str, str]) -> str:
     for name in SIGNATURE_HEADERS:
         value = headers.get(name) or headers.get(name.lower())
@@ -519,8 +533,13 @@ async def ingest(
     raw: str,
     secret: str,
     signature: str,
+    token: str = "",
 ) -> "tuple[int, int, str]":
-    """Catat lalu proses satu webhook; kembalikan ``(http, log_id, pesan)``."""
+    """Catat lalu proses satu webhook; kembalikan ``(http, log_id, pesan)``.
+
+    Keamanan: signature HMAC body **atau** token yang sama dengan secret
+    provider. Token dipakai layanan web yang tidak bisa membuat HMAC.
+    """
 
     provider = str(provider or "generic").strip().lower()
     if not PROVIDER_RE.match(provider):
@@ -532,7 +551,10 @@ async def ingest(
 
     if not secret:
         return 503, 0, "PAY_WEBHOOK_SECRET belum diatur."
-    if not signature_matches(secret, signature, raw.encode()):
+    if not (
+        signature_matches(secret, signature, raw.encode())
+        or token_matches(secret, token)
+    ):
         log_id, _ = await record(
             db,
             {"provider": provider, "fingerprint": f"bad-sig:{utc_iso()}"},

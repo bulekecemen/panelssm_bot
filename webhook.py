@@ -28,7 +28,12 @@ from telegram import Bot
 BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
 
-from config import BOT_TOKEN, PAY_WEBHOOK_SECRET, WEBHOOK_LISTEN  # noqa: E402
+from config import (  # noqa: E402
+    BOT_TOKEN,
+    PAY_WEBHOOK_SECRET,
+    PAY_WEBHOOK_SECRETS,
+    WEBHOOK_LISTEN,
+)
 from database import open_database  # noqa: E402
 from services import pay_webhook  # noqa: E402
 
@@ -43,20 +48,35 @@ def _payload() -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def _token() -> str:
+    """Token dari header ``X-Webhook-Token`` atau query ``?token=``/``?secret=``."""
+
+    value = (
+        request.headers.get("X-Webhook-Token")
+        or request.args.get("token")
+        or request.args.get("secret")
+        or ""
+    )
+    return str(value).strip()
+
+
 async def _ingest_pay(provider: str, raw: str) -> "tuple[int, int, str]":
     """Buka database lalu proses webhook pembayaran generik."""
 
+    name = str(provider or "generic").strip().lower()
+    secret = PAY_WEBHOOK_SECRETS.get(name) or PAY_WEBHOOK_SECRET
     db = await open_database()
     try:
         bot = Bot(BOT_TOKEN) if BOT_TOKEN else None
         return await pay_webhook.ingest(
             db,
             bot,
-            provider,
+            name,
             _payload(),
             raw,
-            PAY_WEBHOOK_SECRET,
+            secret,
             pay_webhook.signature_from_headers(request.headers),
+            _token(),
         )
     finally:
         await db.close()
@@ -86,6 +106,18 @@ def health():
     return "Payment webhook OK", 200
 
 
+def run_server(host: str = "", port: int = 0) -> None:
+    """Jalankan endpoint webhook pembayaran.
+
+    Dipakai oleh ``webhook.py`` (proses sendiri) dan oleh ``main.py`` saat
+    ``PAY_WEBHOOK_ENABLED=1`` (thread latar, port terpisah).
+    """
+
+    bind_host = host or WEBHOOK_LISTEN or "0.0.0.0"
+    bind_port = int(port) or int(os.getenv("WEBHOOK_PORT", "8444"))
+    logger.info("Webhook pembayaran mendengarkan di %s:%s", bind_host, bind_port)
+    app.run(host=bind_host, port=bind_port, threaded=True)
+
+
 if __name__ == "__main__":
-    port = int(os.getenv("WEBHOOK_PORT", "8444"))
-    app.run(host=WEBHOOK_LISTEN or "0.0.0.0", port=port)
+    run_server()

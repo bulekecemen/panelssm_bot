@@ -185,6 +185,56 @@ async def id_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     )
 
 
+_WEBHOOK_STATE = {
+    0: "⏳ menunggu",
+    1: "✅ diproses",
+    2: "♻️ duplikat",
+    3: "❔ tidak cocok",
+    4: "⚠️ gagal",
+}
+
+
+async def webhooklog_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Tampilkan 10 event webhook pembayaran terakhir (khusus admin)."""
+
+    user = update.effective_user
+    if not is_admin(user.id if user else None):
+        await unknown_command(update, context)
+        return
+    db = context.application.bot_data.get("db")
+    if db is None or update.message is None:
+        return
+    rows = await db.fetchall(
+        "SELECT id, provider, reference, status, amount, processed, error, created_at "
+        "FROM pay_webhooks ORDER BY id DESC LIMIT 10"
+    )
+    if not rows:
+        text = (
+            "📥 <b>Webhook Pembayaran</b>\n\nBelum ada event masuk.\n\n"
+            "URL: <code>/webhook/pay/&lt;nama&gt;</code>"
+        )
+    else:
+        lines = ["📥 <b>Webhook Pembayaran (10 terakhir)</b>", ""]
+        for row in rows:
+            state = _WEBHOOK_STATE.get(int(row["processed"]), "?")
+            lines.append(
+                f"{state} <b>{helpers.esc(str(row['provider'] or 'generic'))}</b> "
+                f"· {helpers.esc(str(row['status'] or '-'))}"
+            )
+            line = f"   <code>{helpers.esc(str(row['reference'] or '-'))}</code>"
+            if int(row["amount"] or 0):
+                line += f" · Rp{int(row['amount']):,}".replace(",", ".")
+            lines.append(line)
+            if row["error"]:
+                lines.append(f"   ⚠️ {helpers.esc(str(row['error'])[:120])}")
+        lines.append("")
+        lines.append("Detail lengkap tersimpan di tabel <code>pay_webhooks</code>.")
+        text = "\n".join(lines)
+    await update.message.reply_text(
+        text, parse_mode=ParseMode.HTML, disable_web_page_preview=True
+    )
+
+
 async def unknown_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await helpers.temp(
         update,

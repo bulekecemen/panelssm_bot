@@ -561,6 +561,127 @@ Kosongkan **Mode Webhook**, lalu restart. Bot menghapus webhook lama sendiri, ja
 
 ---
 
+## 12.2 Webhook pembayaran & webhook dari layanan lain
+
+Bot bisa menerima event dari gateway pembayaran apa pun atau dari layanan otomasi (n8n, Make, Zapier, skrip sendiri, form website). Tidak perlu ubah kode: nama layanan cukup ditulis di URL.
+
+### Langkah 1 — Aktifkan endpoint di bot
+
+Tab **Startup** server bot:
+
+| Variabel | Nilai |
+|---|---|
+| Mode Webhook Pembayaran | `1` |
+| Port Webhook Pembayaran | `8445` |
+| Secret Webhook Pembayaran | hasil `openssl rand -hex 32` |
+| Secret per Provider | kosong, atau misal `n8n:rahasia1,tripay:rahasia2` |
+
+Bila **Mode Webhook Pembayaran** masih `0`, event tidak diterima. Pembayaran tetap dicek otomatis tiap 20 detik, jadi QRIS tetap lunas tanpa webhook.
+
+### Langkah 2 — Buka port 8445
+
+1. Panel → **Admin → Nodes → node Anda → Allocations**.
+2. Buat allocation dengan port **8445** (sama dengan **Port Webhook Pembayaran**).
+3. Buka server bot → tab **Network** → tambahkan allocation `IP_VPS:8445`.
+
+Pterodactyl memakai nomor port yang sama di host dan di container, jadi kedua angka harus sama.
+
+### Langkah 3 — Domain dan HTTPS
+
+Arahkan A record `pay.domainanda.com` ke IP VPS, lalu di VPS:
+
+```bash
+sudo tee /etc/nginx/sites-available/pay >/dev/null <<'EOF'
+server {
+    listen 80;
+    server_name pay.domainanda.com;
+
+    location / {
+        proxy_pass http://127.0.0.1:8445;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+    }
+}
+EOF
+sudo ln -sf /etc/nginx/sites-available/pay /etc/nginx/sites-enabled/pay
+sudo nginx -t && sudo systemctl reload nginx
+sudo certbot --nginx -d pay.domainanda.com
+```
+
+Uji: `curl https://pay.domainanda.com/` harus menjawab `Payment webhook OK`.
+
+### Langkah 4 — URL untuk tiap layanan
+
+```
+https://pay.domainanda.com/webhook/pay/<nama>
+```
+
+`<nama>` = huruf kecil, angka, `-` atau `_`, maksimal 32 karakter. Contoh: `/webhook/pay/n8n`, `/webhook/pay/tripay`, `/webhook/pay/website`.
+
+### Langkah 5 — Isi data yang dikirim
+
+Kirim **POST** dengan body JSON. Minimal dua field:
+
+| Field | Isi |
+|---|---|
+| `reference` | Nomor invoice pesanan, contoh `INV-20261211-0001` |
+| `status` | `paid`, `expired`, atau `pending` |
+| `amount` | Nominal (opsional, tetapi dianjurkan) |
+
+Nama field lain juga diterima: `invoice`, `merchant_ref`, `external_id`, `order_id`. Status yang dianggap lunas: `paid`, `success`, `settlement`, `settled`, `completed`, `capture`. Status gagal: `failed`, `expire`, `expired`, `cancel`, `canceled`, `deny`. Status tunggu: `pending`, `process`, `processing`.
+
+Nominal harus sama dengan tagihan pesanan. Bila beda, pesanan tidak dilunasi.
+
+### Langkah 6 — Keamanan: pilih satu cara
+
+**Cara A — tanda tangan HMAC** (paling aman). Kirim header:
+
+```
+X-Signature: sha256=<hmac-sha256 dari body mentah memakai secret>
+```
+
+**Cara B — token** (untuk layanan yang tidak bisa membuat HMAC). Kirim secret apa adanya lewat salah satu dari:
+
+```
+X-Webhook-Token: <secret>
+atau URL: https://pay.domainanda.com/webhook/pay/n8n?token=<secret>
+```
+
+Secret tiap layanan diatur di **Secret per Provider**, format `nama:secret` dipisah koma. Layanan yang tidak tercantum memakai **Secret Webhook Pembayaran**.
+
+### Langkah 7 — Uji dengan curl
+
+```bash
+BODY='{"reference":"INV-20261211-0001","status":"paid","amount":35604}'
+SIG=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "SECRET_ANDA" -hex | awk '{print $2}')
+curl -sS -X POST "https://pay.domainanda.com/webhook/pay/n8n" \
+  -H "Content-Type: application/json" \
+  -H "X-Signature: sha256=$SIG" \
+  -d "$BODY"; echo
+```
+
+Versi token:
+
+```bash
+curl -sS -X POST "https://pay.domainanda.com/webhook/pay/n8n?token=SECRET_ANDA" \
+  -H "Content-Type: application/json" -d "$BODY"; echo
+```
+
+### Langkah 8 — Cek event yang masuk
+
+Di Telegram, kirim **/webhooklog** (khusus admin). Bot menampilkan 10 event terakhir beserta status dan alasan gagal. Data lengkap ada di tabel `pay_webhooks`.
+
+| Balasan HTTP | Arti |
+|---|---|
+| 200 | Diproses atau duplikat |
+| 400 | Body bukan JSON, atau `reference`/`status` kosong |
+| 401 | Signature atau token salah |
+| 404 | Invoice tidak ditemukan |
+| 500 | Gagal diproses, misal nominal beda |
+| 503 | Secret belum diisi |
+
+---
+
 ## 13. Kalau ada masalah
 
 | Gejala | Penyebab dan solusi |

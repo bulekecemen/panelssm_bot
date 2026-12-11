@@ -174,6 +174,31 @@ WEBHOOK_SECRET: str = _clean(os.getenv("WEBHOOK_SECRET"))
 # /webhook/pay/<provider> dengan header X-Signature = sha256=HMAC(body).
 PAY_WEBHOOK_SECRET: str = _clean(os.getenv("PAY_WEBHOOK_SECRET"))
 
+
+def _parse_webhook_secrets(raw: "str | None") -> dict[str, str]:
+    """Baca ``provider:secret,provider2:secret2`` menjadi dict."""
+
+    result: dict[str, str] = {}
+    for item in str(raw or "").replace(";", ",").split(","):
+        name, _, value = item.partition(":")
+        name = name.strip().lower()
+        value = value.strip()
+        if name and value:
+            result[name] = value
+    return result
+
+
+# Secret khusus per provider webhook: "tripay:abc,midtrans:def". Provider yang
+# tidak tercantum memakai PAY_WEBHOOK_SECRET. Jadi satu bot bisa menerima
+# webhook dari banyak layanan tanpa kode baru.
+PAY_WEBHOOK_SECRETS: dict[str, str] = _parse_webhook_secrets(
+    os.getenv("PAY_WEBHOOK_SECRETS")
+)
+# Webhook pembayaran (Flask) bisa ikut dijalankan oleh main.py di thread latar.
+# Port harus beda dari WEBHOOK_PORT (port webhook Telegram).
+PAY_WEBHOOK_ENABLED: bool = _clean(os.getenv("PAY_WEBHOOK_ENABLED"), "0") == "1"
+PAY_WEBHOOK_PORT: int = _env_int("PAY_WEBHOOK_PORT", 8445)
+
 # Batas pesan masuk per pengguna per menit (anti-flood). 0 = nonaktif.
 INBOUND_RATE_LIMIT_PER_MINUTE: int = _env_int("INBOUND_RATE_LIMIT_PER_MINUTE", 30)
 

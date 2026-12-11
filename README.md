@@ -632,6 +632,12 @@ SMM dan nokos**, bukan menambah saldo.
   (`payment_expired`) dan pelanggan diberi notifikasi.
 - Semua event dicatat di tabel `pay_webhooks` dengan `fingerprint` unik, jadi
   event yang sama tidak diproses dua kali.
+- Webhook dari layanan lain (n8n, Make, skrip, website) memakai URL
+  `/webhook/pay/<nama>`. Secret bisa dibedakan per layanan lewat
+  `PAY_WEBHOOK_SECRETS` (`nama:secret,nama2:secret2`), dan selain HMAC body
+  (`X-Signature`) endpoint menerima token di `X-Webhook-Token` atau
+  `?token=`. Aktifkan dengan `PAY_WEBHOOK_ENABLED=1`.
+- Admin bisa melihat 10 event terakhir dengan **/webhooklog**.
 - Balasan HTTP: 200 diproses/duplikat, 400 payload tidak valid, 401 signature
   salah, 404 referensi tidak ditemukan, 500 gagal diproses, 503 secret kosong.
 - **Batas waktu pembayaran**: Menu Admin → **⚙️ Pengaturan Bot** → **⏰ Batas Bayar** (5–10080 menit).
