@@ -3290,17 +3290,31 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                 await fail("Kirim 1 untuk aktif atau 0 untuk mati.")
                 return True
             await db.set_setting(key, text)
-        elif key in ("store_channel_id", "testimoni_channel_id"):
-            value = forcejoin.parse_chat_id(text)
-            if value is None:
-                await fail("ID channel harus -100… atau @username (4 - 32 karakter).")
+        elif key in (
+            "store_channel_id",
+            "testimoni_channel_id",
+            "store_channel_url",
+            "testimoni_channel_url",
+        ):
+            if text.strip() == "-":
+                await db.set_setting(key, "")
+                await done(
+                    f"Pengaturan <b>{esc(key)}</b> dikosongkan.",
+                    admin_kb.back_admin("adm:set", "⬅️ Pengaturan"),
+                )
                 return True
-            await db.set_setting(key, value)
-        elif key in ("store_channel_url", "testimoni_channel_url"):
-            value = forcejoin.parse_channel_url(text)
-            if value is None:
-                await fail("Tautan harus https://t.me/namachannel.")
-                return True
+            if key.endswith("_id"):
+                value = forcejoin.parse_chat_id(text)
+                if value is None:
+                    await fail(
+                        "ID channel harus -100… atau @username (4 - 32 karakter)."
+                    )
+                    return True
+            else:
+                value = forcejoin.parse_channel_url(text)
+                if value is None:
+                    await fail("Tautan harus https://t.me/namachannel.")
+                    return True
             await db.set_setting(key, value)
         else:
             limit = {

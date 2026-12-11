@@ -10,6 +10,7 @@ from typing import Any, Mapping, Sequence
 
 from telegram import Update
 from telegram.constants import ParseMode
+from telegram.error import BadRequest, RetryAfter
 from telegram.ext import ContextTypes
 
 from config import ADMIN_IDS, APP_VERSION, BASE_DIR, MENU_BANNER, is_admin
@@ -505,6 +506,8 @@ async def countdown_tick(context: ContextTypes.DEFAULT_TYPE) -> None:
     )
     if text == base_text:
         return
+    next_text = text
+    delay = COUNTDOWN_STEP
     try:
         if data.get("photo"):
             await context.bot.edit_message_caption(
@@ -523,7 +526,17 @@ async def countdown_tick(context: ContextTypes.DEFAULT_TYPE) -> None:
                 disable_web_page_preview=True,
                 reply_markup=markup,
             )
-    except Exception:  # noqa: BLE001 - pesan bisa sudah dihapus/diubah pengguna
+    except RetryAfter as exc:
+        # Batas edit Telegram: timer tetap hidup, coba lagi setelah jeda.
+        delay = max(COUNTDOWN_STEP, float(getattr(exc, "retry_after", 3) or 3))
+        next_text = base_text
+    except BadRequest as exc:
+        if "not modified" not in str(exc).lower():
+            logger.debug("Edit hitung mundur gagal.", exc_info=True)
+            return
+        # Teks sama persis: jadwalkan ulang tanpa menghentikan timer.
+        next_text = base_text
+    except Exception:  # noqa: BLE001 - pesan sudah dihapus/diubah pengguna
         logger.debug("Edit hitung mundur gagal.", exc_info=True)
         return
     queue = getattr(context.application, "job_queue", None)
@@ -532,8 +545,8 @@ async def countdown_tick(context: ContextTypes.DEFAULT_TYPE) -> None:
     try:
         queue.run_once(
             countdown_tick,
-            COUNTDOWN_STEP,
-            data={**data, "text": text},
+            delay,
+            data={**data, "text": next_text},
             name=_countdown_name(table, order_id),
         )
     except Exception:  # noqa: BLE001
@@ -1827,6 +1840,13 @@ async def _confirm_order(
     user = await upsert_user(db, update.effective_user)
     if _is_blocked(user):
         await helpers.safe_answer(query, "Akun kamu diblokir.", True)
+        return
+
+    # Periksa ulang syarat bergabung: pengguna bisa keluar channel setelah
+    # membuka menu belanja. Draft dikembalikan agar bisa lanjut setelah join.
+    if not await _passes_force_join(update, context):
+        context.user_data["draft"] = draft
+        context.user_data["state"] = "await_confirm"
         return
 
     settings = await db.get_settings()

@@ -1405,6 +1405,9 @@ ANIM_CELEBRATION_STICKER=
 - Sisa waktu dihitung dari `payment_deadline` di database, jadi tetap benar
   setelah bot restart atau saat layar dibuka lagi.
 - Timer berhenti saat status pembayaran berubah, pesan hilang, atau waktu habis.
+- Bila Telegram membatasi edit (`RetryAfter`), timer tidak mati: edit diulang
+  setelah jeda yang diminta Telegram. Pesan yang tidak berubah (`not modified`)
+  juga tidak menghentikan timer.
 - Saat waktu habis, baris waktu diganti `⌛ WAKTU PEMBAYARAN HABIS`. Status
   pesanan tetap ditentukan job kedaluwarsa dan verifikasi gateway, bukan timer.
 
@@ -1433,8 +1436,9 @@ Atur di **Menu Admin → Pengaturan Bot**:
 
 - Bot **harus menjadi admin** di kedua channel, jika tidak `get_chat_member`
   gagal dan akses tetap ditutup.
-- Diperiksa saat membuka **Menu Layanan** (`m:buy`) dan saat menekan tombol
-  beli layanan (`buy:<id>`). Pemeriksaan selalu baru ke Telegram Bot API.
+- Diperiksa saat membuka **Menu Layanan** (`m:buy`), saat menekan tombol beli
+  layanan (`buy:<id>`), dan saat menekan Konfirmasi Pesanan (`co:`). Pemeriksaan
+  selalu baru ke Telegram Bot API, jadi pengguna yang keluar channel ditolak.
 - Tanpa join → layar 🔒 dengan tombol gabung, **🔄 CEK KEANGGOTAAN**, dan kembali.
 - Status `LEFT`/`KICKED`, ID salah, atau error jaringan **tidak pernah** membuka
   akses.

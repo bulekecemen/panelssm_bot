@@ -85,9 +85,14 @@ async def snapshot(
     row = await db.fetchone(
         "SELECT "
         "(SELECT COUNT(*) FROM users) AS total_users, "
-        "(SELECT COUNT(*) FROM orders) AS total_orders, "
-        "(SELECT COUNT(*) FROM orders WHERE payment_status = 'paid') AS paid_orders, "
+        "(SELECT COUNT(*) FROM orders) + "
+        "(SELECT COUNT(*) FROM nokos_orders) AS total_orders, "
+        "(SELECT COUNT(*) FROM orders WHERE payment_status = 'paid') + "
+        "(SELECT COUNT(*) FROM nokos_orders WHERE payment_status = 'paid') "
+        "AS paid_orders, "
         "(SELECT COALESCE(SUM(total_price), 0) FROM orders "
+        " WHERE payment_status = 'paid') + "
+        "(SELECT COALESCE(SUM(total_price), 0) FROM nokos_orders "
         " WHERE payment_status = 'paid') AS revenue, "
         "(SELECT COUNT(*) FROM favorites WHERE telegram_id = ?) AS favorites",
         (int(user.get("telegram_id") or 0),),
@@ -111,7 +116,7 @@ async def snapshot(
         ("Total pengguna", f"{total_users:,}".replace(",", ".")),
         ("Total pesanan", f"{total_orders:,}".replace(",", ".")),
         ("Pesanan lunas", f"{paid_orders:,}".replace(",", ".")),
-        ("Total transaksi", format_rupiah(revenue)),
+        ("Total transaksi", format_rupiah(revenue)),  # pesanan SMM + nokos lunas
         ("Channel toko", channel_ref or "Belum diatur"),
         ("Status akses", access_label or "-"),
     ]
