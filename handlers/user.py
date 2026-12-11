@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import re
 from pathlib import Path
@@ -233,8 +232,13 @@ def schedule_countdown(
     order_id: int,
     deadline: Any,
     text: str,
+    kb: Any = None,
 ) -> None:
-    """Jadwalkan edit pesan pembayaran tiap 45 detik (hitung mundur asli)."""
+    """Jadwalkan edit pesan pembayaran tiap 45 detik (hitung mundur asli).
+
+    ``kb`` wajib dikirim ulang setiap edit: Telegram menghapus inline keyboard
+    bila ``reply_markup`` tidak disertakan.
+    """
 
     if message is None or table not in COUNTDOWN_TABLES:
         return
@@ -253,6 +257,7 @@ def schedule_countdown(
         "deadline": str(deadline),
         "text": text,
         "photo": bool(getattr(message, "photo", None)),
+        "markup": kb,
     }
     if not data["chat_id"] or not data["message_id"]:
         return
@@ -290,6 +295,7 @@ async def countdown_tick(context: ContextTypes.DEFAULT_TYPE) -> None:
         f"⏳ Sisa waktu: <b>{helpers.format_remaining(left)}</b>",
         str(data.get("text") or ""),
     )
+    markup = data.get("markup")
     try:
         if data.get("photo"):
             await context.bot.edit_message_caption(
@@ -297,6 +303,7 @@ async def countdown_tick(context: ContextTypes.DEFAULT_TYPE) -> None:
                 message_id=int(data["message_id"]),
                 caption=helpers.clip_html_text(text, helpers.MAX_CAPTION),
                 parse_mode=ParseMode.HTML,
+                reply_markup=markup,
             )
         else:
             await context.bot.edit_message_text(
@@ -305,6 +312,7 @@ async def countdown_tick(context: ContextTypes.DEFAULT_TYPE) -> None:
                 text=text,
                 parse_mode=ParseMode.HTML,
                 disable_web_page_preview=True,
+                reply_markup=markup,
             )
     except Exception:  # noqa: BLE001 - pesan bisa sudah dihapus/diubah pengguna
         logger.debug("Edit hitung mundur gagal.", exc_info=True)
@@ -323,47 +331,8 @@ async def countdown_tick(context: ContextTypes.DEFAULT_TYPE) -> None:
         logger.debug("Gagal menjadwalkan ulang hitung mundur.", exc_info=True)
 
 
-async def _animate_welcome(message: Any, text: str, kb: Any, banner: Any) -> bool:
-    """Tampilkan tahap "Menyiapkan toko..." lalu ubah pesan yang sama jadi menu."""
-
-    frames = ("⏳ Menyiapkan toko...", "📚 Memuat katalog...")
-    sent = None
-    is_photo = False
-    if banner is not None:
-        try:
-            sent = await message.reply_photo(photo=banner, caption=frames[0])
-            is_photo = True
-        except Exception:  # noqa: BLE001 - banner opsional
-            sent = None
-    if sent is None:
-        sent = await message.reply_text(
-            frames[0], parse_mode=ParseMode.HTML, disable_web_page_preview=True
-        )
-    for frame in frames[1:]:
-        await asyncio.sleep(0.4)
-        if is_photo:
-            await sent.edit_caption(caption=frame)
-        else:
-            await sent.edit_text(frame, disable_web_page_preview=True)
-    await asyncio.sleep(0.4)
-    if is_photo:
-        await sent.edit_caption(
-            caption=helpers.clip_html_text(text, helpers.MAX_CAPTION),
-            reply_markup=kb,
-            parse_mode=ParseMode.HTML,
-        )
-    else:
-        await sent.edit_text(
-            text,
-            reply_markup=kb,
-            parse_mode=ParseMode.HTML,
-            disable_web_page_preview=True,
-        )
-    return True
-
-
 async def show_main(
-    update: Update, context: ContextTypes.DEFAULT_TYPE, animate: bool = False
+    update: Update, context: ContextTypes.DEFAULT_TYPE
 ) -> None:
     db = get_db(context)
     settings = await db.get_settings()
@@ -388,12 +357,6 @@ async def show_main(
         return
 
     message = update.effective_message
-    if animate:
-        try:
-            if await _animate_welcome(message, text, kb, banner):
-                return
-        except Exception:  # noqa: BLE001 - animasi gagal, tampilkan menu biasa
-            logger.debug("Animasi sambutan gagal, memakai menu biasa.", exc_info=True)
     if banner is not None:
         try:
             await message.reply_photo(
@@ -435,7 +398,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
     except Exception:  # noqa: BLE001 - antrean struk tidak boleh menggagalkan /start
         logger.debug("Gagal menjadwalkan pengiriman struk antrean.", exc_info=True)
-    await show_main(update, context, animate=True)
+    await show_main(update, context)
 
 
 async def guide_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -689,6 +652,34 @@ def _service_detail_text(service: Mapping[str, Any], settings: Mapping[str, Any]
     return "\n".join(lines)
 
 
+async def _show_favorites(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """Daftar layanan favorit pengguna."""
+
+    await helpers.typing(update)
+    db = get_db(context)
+    settings = await db.get_settings()
+    rows = await catalog.favorite_services(
+        db, int(update.effective_user.id)
+    )
+    if rows:
+        rows = _enrich_prices(rows, settings)
+        text = (
+            "⭐ <b>Favorit Layanan</b>\n\n"
+            f"<b>{len(rows)}</b> layanan tersimpan. Pilih untuk membuka detail.\n\n"
+            "💡 Hapus favorit dari halaman detail layanan."
+        )
+    else:
+        rows = []
+        text = (
+            "⭐ <b>Favorit Layanan</b>\n\n"
+            "Belum ada layanan favorit.\n\n"
+            "Buka detail layanan, lalu tekan <b>⭐ Simpan Favorit</b>."
+        )
+    await helpers.render(update.callback_query, text, menus.favorites(rows))
+
+
 async def _show_service_detail(
     update: Update, context: ContextTypes.DEFAULT_TYPE, service_id: int
 ) -> None:
@@ -705,8 +696,11 @@ async def _show_service_detail(
     page = 0
     if _as_int(saved.get("category_id")) == int(service["category_id"]):
         page = max(0, _as_int(saved.get("page")))
+    is_favorite = await db.is_favorite(
+        int(update.effective_user.id), int(service["id"])
+    )
     kb = menus.service_detail(
-        int(service["id"]), int(service["category_id"]), page
+        int(service["id"]), int(service["category_id"]), page, is_favorite
     )
     await helpers.render(update.callback_query, text, kb)
 
@@ -1057,6 +1051,7 @@ async def _show_payment_card(
             int(order["id"]),
             order.get("payment_deadline"),
             text,
+            kb,
         )
     else:
         await update.effective_message.reply_text(
@@ -1284,14 +1279,21 @@ async def _show_qris_auto_card(
             "\n\n⚠️ Gambar QR tidak tersedia. Tekan "
             "<b>🔄 CEK PEMBAYARAN</b> lalu hubungi admin bila tetap kosong."
         )
+    kb = menus.auto_card(int(order["id"]), int(method.get("id") or 0))
     message = await helpers.render(
         update.callback_query,
         text,
-        menus.auto_card(int(order["id"]), int(method.get("id") or 0)),
+        kb,
         photo=image,
     )
     schedule_countdown(
-        context, message, "orders", int(order["id"]), order.get("payment_deadline"), text
+        context,
+        message,
+        "orders",
+        int(order["id"]),
+        order.get("payment_deadline"),
+        text,
+        kb,
     )
 
 
@@ -1325,6 +1327,7 @@ async def _check_auto_payment(
     if flow is None:
         await helpers.safe_answer(query, "Metode pembayaran otomatis tidak aktif.", True)
         return
+    await helpers.stage(query, "🔍 Memeriksa pembayaran…")
     ok, message, transaction = await flow.check_and_settle(
         context.bot, db, settings, "smm", order_id
     )
@@ -1459,6 +1462,7 @@ async def _confirm_order(
         )
         return
 
+    await helpers.stage(query, "⏳ Memeriksa pesanan…")
     service = await catalog.get_service(db, service_id)
     if not service:
         await helpers.safe_answer(query, "Layanan tidak tersedia.", True)
@@ -1479,6 +1483,7 @@ async def _confirm_order(
         return
 
     order_settings = dict(settings)
+    await helpers.stage(query, "📝 Membuat invoice…")
     try:
         order = await order_service.create_order(
             db, user, service, int(quantity), str(draft["target"]), order_settings
@@ -1497,6 +1502,7 @@ async def _confirm_order(
 
     # Pembeli memilih metode dulu; bukti transfer baru diminta setelah metode
     # dipilih lewat tombol "Kirim Bukti Transfer".
+    await helpers.stage(query, "💳 Menyiapkan pembayaran…")
     await _show_payment_card(update, context, order)
     await notify.notify_admins(
         context.bot,
@@ -2026,10 +2032,16 @@ async def _show_receipt(
             update.callback_query, "Pesanan tidak ditemukan.", True
         )
         return
+    query = update.callback_query
+    await helpers.stage(
+        query, "🧾 Menyiapkan struk…\n\nMohon tunggu, struk sedang dibuat."
+    )
     ok, message = await receipts.resend_to_user(
         context.bot, db, "smm", order_id, int(update.effective_user.id)
     )
-    await helpers.safe_answer(update.callback_query, message, show_alert=not ok)
+    await helpers.safe_answer(query, message, show_alert=not ok)
+    await helpers.typing(update)
+    await _show_order_detail(update, context, order_id)
 
 
 # ----------------------------------------------------------------- callbacks
@@ -2123,6 +2135,8 @@ async def cb_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await _show_platform_grid(update, context)
     elif action == "cats":
         await _show_categories(update, context, 0)
+    elif action == "fav":
+        await _show_favorites(update, context)
     elif action in (
         "ig",
         "yt",
@@ -2243,6 +2257,27 @@ async def cb_catalog(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         await _show_service_detail(update, context, int(parts[1]))
     elif action == "buy" and len(parts) >= 2 and parts[1].isdigit():
         await _start_purchase(update, context, int(parts[1]))
+    elif action == "fav":
+        sub = parts[1] if len(parts) > 1 else ""
+        service_id = _as_int(parts[2]) if len(parts) > 2 else 0
+        if sub != "t" or service_id <= 0:
+            await helpers.safe_answer(query)
+            return
+        db = get_db(context)
+        service = await catalog.get_service(db, service_id)
+        if not service:
+            await helpers.safe_answer(
+                query, "Layanan tidak tersedia atau sedang dinonaktifkan.", True
+            )
+            return
+        saved = await db.toggle_favorite(
+            int(update.effective_user.id), service_id
+        )
+        await helpers.safe_answer(
+            query,
+            "⭐ Disimpan ke favorit." if saved else "💔 Dihapus dari favorit.",
+        )
+        await _show_service_detail(update, context, service_id)
     elif action == "srch":
         page = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
         query_text = context.user_data.get("search_query") or ""
@@ -2319,6 +2354,7 @@ async def cb_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         ):
             await helpers.safe_answer(query, "Pesanan tidak ditemukan.", True)
             return
+        await helpers.stage(query, "🔍 Memeriksa status pesanan…")
         ok, message = await order_service.refresh_status(
             context.bot, db, order_id
         )

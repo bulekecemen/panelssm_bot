@@ -501,6 +501,28 @@ async def _record_screen(chat_id: int, text: str, message: Any) -> None:
         logger.debug("Gagal mencatat layar bot ke riwayat chat.", exc_info=True)
 
 
+async def stage(query: Any, text: str) -> None:
+    """Tampilkan status memuat bertahap di layar yang sama.
+
+    Hanya hiasan: bila edit gagal (mis. pesan foto), aksi tetap berjalan dan
+    layar akhir dirender oleh pemanggil.
+    """
+
+    if query is None:
+        return
+    # Pertahankan inline keyboard lama: edit tanpa reply_markup menghapus tombol.
+    markup = getattr(getattr(query, "message", None), "reply_markup", None)
+    try:
+        await query.edit_message_text(
+            text,
+            parse_mode=ParseMode.HTML,
+            disable_web_page_preview=True,
+            reply_markup=markup,
+        )
+    except Exception:  # noqa: BLE001 - status memuat tidak boleh menggagalkan aksi
+        logger.debug("Status memuat tidak bisa ditampilkan.", exc_info=True)
+
+
 async def typing(update: Any) -> None:
     """Tampilkan indikator "sedang mengetik" sebelum layar yang butuh waktu."""
 

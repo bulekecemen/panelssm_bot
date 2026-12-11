@@ -1264,10 +1264,12 @@ status palsu.
 | Warna tombol | Bergantian `primary` → `success` → `danger`, dihitung dari detik saat layar dibuat |
 | Navigasi | Layar baru **mengedit pesan lama** (`edit_text`/`edit_media`); kirim + hapus hanya bila pesan lama tidak bisa diedit |
 | Sambutan `/start` | `⏳ Menyiapkan toko...` → `📚 Memuat katalog...` → menu utama di pesan yang sama |
+| Status memuat | Teks bertahap di pesan yang sama saat aksi lambat: `⏳ Memeriksa pesanan…` → `📝 Membuat invoice…` → `💳 Menyiapkan pembayaran…`, juga saat cek status dan cek pembayaran otomatis |
+| Favorit | Tombol **⭐ Simpan Favorit** / **💔 Hapus Favorit** di detail layanan dan daftar **⭐ Favorit** di menu utama (disimpan per akun Telegram) |
 | Indikator proses | `sendChatAction` (typing) sebelum memuat katalog, riwayat, detail pesanan, dan kartu pembayaran |
 | Progress pesanan | Bar teks persentase dari status asli, mis. `[■■■■■■■□□□] 75%` + tahap ✅/🔄/⬜ |
 | Hitung mundur | Baris `⏳ Sisa waktu: 09:59` di kartu pembayaran; job mengedit pesan tiap 45 detik sampai lunas, batal, atau kedaluwarsa |
-| Struk | Tombol **🧾 Lihat Pesanan**, **📋 Salin ID** (`copy_text`), dan **🏠 Menu** di struk pembeli |
+| Struk | Tombol **🧾 Lihat Pesanan**, **📋 Salin ID** (`copy_text`), dan **🏠 Menu** di struk pembeli; layar menampilkan `🧾 Menyiapkan struk…` sebelum struk dikirim |
 | Broadcast | Admin → 📢 Broadcast Pesan untuk pengumuman maintenance/kendala |
 
 ### 23.2 Batasan Telegram yang harus dipahami
@@ -1287,7 +1289,8 @@ status palsu.
 ### 23.3 Uji manual cepat
 
 1. `/start` → pesan loading berubah jadi menu tanpa pesan baru menumpuk.
-2. Menu Layanan → grid 3 kolom → pilih platform → kategori → layanan → target → jumlah → konfirmasi.
+2. Menu Layanan → grid 3 kolom → pilih platform → kategori → layanan → target → jumlah → konfirmasi. Perhatikan status `⏳ Memeriksa pesanan…` lalu `💳 Menyiapkan pembayaran…`.
+3. Buka detail layanan → **⭐ Simpan Favorit** → Menu Utama → **⭐ Favorit** → layanan muncul → buka detail → **💔 Hapus Favorit**.
 3. Tekan tombol Back/Home berulang → hanya satu pesan menu yang berubah.
 4. Buat pesanan, buka pembayaran → baris **Sisa waktu** muncul dan berkurang tiap 45 detik.
 5. Selesaikan pembayaran → hitung mundur berhenti karena status berubah.

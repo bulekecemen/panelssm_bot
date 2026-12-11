@@ -503,6 +503,7 @@ async def _create_order(
         return
 
     order_settings = dict(settings)
+    await helpers.stage(update.callback_query, "⏳ Membuat pesanan nokos…")
     try:
         order = await nokos_service.create_order(
             db,
@@ -625,13 +626,16 @@ async def _show_payment_card(
             "Belum ada metode pembayaran aktif. Tekan <b>📞 Hubungi Admin</b>."
         )
     text = "\n".join(lines)
-    message = await _render(
-        update,
-        text,
-        nokos_kb.payment_options(int(order["id"]), bool(automatic), bool(manual)),
-    )
+    kb = nokos_kb.payment_options(int(order["id"]), bool(automatic), bool(manual))
+    message = await _render(update, text, kb)
     schedule_countdown(
-        context, message, "nokos_orders", int(order["id"]), order.get("payment_deadline"), text
+        context,
+        message,
+        "nokos_orders",
+        int(order["id"]),
+        order.get("payment_deadline"),
+        text,
+        kb,
     )
 
 
@@ -756,14 +760,21 @@ async def _show_payment_card_method(
     countdown = helpers.countdown_text(order.get("payment_deadline"))
     if countdown:
         text += f"\n\n{countdown}"
+    kb = nokos_kb.payment_card(int(order["id"]), int(method.get("id") or 0))
     message = await _render(
         update,
         text,
-        nokos_kb.payment_card(int(order["id"]), int(method.get("id") or 0)),
+        kb,
         photo=method.get("image_file_id") or None,
     )
     schedule_countdown(
-        context, message, "nokos_orders", int(order["id"]), order.get("payment_deadline"), text
+        context,
+        message,
+        "nokos_orders",
+        int(order["id"]),
+        order.get("payment_deadline"),
+        text,
+        kb,
     )
 
 
@@ -867,14 +878,16 @@ async def _show_qris_auto_card(
     countdown = helpers.countdown_text(order.get("payment_deadline"))
     if countdown:
         text += f"\n\n{countdown}"
-    message = await _render(
-        update,
-        text,
-        nokos_kb.auto_card(int(order["id"]), int(method.get("id") or 0)),
-        photo=image,
-    )
+    kb = nokos_kb.auto_card(int(order["id"]), int(method.get("id") or 0))
+    message = await _render(update, text, kb, photo=image)
     schedule_countdown(
-        context, message, "nokos_orders", int(order["id"]), order.get("payment_deadline"), text
+        context,
+        message,
+        "nokos_orders",
+        int(order["id"]),
+        order.get("payment_deadline"),
+        text,
+        kb,
     )
 
 
@@ -1150,10 +1163,16 @@ async def _show_receipt(
             update.callback_query, "Pesanan nokos tidak ditemukan.", True
         )
         return
+    query = update.callback_query
+    await helpers.stage(
+        query, "🧾 Menyiapkan struk…\n\nMohon tunggu, struk sedang dibuat."
+    )
     ok, message = await receipts.resend_to_user(
         context.bot, db, "nokos", order_id, int(update.effective_user.id)
     )
-    await helpers.safe_answer(update.callback_query, message, show_alert=not ok)
+    await helpers.safe_answer(query, message, show_alert=not ok)
+    await helpers.typing(update)
+    await _show_order_detail(update, context, order_id)
 
 
 async def _show_proof(

@@ -175,6 +175,7 @@ def main_menu(is_admin_user: bool = False) -> InlineKeyboardMarkup:
         ],
         [
             primary("📱 Nokos", "nks:home"),
+            primary("⭐ Favorit", "m:fav"),
         ],
         [
             primary("🧾 Riwayat", "m:hist"),
@@ -252,19 +253,41 @@ def services(
 
 
 def service_detail(
-    service_id: int, category_id: int, page: int = 0
+    service_id: int, category_id: int, page: int = 0, is_favorite: bool = False
 ) -> InlineKeyboardMarkup:
     """Tombol detail layanan; ``page`` = halaman kategori terakhir yang dibuka."""
 
+    if is_favorite:
+        favorite = neutral("💔 Hapus Favorit", f"fav:t:{service_id}")
+    else:
+        favorite = primary("⭐ Simpan Favorit", f"fav:t:{service_id}")
     return kb(
         [
             [success("🛒 Beli Sekarang", f"buy:{service_id}")],
+            [favorite],
             [
                 primary("⬅️ Kembali", f"s:{category_id}:{max(0, int(page))}"),
                 neutral("📂 Kategori", "m:cats"),
             ],
         ]
     )
+
+
+def favorites(services_list: Sequence[Mapping[str, Any]]) -> InlineKeyboardMarkup:
+    """Daftar favorit; satu baris per layanan."""
+
+    rows: list[list[InlineKeyboardButton]] = []
+    for row in services_list:
+        price = format_price(row["sell_price"])
+        label = f"⭐ {row['name']} — {price}/1K"
+        rows.append([primary(label[:60], f"d:{row['id']}")])
+    rows.append(
+        [
+            primary("🛒 Menu Layanan", "m:buy"),
+            neutral("🏠 Menu", "m:home"),
+        ]
+    )
+    return kb(rows)
 
 
 def cancel_draft() -> InlineKeyboardMarkup:
@@ -522,13 +545,30 @@ def search_results(results: Sequence[Mapping[str, Any]], page: int, pages: int) 
     return kb(rows)
 
 
+def _platform_name(name: Any, label: str) -> str:
+    """Buang awalan nama platform ("TikTok - ") agar tombol lebih rapi."""
+
+    text = str(name or "").strip() or "Layanan"
+    for prefix in (f"{label} - ", f"{label} – ", f"{label}: ", f"{label} "):
+        if text.lower().startswith(prefix.lower()):
+            short = text[len(prefix) :].strip()
+            if short:
+                return short
+    return text
+
+
 def platform_menu(
     categories_list: Sequence[Mapping[str, Any]], slug: str, label: str
 ) -> InlineKeyboardMarkup:
     """Sub-kategori satu platform + akses ke seluruh layanan platform itu."""
 
     rows = [
-        [primary(f"📁 {row['name']} ({row['total']})", f"c:{row['id']}:0")]
+        [
+            primary(
+                f"📁 {_platform_name(row['name'], label)} ({row['total']})",
+                f"c:{row['id']}:0",
+            )
+        ]
         for row in categories_list
     ]
     rows.append([success(f"🗂️ Semua Layanan {label}", f"pf:{slug}:0")])
@@ -549,7 +589,13 @@ def platform_services(
     label: str,
 ) -> InlineKeyboardMarkup:
     rows = [
-        [primary(f"{row['name']} — {format_price(row['sell_price'])}/1K", f"d:{row['id']}")]
+        [
+            primary(
+                f"{_platform_name(row['name'], label)} — "
+                f"{format_price(row['sell_price'])}/1K",
+                f"d:{row['id']}",
+            )
+        ]
         for row in services_list
     ]
     nav: list[InlineKeyboardButton] = []

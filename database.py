@@ -52,6 +52,14 @@ CREATE TABLE IF NOT EXISTS users (
     last_seen          TEXT
 );
 
+CREATE TABLE IF NOT EXISTS favorites (
+    telegram_id        INTEGER NOT NULL,
+    service_id         INTEGER NOT NULL,
+    created_at         TEXT NOT NULL,
+    PRIMARY KEY (telegram_id, service_id),
+    FOREIGN KEY (service_id) REFERENCES services(id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS providers (
     id                 INTEGER PRIMARY KEY AUTOINCREMENT,
     name               TEXT NOT NULL,
@@ -834,6 +842,42 @@ class Database:
             logger.exception("Gagal menulis audit log: %s", action)
 
     # ------------------------------------------------------- anti-duplikasi
+    async def toggle_favorite(self, telegram_id: int, service_id: int) -> bool:
+        """Simpan/hapus layanan favorit. True bila sekarang tersimpan."""
+
+        async with self._lock:
+            cursor = await self.conn.execute(
+                "DELETE FROM favorites WHERE telegram_id = ? AND service_id = ?",
+                (int(telegram_id), int(service_id)),
+            )
+            if cursor.rowcount:
+                await self.conn.commit()
+                return False
+            await self.conn.execute(
+                "INSERT INTO favorites(telegram_id, service_id, created_at) "
+                "VALUES(?, ?, ?)",
+                (int(telegram_id), int(service_id), utc_iso()),
+            )
+            await self.conn.commit()
+            return True
+
+    async def is_favorite(self, telegram_id: int, service_id: int) -> bool:
+        count = await self.scalar(
+            "SELECT COUNT(*) FROM favorites WHERE telegram_id = ? "
+            "AND service_id = ?",
+            (int(telegram_id), int(service_id)),
+            default=0,
+        )
+        return int(count or 0) > 0
+
+    async def favorite_ids(self, telegram_id: int) -> "list[int]":
+        rows = await self.fetchall(
+            "SELECT service_id FROM favorites WHERE telegram_id = ? "
+            "ORDER BY created_at DESC, service_id DESC",
+            (int(telegram_id),),
+        )
+        return [int(row["service_id"]) for row in rows]
+
     async def claim_update(self, update_id: int) -> bool:
         """Klaim satu ``update_id`` Telegram.
 

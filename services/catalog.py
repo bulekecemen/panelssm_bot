@@ -256,6 +256,27 @@ async def instagram_services(db: Database) -> "list[dict[str, Any]]":
     return await platform_services(db, INSTAGRAM_KEYWORD)
 
 
+async def favorite_services(
+    db: Database, telegram_id: int
+) -> "list[dict[str, Any]]":
+    """Layanan favorit milik satu pengguna, urut dari yang terbaru."""
+
+    ids = await db.favorite_ids(telegram_id)
+    if not ids:
+        return []
+    marks = ",".join("?" for _ in ids)
+    rows = await db.fetchall(
+        SERVICE_SELECT
+        + f"""
+        WHERE s.id IN ({marks}) AND s.is_active = 1
+          AND c.is_active = 1 AND p.is_active = 1
+        """,
+        tuple(ids),
+    )
+    by_id = {int(row["id"]): row for row in rows}
+    return [by_id[sid] for sid in ids if sid in by_id]
+
+
 async def get_service(db: Database, service_id: int) -> "dict[str, Any] | None":
     return await db.fetchone(
         SERVICE_SELECT

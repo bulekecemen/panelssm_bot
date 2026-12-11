@@ -327,6 +327,44 @@ def _keyboard_duplicates(
     return found
 
 
+# Fungsi edit pesan: tanpa ``reply_markup`` Telegram menghapus inline keyboard.
+EDIT_MESSAGE_FUNCS = {"edit_message_text", "edit_message_caption"}
+# Argumen schedule_countdown: context, message, table, order_id, deadline, text, kb.
+COUNTDOWN_KB_POSITION = 7
+
+
+def _edits_without_markup(source: str) -> "list[str]":
+    """Edit pesan dan jadwal hitung mundur yang TIDAK mengirim reply_markup."""
+
+    missing: "list[str]" = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call):
+            continue
+        name = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
+        keywords = {keyword.arg for keyword in node.keywords}
+        if name in EDIT_MESSAGE_FUNCS:
+            if "reply_markup" not in keywords:
+                missing.append(f"baris {node.lineno}: {name} tanpa reply_markup")
+        elif name == "schedule_countdown":
+            has_kb = "kb" in keywords or len(node.args) >= COUNTDOWN_KB_POSITION
+            if not has_kb:
+                missing.append(f"baris {node.lineno}: schedule_countdown tanpa kb")
+    return missing
+
+
+def _count_message_edits(source: str) -> int:
+    """Jumlah panggilan edit pesan + schedule_countdown di satu berkas."""
+
+    total = 0
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call):
+            continue
+        name = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
+        if name in EDIT_MESSAGE_FUNCS or name == "schedule_countdown":
+            total += 1
+    return total
+
+
 def _markup_callbacks(markup) -> "set[str]":
     """Callback_data dari satu ``InlineKeyboardMarkup`` yang benar-benar dirender."""
 
@@ -1296,6 +1334,48 @@ async def run() -> None:
             "tambah QRIS berulang tidak membuat metode ganda",
         )
         await qris_db.close()
+
+        # ------------------ edit pesan pembayaran tidak boleh menghapus tombol
+        print("\n[12e] Edit pesan pembayaran selalu mengirim ulang keyboard")
+        edit_sources = [
+            path
+            for folder in ("handlers", "admin", "services", "utils")
+            for path in sorted((ROOT / folder).glob("*.py"))
+        ]
+        missing_markup = [
+            f"{path.relative_to(ROOT)}: {issue}"
+            for path in edit_sources
+            for issue in _edits_without_markup(path.read_text(encoding="utf-8"))
+        ]
+        edit_calls = sum(
+            _count_message_edits(path.read_text(encoding="utf-8"))
+            for path in edit_sources
+        )
+        check(
+            edit_calls >= 5,
+            f"{edit_calls} edit pesan / jadwal hitung mundur diperiksa",
+        )
+        check(
+            not missing_markup,
+            "semua edit pesan pembayaran mengirim reply_markup",
+        )
+        for issue in missing_markup:
+            print(f"     ❌ {issue}")
+        good_sample = (
+            "async def tampil(query, text, kb):\n"
+            "    await query.edit_message_text(text, reply_markup=kb)\n"
+            "    schedule_countdown(context, msg, 'orders', 1, dl, text, kb)\n"
+        )
+        bad_sample = (
+            "async def tampil(query, text):\n"
+            "    await query.edit_message_text(text)\n"
+            "    schedule_countdown(context, msg, 'orders', 1, dl, text)\n"
+        )
+        check(
+            not _edits_without_markup(good_sample)
+            and len(_edits_without_markup(bad_sample)) == 2,
+            "pemeriksa menangkap edit tanpa keyboard dan meloloskan yang lengkap",
+        )
 
         # ---------------------------- Pilihan pembayaran otomatis & manual
         print("\n[12f] Pilihan Pembayaran Otomatis/Manual, tombol QRIS, auto hapus")
