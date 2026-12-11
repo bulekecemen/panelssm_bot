@@ -9,6 +9,7 @@ pesan Telegram.
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 from datetime import datetime, timezone
 from typing import Any, Mapping
@@ -27,6 +28,8 @@ from config import (
 )
 from utils import secretbox
 from zannpay import DEFAULT_BASE_URL, ZannpayClient, ZannpayError
+
+logger = logging.getLogger(__name__)
 
 MERCHANT_RE = re.compile(r"^[A-Za-z0-9]{3,32}$")
 TIMEZONE_FALLBACK = timezone.utc
@@ -164,15 +167,23 @@ def _client(settings: Mapping[str, Any]) -> ZannpayClient:
 
 
 def _probe(settings: Mapping[str, Any]) -> str:
-    """Baca profil (bila PIN ada) atau daftar metode; tanpa transaksi."""
+    """Baca profil (bila PIN ada) atau daftar metode; tanpa transaksi.
+
+    Bila profil gagal dibaca (mis. PIN atau jalur profil ditolak), daftar
+    metode tetap dipakai agar tes koneksi tidak memberi hasil palsu.
+    """
 
     with _client(settings) as client:
         code = pin(settings)
         if code:
-            profile = client.profile(code)
-            name = profile.nama_pemilik or profile.merchant or "-"
-            saldo = profile.saldo_tersedia or "-"
-            return f"Merchant terbaca: {name}, saldo tersedia {saldo}"
+            try:
+                profile = client.profile(code)
+            except ZannpayError as exc:
+                logger.info("Profil ZANNPAY tidak terbaca, memakai daftar metode: %s", exc)
+            else:
+                name = profile.nama_pemilik or profile.merchant or "-"
+                saldo = profile.saldo_tersedia or "-"
+                return f"Merchant terbaca: {name}, saldo tersedia {saldo}"
         methods = client.payment_methods(panduan=False)
     return f"Koneksi berhasil. {len(methods)} metode pembayaran terbaca."
 

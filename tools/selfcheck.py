@@ -1795,6 +1795,32 @@ async def run() -> None:
             "klien ZANNPAY kirim signature benar & rahasia tidak ikut terkirim",
         )
 
+        # Tanpa WEBHOOK_URL, callback_url tidak boleh dikirim sebagai string
+        # kosong: gateway bisa menolak transaksi karena field tidak valid.
+        fake_no_cb = _FakeZnpSession(
+            {
+                "status": True,
+                "data": {
+                    "trx_svr": "ZP-TRX-2",
+                    "trx_id": "INV-ZNP-2",
+                    "status": "Pending",
+                    "amount": 15000,
+                    "qr_content": "000201010212",
+                },
+            }
+        )
+        no_cb_client = zannpay.ZannpayClient(
+            "ZNCLLIRA", "rahasia", session=fake_no_cb
+        )
+        no_cb_client.create_qris("INV-ZNP-2", 15000)
+        no_cb_client.close()
+        no_cb_body = fake_no_cb.bodies[0] if fake_no_cb.bodies else {}
+        check(
+            "callback_url" not in no_cb_body
+            and no_cb_body.get("request") == "new",
+            "transaksi ZANNPAY tetap dibuat tanpa URL callback",
+        )
+
         znp_db = Database(str(Path(tmp) / "zannpay_flow.db"))
         await znp_db.connect()
         await znp_db.set_setting("zannpay_merchant", "ZNCLLIRA")
@@ -3593,6 +3619,7 @@ async def run() -> None:
             "animations_enabled": "1",
             "animations_cooldown_seconds": "3",
             "anim_catalog_gif": "https://example.invalid/catalog.gif",
+            "anim_welcome_gif": "https://example.invalid/welcome.gif",
             "anim_celebration_gif": "https://example.invalid/confetti.gif",
             "anim_celebration_sticker": "CAACAgIAAxkBAAIfake-sticker-id",
         }
@@ -3641,15 +3668,14 @@ async def run() -> None:
         second_gif = await animations.play_gif(
             spam_bot, 900002, "catalog", anim_settings
         )
-        blocked_by_chat_gap = await animations.play_gif(
+        other_event_gif = await animations.play_gif(
             spam_bot, 900002, "welcome", anim_settings
         )
         check(
-            first_gif and not second_gif and not blocked_by_chat_gap
-            and len(spam_bot.animation_calls) == 1,
-            "jeda anti-spam memblokir GIF berulang di chat yang sama",
+            first_gif and not second_gif and other_event_gif
+            and len(spam_bot.animation_calls) == 2,
+            "jeda anti-spam memblokir GIF berulang, event lain tetap tampil",
         )
-        animations._LAST_SENT[("chat", 900002)] -= 60
         animations._LAST_SENT[(900002, "catalog")] -= 60
         third_gif = await animations.play_gif(
             spam_bot, 900002, "catalog", anim_settings
@@ -3685,6 +3711,40 @@ async def run() -> None:
         check(
             sticker_ok and len(sticker_bot.sticker_calls) == 1,
             "sticker tetap terkirim setelah GIF pada momen yang sama",
+        )
+
+        # /start memakai media loading bila media sambutan belum diisi.
+        loading_bot = FakeAnimationBot()
+        animations._LAST_SENT.clear()
+        await animations.welcome(
+            loading_bot,
+            900005,
+            {
+                "animations_enabled": "1",
+                "anim_loading_gif": "https://example.invalid/loading.gif",
+            },
+        )
+        check(
+            len(loading_bot.animation_calls) == 1
+            and loading_bot.animation_calls[0]["animation"]
+            == "https://example.invalid/loading.gif",
+            "animasi loading dipakai di /start saat media sambutan kosong",
+        )
+
+        # /start memakai loading bertahap di satu pesan, dengan tombol Coba Lagi.
+        main_src = _handler_source(ROOT / "handlers" / "user.py", "show_main")
+        failed_src = _handler_source(ROOT / "handlers" / "user.py", "_main_failed")
+        check(
+            "Menyiapkan toko" in start_src
+            and "Memuat katalog" in main_src
+            and "placeholder" in main_src,
+            "sambutan /start memakai loading bertahap di pesan yang sama",
+        )
+        check(
+            "_main_failed" in main_src
+            and "edit_text" in failed_src
+            and "Coba Lagi" in menus.retry().inline_keyboard[0][0].text,
+            "gagal memuat menu menampilkan tombol Coba Lagi",
         )
         await anim_db.close()
 

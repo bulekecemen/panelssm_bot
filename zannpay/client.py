@@ -174,9 +174,14 @@ class ZannpayClient:
             "note": str(note or f"Pembayaran {invoice}").strip()[:120],
             "expired_time": expired,
             "type_fee": fee_owner,
-            "callback_url": str(callback_url or "").strip(),
             "signature": sign(self.merchant, self.secret_key, invoice),
         }
+        # callback_url tidak wajib untuk transaksi: tanpa URL publik, status
+        # tetap dicek lewat polling. Jangan kirim string kosong karena
+        # sebagian gateway menolaknya.
+        callback = str(callback_url or "").strip()
+        if callback:
+            body["callback_url"] = callback
         if return_url:
             body["return_url"] = str(return_url).strip()
         if customer_name:

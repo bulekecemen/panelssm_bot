@@ -195,6 +195,12 @@ def back_menu(label: str = "🏠 Menu Utama", data: str = "m:home") -> InlineKey
     return kb([[neutral(label, data)]])
 
 
+def retry(data: str = "m:home") -> InlineKeyboardMarkup:
+    """Tombol untuk mengulang layar yang gagal dimuat."""
+
+    return kb([[success("🔄 Coba Lagi", data)]])
+
+
 def categories(
     categories_list: Sequence[Mapping[str, Any]],
     page: int,

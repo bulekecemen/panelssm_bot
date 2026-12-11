@@ -88,6 +88,15 @@ def _channel_name(row: Mapping[str, Any]) -> str:
     ).strip()
 
 
+def _channel_active(row: Mapping[str, Any]) -> bool:
+    """True bila kanal tidak ditandai nonaktif oleh ZANNPAY."""
+
+    status = str(
+        row.get("status") or row.get("metode_status") or row.get("active") or ""
+    ).strip().lower()
+    return status in ("", "1", "true", "aktif", "active", "enabled")
+
+
 async def channels(settings: Mapping[str, Any]) -> "list[dict[str, str]]":
     """Daftar kanal pembayaran ZANNPAY (kode + nama), QRIS lebih dulu.
 
@@ -110,7 +119,7 @@ async def channels(settings: Mapping[str, Any]) -> "list[dict[str, str]]":
         if not isinstance(row, Mapping):
             continue
         code = _channel_code(row)
-        if not code or code in seen:
+        if not code or code in seen or not _channel_active(row):
             continue
         seen.add(code)
         result.append({"code": code, "name": _channel_name(row) or code})

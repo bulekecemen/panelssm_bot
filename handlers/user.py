@@ -335,24 +335,71 @@ async def countdown_tick(context: ContextTypes.DEFAULT_TYPE) -> None:
         logger.debug("Gagal menjadwalkan ulang hitung mundur.", exc_info=True)
 
 
-async def show_main(
-    update: Update, context: ContextTypes.DEFAULT_TYPE
-) -> None:
-    db = get_db(context)
-    settings = await db.get_settings()
-    tg_user = update.effective_user
-    user = await upsert_user(db, tg_user) if tg_user else None
-    total_orders = 0
-    total_paid = 0
-    bot_paid = 0
-    total_members = 0
-    if user is not None:
-        total_orders, total_paid, bot_paid, total_members = await _menu_stats(
-            db, int(user["telegram_id"])
-        )
-    text = _main_text(
-        settings, user, total_orders, total_paid, bot_paid, total_members
+async def _main_failed(update: Update, placeholder: Any = None) -> None:
+    """Pesan gagal yang ramah + tombol Coba Lagi (bukan layar kosong)."""
+
+    text = (
+        "⚠️ <b>Menu gagal dimuat</b>\n\n"
+        "Terjadi kendala saat mengambil data toko. Silakan coba lagi."
     )
+    kb = menus.retry()
+    if placeholder is not None:
+        try:
+            await placeholder.edit_text(
+                text, reply_markup=kb, parse_mode=ParseMode.HTML
+            )
+            return
+        except Exception:  # noqa: BLE001 - pesan loading bisa sudah hilang
+            logger.debug("Gagal menulis pesan gagal ke pesan loading.", exc_info=True)
+    query = update.callback_query
+    if query is not None:
+        try:
+            await helpers.render(query, text, kb)
+            return
+        except Exception:  # noqa: BLE001
+            logger.debug("Gagal mengirim layar gagal.", exc_info=True)
+    message = update.effective_message
+    if message is None:
+        return
+    try:
+        await message.reply_text(text, reply_markup=kb, parse_mode=ParseMode.HTML)
+    except Exception:  # noqa: BLE001 - jangan lempar error kedua
+        logger.debug("Gagal mengirim pesan gagal.", exc_info=True)
+
+
+async def show_main(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    placeholder: Any = None,
+) -> None:
+    """Tampilkan menu utama.
+
+    ``placeholder`` = pesan ``⏳ Menyiapkan toko…`` dari /start. Pesan itu
+    diedit menjadi menu akhir, jadi chat tidak dipenuhi pesan loading. Bila
+    data gagal dimuat, pengguna mendapat tombol **Coba Lagi**.
+    """
+
+    try:
+        db = get_db(context)
+        settings = await db.get_settings()
+        tg_user = update.effective_user
+        user = await upsert_user(db, tg_user) if tg_user else None
+        total_orders = 0
+        total_paid = 0
+        bot_paid = 0
+        total_members = 0
+        if user is not None:
+            total_orders, total_paid, bot_paid, total_members = await _menu_stats(
+                db, int(user["telegram_id"])
+            )
+        text = _main_text(
+            settings, user, total_orders, total_paid, bot_paid, total_members
+        )
+    except Exception:  # noqa: BLE001 - tampilkan tombol Coba Lagi, bukan diam
+        logger.exception("Gagal memuat menu utama.")
+        await _main_failed(update, placeholder)
+        return
+
     kb = menus.main_menu(is_admin(tg_user.id if tg_user else None))
     banner = _menu_banner(settings)
 
@@ -361,6 +408,31 @@ async def show_main(
         await animations.loading(context.bot, tg_user.id if tg_user else None, settings)
         await helpers.render(update.callback_query, text, kb, photo=banner)
         return
+
+    if placeholder is not None:
+        # Tahap kedua loading, masih di pesan yang sama dengan sambutan.
+        try:
+            await placeholder.edit_text(
+                "📚 <b>Memuat katalog…</b>", parse_mode=ParseMode.HTML
+            )
+        except Exception:  # noqa: BLE001 - edit gagal, lanjut kirim hasil
+            logger.debug("Edit tahap loading gagal.", exc_info=True)
+        if banner is None:
+            try:
+                await placeholder.edit_text(
+                    text,
+                    reply_markup=kb,
+                    parse_mode=ParseMode.HTML,
+                    disable_web_page_preview=True,
+                )
+                return
+            except Exception:  # noqa: BLE001 - pesan bisa sudah hilang
+                logger.debug("Edit menu akhir gagal; kirim pesan baru.", exc_info=True)
+        else:
+            try:
+                await placeholder.delete()
+            except Exception:  # noqa: BLE001 - pesan boleh sudah hilang
+                logger.debug("Gagal menghapus pesan loading.", exc_info=True)
 
     message = update.effective_message
     if banner is not None:
@@ -392,6 +464,15 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             "🚫 Akun kamu diblokir. Hubungi admin untuk informasi lebih lanjut."
         )
         return
+    # Pesan loading tampil dulu, lalu diedit menjadi menu utama (satu pesan).
+    placeholder = None
+    if update.effective_message is not None:
+        try:
+            placeholder = await update.effective_message.reply_text(
+                "⏳ <b>Menyiapkan toko…</b>", parse_mode=ParseMode.HTML
+            )
+        except Exception:  # noqa: BLE001 - menu tetap tampil tanpa pesan loading
+            logger.debug("Gagal mengirim pesan loading /start.", exc_info=True)
     # Animasi sambutan dikirim di latar belakang agar menu tidak tertunda.
     try:
         settings = await db.get_settings()
@@ -416,7 +497,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
     except Exception:  # noqa: BLE001 - antrean struk tidak boleh menggagalkan /start
         logger.debug("Gagal menjadwalkan pengiriman struk antrean.", exc_info=True)
-    await show_main(update, context)
+    await show_main(update, context, placeholder=placeholder)
 
 
 async def guide_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

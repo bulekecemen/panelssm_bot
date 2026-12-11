@@ -55,8 +55,6 @@ _FILE_IDS: "dict[tuple[str, str, str], str]" = {}
 _LAST_SENT: "dict[tuple[Any, ...], float]" = {}
 _LOCK = asyncio.Lock()
 
-# Jeda minimum antar animasi apa pun di satu chat (detik).
-CHAT_GAP_SECONDS = 1.5
 # Jeda minimum antar sticker di satu chat (detik).
 STICKER_GAP_SECONDS = 4.0
 
@@ -89,14 +87,16 @@ def media_id(
 
 
 def _allowed(chat_id: int, event: str, settings: "Mapping[str, Any] | None") -> bool:
-    """Cek & catat jeda kirim. False = jangan kirim sekarang (anti spam)."""
+    """Cek & catat jeda kirim. False = jangan kirim sekarang (anti spam).
+
+    Jeda dihitung per event, bukan per chat: animasi sambutan dan animasi
+    loading menu boleh muncul berurutan saat pengguna membuka bot. Event yang
+    sama tetap dibatasi ``animations_cooldown_seconds`` supaya tidak berulang.
+    """
 
     now = time.monotonic()
-    if now - _LAST_SENT.get(("chat", chat_id), 0.0) < CHAT_GAP_SECONDS:
-        return False
     if now - _LAST_SENT.get((chat_id, event), 0.0) < _cooldown(settings):
         return False
-    _LAST_SENT[("chat", chat_id)] = now
     _LAST_SENT[(chat_id, event)] = now
     return True
 
@@ -196,8 +196,14 @@ async def play(
 
 
 async def welcome(bot, chat_id: "int | None", settings=None) -> None:
-    if chat_id:
-        await play(bot, chat_id, "welcome", settings)
+    """Animasi /start. Bila media sambutan kosong, media loading dipakai."""
+
+    if not chat_id:
+        return
+    has_welcome = media_id("welcome", "gif", settings) or media_id(
+        "welcome", "sticker", settings
+    )
+    await play(bot, chat_id, "welcome" if has_welcome else "loading", settings)
 
 
 async def loading(bot, chat_id: "int | None", settings=None) -> None:

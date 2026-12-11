@@ -1354,8 +1354,11 @@ ANIM_CELEBRATION_STICKER=
   (animated `.tgs`/`.webm` didukung Telegram).
 - `file_id` hasil kiriman pertama diingat per proses, jadi media tidak diunggah
   ulang. Mengganti media di panel otomatis memakai file baru.
-- Jeda anti-spam: minimal 1,5 detik antar animasi di satu chat, 4 detik antar
-  sticker, dan `animations_cooldown_seconds` (bawaan 10 detik) per event.
+- Jeda anti-spam: 4 detik antar sticker dan `animations_cooldown_seconds`
+  (bawaan 10 detik) per event. Event berbeda (mis. sambutan lalu loading menu)
+  tetap tampil berurutan; event yang sama tidak berulang.
+- Bila media `welcome` kosong, `/start` memakai media `loading` agar animasi
+  pembuka tetap muncul.
 - Confetti hanya dikirim setelah status benar-benar tersimpan: `payment_status =
   'paid'` atau `order_status = 'completed'`. Penjaga `claim_event` membuat satu
   pesanan hanya dirayakan sekali meski webhook/retry memanggil ulang.
