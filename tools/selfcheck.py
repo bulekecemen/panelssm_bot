@@ -3564,6 +3564,130 @@ async def run() -> None:
             "panel admin punya menu Animasi dan tombol aktif/mati",
         )
 
+        # ------------------------- animasi dengan bot palsu (tanpa Telegram)
+        class FakeAnimationBot:
+            """Bot palsu: mencatat kiriman, bisa dibuat gagal."""
+
+            def __init__(self, fail: bool = False) -> None:
+                self.fail = fail
+                self.animation_calls = []
+                self.sticker_calls = []
+
+            async def send_animation(self, **kwargs):
+                self.animation_calls.append(kwargs)
+                if self.fail:
+                    raise RuntimeError("telegram down")
+                return SimpleNamespace(
+                    animation=SimpleNamespace(file_id="cached-gif-file-id")
+                )
+
+            async def send_sticker(self, **kwargs):
+                self.sticker_calls.append(kwargs)
+                if self.fail:
+                    raise RuntimeError("telegram down")
+                return SimpleNamespace(
+                    sticker=SimpleNamespace(file_id="cached-sticker-file-id")
+                )
+
+        anim_settings = {
+            "animations_enabled": "1",
+            "animations_cooldown_seconds": "3",
+            "anim_catalog_gif": "https://example.invalid/catalog.gif",
+            "anim_celebration_gif": "https://example.invalid/confetti.gif",
+            "anim_celebration_sticker": "CAACAgIAAxkBAAIfake-sticker-id",
+        }
+        anim_db = Database(str(Path(tmp) / "animations.db"))
+        await anim_db.connect()
+        animations._LAST_SENT.clear()
+        animations._FILE_IDS.clear()
+
+        confetti_bot = FakeAnimationBot()
+        first_confetti = await animations.celebrate(
+            confetti_bot,
+            anim_db,
+            900001,
+            anim_settings,
+            key="paid:smm:7001",
+            title="PEMBELIAN BERHASIL!",
+            lines=["Invoice: TEST-1"],
+        )
+        second_confetti = await animations.celebrate(
+            confetti_bot,
+            anim_db,
+            900001,
+            anim_settings,
+            key="paid:smm:7001",
+            title="PEMBELIAN BERHASIL!",
+            lines=["Invoice: TEST-1"],
+        )
+        check(
+            first_confetti
+            and not second_confetti
+            and len(confetti_bot.animation_calls) == 1
+            and len(confetti_bot.sticker_calls) == 1,
+            "confetti hanya terkirim sekali untuk satu pesanan",
+        )
+        check(
+            confetti_bot.animation_calls[0]["animation"]
+            == "https://example.invalid/confetti.gif"
+            and "PEMBELIAN BERHASIL" in confetti_bot.animation_calls[0]["caption"],
+            "confetti memuat pesan keberhasilan",
+        )
+
+        spam_bot = FakeAnimationBot()
+        first_gif = await animations.play_gif(
+            spam_bot, 900002, "catalog", anim_settings
+        )
+        second_gif = await animations.play_gif(
+            spam_bot, 900002, "catalog", anim_settings
+        )
+        blocked_by_chat_gap = await animations.play_gif(
+            spam_bot, 900002, "welcome", anim_settings
+        )
+        check(
+            first_gif and not second_gif and not blocked_by_chat_gap
+            and len(spam_bot.animation_calls) == 1,
+            "jeda anti-spam memblokir GIF berulang di chat yang sama",
+        )
+        animations._LAST_SENT[("chat", 900002)] -= 60
+        animations._LAST_SENT[(900002, "catalog")] -= 60
+        third_gif = await animations.play_gif(
+            spam_bot, 900002, "catalog", anim_settings
+        )
+        check(
+            third_gif
+            and spam_bot.animation_calls[-1]["animation"] == "cached-gif-file-id",
+            "file_id hasil kiriman dipakai ulang tanpa unggah ulang",
+        )
+
+        failing_bot = FakeAnimationBot(fail=True)
+        failed_gif = await animations.play_gif(
+            failing_bot, 900003, "catalog", anim_settings
+        )
+        failed_sticker = await animations.play_sticker(
+            failing_bot, 900003, "success", {**anim_settings, "anim_success_sticker": "CAACAgIAAxkBAAIfail-sticker"}
+        )
+        check(
+            failed_gif is False and failed_sticker is False,
+            "kegagalan Telegram tidak melempar error ke alur pesanan",
+        )
+
+        # Sticker setelah GIF tetap terkirim (jeda sticker terpisah).
+        sticker_bot = FakeAnimationBot()
+        animations._LAST_SENT.clear()
+        await animations.play_gif(sticker_bot, 900004, "processing", anim_settings)
+        sticker_ok = await animations.play_sticker(
+            sticker_bot,
+            900004,
+            "success",
+            {**anim_settings, "anim_success_sticker": "CAACAgIAAxkBAAIok-sticker"},
+        )
+        check(
+            sticker_ok and len(sticker_bot.sticker_calls) == 1,
+            "sticker tetap terkirim setelah GIF pada momen yang sama",
+        )
+        await anim_db.close()
+
         panel_path = Path(admin_panel.__file__)
         show_src = _handler_source(panel_path, "_show_order")
         pending_src = _handler_source(panel_path, "_pending_payments")
