@@ -6,28 +6,43 @@ from typing import Any, Mapping, Sequence
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
-from keyboards.menus import btn, kb
+import time
+
+from keyboards.menus import _grid, btn, kb, rotating_style
 
 
 def countries(
     rows_data: Sequence[Mapping[str, Any]], page: int, pages: int, offset: int
 ) -> InlineKeyboardMarkup:
-    rows = [
-        [btn(f"🌍 {row['label']}", f"nks:cs:{offset + index}", style="primary")]
+    """Grid 3 kolom negara nokos, tombol Lainnya, dan Menu."""
+
+    tick = int(time.time())
+    buttons = [
+        btn(
+            str(row["label"]),
+            f"nks:cs:{offset + index}",
+            style=rotating_style(index, tick),
+        )
         for index, row in enumerate(rows_data)
     ]
-    nav: "list[InlineKeyboardButton]" = []
+    rows: "list[list[InlineKeyboardButton]]" = _grid(buttons, 3)
     if page > 0:
-        nav.append(btn("⬅️", f"nks:cp:{page - 1}", style="primary"))
+        rows.append([btn("⬅️ Sebelumnya", f"nks:cp:{page - 1}", style="primary")])
     if page < pages - 1:
-        nav.append(btn("➡️", f"nks:cp:{page + 1}", style="primary"))
-    if nav:
-        rows.append(nav)
-    rows.append([btn("🏠 Menu Utama", "m:home", style="primary")])
+        rows.append(
+            [
+                btn(
+                    "Lainnya",
+                    f"nks:cp:{page + 1}",
+                    style=rotating_style(len(buttons), tick),
+                )
+            ]
+        )
+    rows.append([btn("🏠 Menu", "m:home", style="primary")])
     return kb(rows)
 
-def atlantic_card(order_id: int, method_id: int = 0) -> InlineKeyboardMarkup:
-    """Kartu QRIS otomatis nokos: cek dan batalkan pembayaran."""
+def auto_card(order_id: int, method_id: int = 0) -> InlineKeyboardMarkup:
+    """Kartu pembayaran otomatis nokos: cek dan batalkan pembayaran."""
 
     return kb(
         [
@@ -41,28 +56,21 @@ def atlantic_card(order_id: int, method_id: int = 0) -> InlineKeyboardMarkup:
     )
 
 
-def atlantic_methods(
-    order_id: int, methods: Sequence[Mapping[str, Any]]
-) -> InlineKeyboardMarkup:
-    """Pilih metode deposit Atlantic untuk pesanan nokos."""
-
-    rows: list[list[InlineKeyboardButton]] = []
-    for row in methods:
-        name = str(row.get("name") or row.get("metode") or "Metode").strip()
-        rows.append(
-            [btn(f"{name} • {row.get('metode')}", f"nks:atlm:{order_id}:{row['id']}")]
-        )
-    rows.append([btn("⬅️ Metode Pembayaran", f"nks:pm:{order_id}", style="primary")])
-    return kb(rows)
-
-
 def products(
     rows_data: Sequence[Mapping[str, Any]], page: int, pages: int
 ) -> InlineKeyboardMarkup:
-    rows = [
-        [btn(f"{row['name']} — {row['price_text']}", f"nks:ps:{row['index']}", style="primary")]
-        for row in rows_data
-    ]
+    tick = int(time.time())
+    rows = _grid(
+        [
+            btn(
+                f"{row['name']}",
+                f"nks:ps:{row['index']}",
+                style=rotating_style(index, tick),
+            )
+            for index, row in enumerate(rows_data)
+        ],
+        3,
+    )
     nav: "list[InlineKeyboardButton]" = []
     if page > 0:
         nav.append(btn("⬅️", f"nks:pp:{page - 1}", style="primary"))
@@ -125,6 +133,30 @@ def payment_options(
     return kb(rows)
 
 
+def payment_channels(
+    order_id: int, method_id: int, channels: "list[dict[str, str]]"
+) -> InlineKeyboardMarkup:
+    """Pilih kanal pembayaran gateway untuk pesanan nokos."""
+
+    rows: "list[list[InlineKeyboardButton]]" = []
+    for item in channels:
+        code = str(item.get("code") or "")[:32]
+        name = str(item.get("name") or code)[:40]
+        is_qris = "QRIS" in code.upper()
+        data = f"nks:pmc:{order_id}:{method_id}:{code}"
+        rows.append(
+            [
+                btn(
+                    f"📱 {name}" if is_qris else f"💳 {name}",
+                    data,
+                    style="success" if is_qris else "primary",
+                )
+            ]
+        )
+    rows.append([btn("⬅️ Metode Pembayaran", f"nks:pm:{order_id}", style="primary")])
+    return kb(rows)
+
+
 def payment_group(
     order_id: int, methods: Sequence[Mapping[str, Any]], group: str
 ) -> InlineKeyboardMarkup:
@@ -149,20 +181,21 @@ def payment_methods(
 ) -> InlineKeyboardMarkup:
     """Daftar metode pembayaran aktif untuk pesanan nokos.
 
-    Pembayaran otomatis (Atlantic) dan pembayaran manual dipisah; tombol QRIS
+    Pembayaran otomatis dan pembayaran manual dipisah; tombol pembayaran
     otomatis tampil lebih dulu dengan gaya hijau.
     """
 
     automatic = [
         row
         for row in methods
-        if str(row.get("kind") or "") in ("atlantic", "tokoshopp", "zannpay")
+        if str(row.get("kind") or "") in ("tokoshopp", "zannpay")
     ]
     manual = [
         row
         for row in methods
-        if str(row.get("kind") or "") not in ("atlantic", "tokoshopp", "zannpay")
+        if str(row.get("kind") or "") not in ("tokoshopp", "zannpay")
     ]
+    automatic.sort(key=lambda row: 0 if str(row.get("kind")) == "zannpay" else 1)
     rows: "list[list[InlineKeyboardButton]]" = [
         [btn(f"⚡ {row['label']}", f"nks:pm:{order_id}:{row['id']}", style="success")]
         for row in automatic

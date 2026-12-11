@@ -15,11 +15,12 @@ emoji fungsional di depan, tanpa penanda warna tambahan.
 
 from __future__ import annotations
 
+import time
 from typing import Any, Iterable, Mapping, Sequence
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
-from utils.helpers import format_price, format_rupiah
+from utils.helpers import format_price
 
 
 # Bot API 9.4+: warna tombol hanya boleh salah satu dari tiga gaya ini.
@@ -34,6 +35,33 @@ PLATFORM_BUTTONS: "tuple[tuple[str, str, str], ...]" = (
 )
 
 PLATFORM_HOME = {slug: data for _label, slug, data in PLATFORM_BUTTONS}
+
+# Grid platform pada layar Menu Layanan (3 tombol per baris, sesuai gambar).
+PLATFORM_GRID: "tuple[tuple[str, str], ...]" = (
+    ("Instagram", "ig"),
+    ("YouTube", "yt"),
+    ("TikTok", "tt"),
+    ("Facebook", "fb"),
+    ("Website Traffic", "web"),
+    ("Telegram", "tg"),
+    ("Spotify", "sp"),
+    ("Twitter / X", "tw"),
+    ("Shopee", "shp"),
+    ("Kick", "kick"),
+    ("Twitch", "twitch"),
+    ("WhatsApp", "wa"),
+    ("Threads", "th"),
+    ("LinkedIn", "li"),
+    ("SoundCloud", "sc"),
+    ("Snack Video", "snack"),
+    ("Reddit", "reddit"),
+    ("Pinterest", "pin"),
+    ("Snapchat", "snap"),
+    ("Likee", "likee"),
+    ("Google", "google"),
+    ("Discord", "dc"),
+    ("CapCut", "capcut"),
+)
 
 
 def _clip_button_text(text: str, limit: int = 64) -> str:
@@ -101,10 +129,42 @@ def neutral(text: str, data: str) -> InlineKeyboardButton:
     return btn(text, data)
 
 
+# Warna tombol berganti tiap detik. Telegram tidak bisa mengubah warna pesan
+# yang sudah terkirim, jadi warna dihitung dari detik saat layar dirender:
+# setiap detik berikutnya menghasilkan kombinasi warna yang berbeda.
+COLOR_CYCLE = ("primary", "success", "danger")
+
+
+def rotating_style(index: int = 0, tick: "int | None" = None) -> str:
+    """Gaya tombol untuk kombinasi warna yang berputar tiap detik."""
+
+    moment = int(time.time()) if tick is None else int(tick)
+    return COLOR_CYCLE[(moment + index) % len(COLOR_CYCLE)]
+
+
 def platform_bar() -> "list[list[InlineKeyboardButton]]":
     """Empat pintasan platform, selalu urut Instagram → TikTok → Telegram → WhatsApp."""
 
-    return _grid([primary(label, data) for label, _slug, data in PLATFORM_BUTTONS], 2)
+    tick = int(time.time())
+    buttons = [
+        btn(label, data, style=rotating_style(index, tick))
+        for index, (label, _slug, data) in enumerate(PLATFORM_BUTTONS)
+    ]
+    return _grid(buttons, 2)
+
+
+def platform_grid() -> InlineKeyboardMarkup:
+    """Grid 3 kolom semua platform, tombol Lainnya, dan Menu."""
+
+    tick = int(time.time())
+    buttons = [
+        btn(label, f"m:{slug}", style=rotating_style(index, tick))
+        for index, (label, slug) in enumerate(PLATFORM_GRID)
+    ]
+    rows = _grid(buttons, 3)
+    rows.append([btn("Lainnya", "m:cats", style=rotating_style(len(buttons), tick))])
+    rows.append([btn("🏠 Menu", "m:home", style="primary")])
+    return kb(rows)
 
 
 def main_menu(is_admin_user: bool = False) -> InlineKeyboardMarkup:
@@ -114,7 +174,6 @@ def main_menu(is_admin_user: bool = False) -> InlineKeyboardMarkup:
             primary("🔎 Cek Pesanan", "m:check"),
         ],
         [
-            success("⚡ Pulsa & PLN", "ppb:home"),
             primary("📱 Nokos", "nks:home"),
         ],
         [
@@ -140,12 +199,16 @@ def categories(
     page: int,
     pages: int,
 ) -> InlineKeyboardMarkup:
-    rows: list[list[InlineKeyboardButton]] = list(platform_bar())
+    tick = int(time.time())
     buttons = [
-        primary(f"📁 {row['name']} ({row['total']})", f"c:{row['id']}:0")
-        for row in categories_list
+        btn(
+            f"📁 {row['name']} ({row['total']})",
+            f"c:{row['id']}:0",
+            style=rotating_style(index, tick),
+        )
+        for index, row in enumerate(categories_list)
     ]
-    rows.extend(_grid(buttons, 2))
+    rows: list[list[InlineKeyboardButton]] = _grid(buttons, 2)
     nav: list[InlineKeyboardButton] = []
     if page > 0:
         nav.append(primary("⬅️ Sebelumnya", f"cat:{page - 1}"))
@@ -188,12 +251,16 @@ def services(
     return kb(rows)
 
 
-def service_detail(service_id: int, category_id: int) -> InlineKeyboardMarkup:
+def service_detail(
+    service_id: int, category_id: int, page: int = 0
+) -> InlineKeyboardMarkup:
+    """Tombol detail layanan; ``page`` = halaman kategori terakhir yang dibuka."""
+
     return kb(
         [
             [success("🛒 Beli Sekarang", f"buy:{service_id}")],
             [
-                primary("⬅️ Kembali", f"s:{category_id}:0"),
+                primary("⬅️ Kembali", f"s:{category_id}:{max(0, int(page))}"),
                 neutral("📂 Kategori", "m:cats"),
             ],
         ]
@@ -257,6 +324,24 @@ def payment_options(
     return kb(rows)
 
 
+def payment_channels(
+    order_id: int, method_id: int, channels: "list[dict[str, str]]"
+) -> InlineKeyboardMarkup:
+    """Pilih kanal pembayaran gateway (QRIS lebih dulu, lalu kanal lain)."""
+
+    rows: "list[list[InlineKeyboardButton]]" = []
+    for item in channels:
+        code = str(item.get("code") or "")[:32]
+        name = str(item.get("name") or code)[:40]
+        is_qris = "QRIS" in code.upper()
+        data = f"pmc:{order_id}:{method_id}:{code}"
+        rows.append(
+            [success(f"📱 {name}", data) if is_qris else primary(f"💳 {name}", data)]
+        )
+    rows.append([primary("⬅️ Metode Pembayaran", f"pm:{order_id}")])
+    return kb(rows)
+
+
 def payment_group(
     order_id: int, methods: Sequence[Mapping[str, Any]], group: str
 ) -> InlineKeyboardMarkup:
@@ -280,7 +365,7 @@ def payment_methods(
 ) -> InlineKeyboardMarkup:
     """Daftar metode pembayaran aktif yang dapat dipilih pembeli.
 
-    Pembayaran otomatis (Atlantic) dan pembayaran manual dipisah: tombol QRIS
+    Pembayaran otomatis dan pembayaran manual dipisah: tombol pembayaran
     otomatis tampil lebih dulu dengan gaya hijau, lalu tombol transfer/QRIS
     manual. ``callback_data`` tetap ``pm:<order>:<method>`` agar alur lama
     tidak berubah.
@@ -289,13 +374,14 @@ def payment_methods(
     automatic = [
         row
         for row in methods
-        if str(row.get("kind") or "") in ("atlantic", "tokoshopp", "zannpay")
+        if str(row.get("kind") or "") in ("tokoshopp", "zannpay")
     ]
     manual = [
         row
         for row in methods
-        if str(row.get("kind") or "") not in ("atlantic", "tokoshopp", "zannpay")
+        if str(row.get("kind") or "") not in ("tokoshopp", "zannpay")
     ]
+    automatic.sort(key=lambda row: 0 if str(row.get("kind")) == "zannpay" else 1)
     rows: list[list[InlineKeyboardButton]] = [
         [success(f"⚡ {row['label']}", f"pm:{order_id}:{row['id']}")]
         for row in automatic
@@ -331,8 +417,8 @@ def payment_card(order_id: int, method_id: int = 0) -> InlineKeyboardMarkup:
     return kb(rows)
 
 
-def atlantic_card(order_id: int, method_id: int = 0) -> InlineKeyboardMarkup:
-    """Kartu QRIS otomatis: cek pembayaran dan batalkan pembayaran."""
+def auto_card(order_id: int, method_id: int = 0) -> InlineKeyboardMarkup:
+    """Kartu pembayaran otomatis: cek pembayaran dan batalkan pembayaran."""
 
     return kb(
         [
@@ -344,33 +430,6 @@ def atlantic_card(order_id: int, method_id: int = 0) -> InlineKeyboardMarkup:
             ],
         ]
     )
-
-
-def atlantic_methods(
-    order_id: int, methods: Sequence[Mapping[str, Any]]
-) -> InlineKeyboardMarkup:
-    """Pilih metode deposit Atlantic: QRIS, bank, e-wallet, atau VA."""
-
-    rows: list[list[InlineKeyboardButton]] = []
-    for row in methods:
-        name = str(row.get("name") or row.get("metode") or "Metode").strip()
-        minimum = int(row.get("min_amount") or 0)
-        maximum = int(row.get("max_amount") or 0)
-        detail = ""
-        if minimum:
-            detail = f" • min {format_rupiah(minimum)}"
-        if maximum:
-            detail += f" • maks {format_rupiah(maximum)}"
-        rows.append(
-            [
-                primary(
-                    f"{name}{detail}",
-                    f"atlm:smm:{order_id}:{row['id']}",
-                )
-            ]
-        )
-    rows.append([primary("⬅️ Metode Pembayaran", f"pm:{order_id}")])
-    return kb(rows)
 
 
 def proof_resend(order_id: int) -> InlineKeyboardMarkup:

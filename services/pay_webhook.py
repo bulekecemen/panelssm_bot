@@ -339,7 +339,7 @@ async def _settle(
                     (order_id,),
                 )
             ) + 1
-            label = f"QRIS Otomatis ({parsed['provider'].title()})"[:120]
+            label = f"Pembayaran Otomatis ({parsed['provider'].title()})"[:120]
             if kind == "nokos":
                 await conn.execute(
                     "INSERT INTO nokos_payments(order_id, method_id, method_label, "

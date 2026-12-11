@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import re
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -20,7 +22,6 @@ from services import (
     mutations,
     notify,
     orders as order_service,
-    atlantic as atlantic_service,
     tokoshopp_flow as tokoshopp_service,
     zannpay_flow as zannpay_service,
     pricing,
@@ -33,7 +34,9 @@ from utils.helpers import (
     fmt_dt,
     format_price,
     format_rupiah,
+    now_utc,
     paginate,
+    parse_dt,
     utc_iso,
 )
 
@@ -48,6 +51,18 @@ AUTO_FLOWS = {
 PER_PAGE = 8
 HISTORY_PER_PAGE = 6
 MAX_TARGET_LEN = 500
+
+# Hitung mundur pembayaran: satu pesan diedit tiap 45 detik sampai batas waktu
+# atau status pembayaran berubah. Tidak ada animasi palsu, hanya waktu asli.
+COUNTDOWN_STEP = 45
+COUNTDOWN_RE = re.compile(r"⏳ Sisa waktu: <b>\d{2,}:\d{2}(?::\d{2})?</b>")
+COUNTDOWN_TABLES = {"orders", "nokos_orders"}
+COUNTDOWN_STATUSES = {
+    "pending_payment",
+    "awaiting_verification",
+    "rejected",
+    "resend_requested",
+}
 
 
 def get_db(context: ContextTypes.DEFAULT_TYPE) -> Database:
@@ -83,6 +98,22 @@ async def upsert_user(db: Database, tg_user) -> "dict[str, Any]":
 
 def _is_blocked(user: Mapping[str, Any]) -> bool:
     return bool(user.get("is_blocked"))
+
+
+def _as_int(value: Any) -> int:
+    """Ubah nilai dari ``user_data`` menjadi int tanpa melempar error."""
+
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _page_line(page: int, pages: int) -> str:
+    """Label navigasi katalog: ``📄 Halaman 2/8``."""
+
+    total = max(1, int(pages))
+    return f"📄 Halaman {int(page) + 1}/{total}"
 
 
 def _enrich_prices(
@@ -191,7 +222,149 @@ async def _menu_stats(db: Database, telegram_id: int) -> "tuple[int, int, int, i
     )
 
 
-async def show_main(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+def _countdown_name(table: str, order_id: int) -> str:
+    return f"countdown:{table}:{order_id}"
+
+
+def schedule_countdown(
+    context: ContextTypes.DEFAULT_TYPE,
+    message: Any,
+    table: str,
+    order_id: int,
+    deadline: Any,
+    text: str,
+) -> None:
+    """Jadwalkan edit pesan pembayaran tiap 45 detik (hitung mundur asli)."""
+
+    if message is None or table not in COUNTDOWN_TABLES:
+        return
+    left = helpers.remaining_seconds(deadline)
+    if left is None or left <= 0 or left > 6 * 3600:
+        return
+    queue = getattr(context.application, "job_queue", None)
+    if queue is None:
+        return
+    name = _countdown_name(table, int(order_id))
+    data = {
+        "chat_id": int(getattr(message, "chat_id", 0) or 0),
+        "message_id": int(getattr(message, "message_id", 0) or 0),
+        "table": table,
+        "order_id": int(order_id),
+        "deadline": str(deadline),
+        "text": text,
+        "photo": bool(getattr(message, "photo", None)),
+    }
+    if not data["chat_id"] or not data["message_id"]:
+        return
+    try:
+        for job in queue.get_jobs_by_name(name):
+            job.schedule_removal()
+    except Exception:  # noqa: BLE001 - job lama boleh tidak ada
+        pass
+    try:
+        queue.run_once(countdown_tick, 2, data=data, name=name)
+    except Exception:  # noqa: BLE001 - hitung mundur tidak boleh memblokir layar
+        logger.debug("Gagal menjadwalkan hitung mundur.", exc_info=True)
+
+
+async def countdown_tick(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Perbarui baris "Sisa waktu" pada pesan pembayaran yang masih terbuka."""
+
+    job = getattr(context, "job", None)
+    data = dict(getattr(job, "data", None) or {})
+    table = str(data.get("table") or "")
+    if table not in COUNTDOWN_TABLES:
+        return
+    order_id = int(data.get("order_id") or 0)
+    left = helpers.remaining_seconds(data.get("deadline"))
+    if left is None or left <= 0:
+        return
+    db = context.application.bot_data.get("db")
+    if db is not None:
+        row = await db.fetchone(
+            f"SELECT payment_status FROM {table} WHERE id = ?", (order_id,)
+        )
+        if not row or str(row["payment_status"]) not in COUNTDOWN_STATUSES:
+            return
+    text = COUNTDOWN_RE.sub(
+        f"⏳ Sisa waktu: <b>{helpers.format_remaining(left)}</b>",
+        str(data.get("text") or ""),
+    )
+    try:
+        if data.get("photo"):
+            await context.bot.edit_message_caption(
+                chat_id=int(data["chat_id"]),
+                message_id=int(data["message_id"]),
+                caption=helpers.clip_html_text(text, helpers.MAX_CAPTION),
+                parse_mode=ParseMode.HTML,
+            )
+        else:
+            await context.bot.edit_message_text(
+                chat_id=int(data["chat_id"]),
+                message_id=int(data["message_id"]),
+                text=text,
+                parse_mode=ParseMode.HTML,
+                disable_web_page_preview=True,
+            )
+    except Exception:  # noqa: BLE001 - pesan bisa sudah dihapus/diubah pengguna
+        logger.debug("Edit hitung mundur gagal.", exc_info=True)
+        return
+    queue = getattr(context.application, "job_queue", None)
+    if queue is None:
+        return
+    try:
+        queue.run_once(
+            countdown_tick,
+            COUNTDOWN_STEP,
+            data={**data, "text": text},
+            name=_countdown_name(table, order_id),
+        )
+    except Exception:  # noqa: BLE001
+        logger.debug("Gagal menjadwalkan ulang hitung mundur.", exc_info=True)
+
+
+async def _animate_welcome(message: Any, text: str, kb: Any, banner: Any) -> bool:
+    """Tampilkan tahap "Menyiapkan toko..." lalu ubah pesan yang sama jadi menu."""
+
+    frames = ("⏳ Menyiapkan toko...", "📚 Memuat katalog...")
+    sent = None
+    is_photo = False
+    if banner is not None:
+        try:
+            sent = await message.reply_photo(photo=banner, caption=frames[0])
+            is_photo = True
+        except Exception:  # noqa: BLE001 - banner opsional
+            sent = None
+    if sent is None:
+        sent = await message.reply_text(
+            frames[0], parse_mode=ParseMode.HTML, disable_web_page_preview=True
+        )
+    for frame in frames[1:]:
+        await asyncio.sleep(0.4)
+        if is_photo:
+            await sent.edit_caption(caption=frame)
+        else:
+            await sent.edit_text(frame, disable_web_page_preview=True)
+    await asyncio.sleep(0.4)
+    if is_photo:
+        await sent.edit_caption(
+            caption=helpers.clip_html_text(text, helpers.MAX_CAPTION),
+            reply_markup=kb,
+            parse_mode=ParseMode.HTML,
+        )
+    else:
+        await sent.edit_text(
+            text,
+            reply_markup=kb,
+            parse_mode=ParseMode.HTML,
+            disable_web_page_preview=True,
+        )
+    return True
+
+
+async def show_main(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, animate: bool = False
+) -> None:
     db = get_db(context)
     settings = await db.get_settings()
     tg_user = update.effective_user
@@ -215,6 +388,12 @@ async def show_main(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     message = update.effective_message
+    if animate:
+        try:
+            if await _animate_welcome(message, text, kb, banner):
+                return
+        except Exception:  # noqa: BLE001 - animasi gagal, tampilkan menu biasa
+            logger.debug("Animasi sambutan gagal, memakai menu biasa.", exc_info=True)
     if banner is not None:
         try:
             await message.reply_photo(
@@ -256,7 +435,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
     except Exception:  # noqa: BLE001 - antrean struk tidak boleh menggagalkan /start
         logger.debug("Gagal menjadwalkan pengiriman struk antrean.", exc_info=True)
-    await show_main(update, context)
+    await show_main(update, context, animate=True)
 
 
 async def guide_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -297,6 +476,7 @@ async def _get_category_name(db: Database, category_id: int) -> str:
 async def _show_categories(
     update: Update, context: ContextTypes.DEFAULT_TYPE, page: int = 0
 ) -> None:
+    await helpers.typing(update)
     db = get_db(context)
     rows = await catalog.list_categories(db)
     if not rows:
@@ -317,10 +497,11 @@ async def _show_categories(
     page_rows, safe_page, pages, total = paginate(rows, page, PER_PAGE)
     text = (
         "📂 <b>Kategori Layanan</b>\n\n"
-        f"Tersedia <b>{total}</b> kategori. Pilih kategori untuk melihat layanan:\n\n"
+        f"Tersedia <b>{total}</b> kategori. Pilih kategori untuk melihat layanan.\n\n"
+        f"{_page_line(safe_page, pages)}\n\n"
         "💡 Harga yang tampil adalah harga jual final (per 1.000).\n\n"
-        "📱 Tombol <b>Instagram, TikTok, Telegram, WhatsApp</b> di atas "
-        "mengumpulkan seluruh layanan platform tersebut."
+        "💡 Tombol platform ada di <b>Menu Layanan</b>; layar ini memuat "
+        "semua kategori."
     )
     kb = menus.categories(page_rows, safe_page, pages)
     if update.callback_query:
@@ -337,6 +518,7 @@ async def _show_services(
     category_id: int,
     page: int = 0,
 ) -> None:
+    await helpers.typing(update)
     db = get_db(context)
     settings = await db.get_settings()
     rows = await catalog.services_in_category(db, category_id)
@@ -362,8 +544,15 @@ async def _show_services(
     text = (
         f"📁 <b>{esc(category_name)}</b>\n\n"
         f"Menampilkan {len(page_rows)} dari {total} layanan.\n"
+        f"{_page_line(safe_page, pages)}\n"
         "Pilih layanan untuk melihat detail harga & ketentuan."
     )
+    # Simpan halaman terakhir supaya tombol Kembali dari detail layanan
+    # mengarah ke halaman kategori yang sama, bukan halaman 1.
+    context.user_data["catalog_page"] = {
+        "category_id": int(category_id),
+        "page": int(safe_page),
+    }
     kb = menus.services(page_rows, category_id, safe_page, pages)
     if update.callback_query:
         await helpers.render(update.callback_query, text, kb)
@@ -377,6 +566,29 @@ def _platform_info(slug: str) -> "dict[str, str] | None":
     return catalog.PLATFORMS.get(str(slug).lower())
 
 
+async def _show_platform_grid(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """Layar Menu Suntik Sosmed: grid 3 kolom semua platform + Lainnya."""
+
+    db = get_db(context)
+    settings = await db.get_settings()
+    text = (
+        "🛍️ <b>Menu Suntik Sosmed</b>\n\n"
+        "Pilih platform. Followers, likes, views, komentar, dan layanan lain "
+        "ada di dalamnya.\n\n"
+        "Tekan <b>Lainnya</b> untuk membuka semua kategori."
+    )
+    query = update.callback_query
+    photo = _menu_banner(settings)
+    if query is not None:
+        await helpers.render(query, text, menus.platform_grid(), photo=photo)
+    else:
+        await update.effective_message.reply_text(
+            text, reply_markup=menus.platform_grid(), parse_mode=ParseMode.HTML
+        )
+
+
 async def _show_platform(
     update: Update, context: ContextTypes.DEFAULT_TYPE, slug: str
 ) -> None:
@@ -388,6 +600,7 @@ async def _show_platform(
         return
 
     db = get_db(context)
+    settings = await db.get_settings()
     label = platform["label"]
     emoji = platform["emoji"]
     rows = await catalog.platform_categories(db, platform["keyword"])
@@ -408,7 +621,10 @@ async def _show_platform(
         "Pilih sub-kategori, atau buka semua layanan:",
     ]
     await helpers.render(
-        update.callback_query, "\n".join(lines), menus.platform_menu(rows, slug, label)
+        update.callback_query,
+        "\n".join(lines),
+        menus.platform_menu(rows, slug, label),
+        photo=_menu_banner(settings),
     )
 
 
@@ -417,6 +633,7 @@ async def _show_platform_services(
 ) -> None:
     """Semua layanan satu platform (Followers, Likes, Views, …) dengan pagination."""
 
+    await helpers.typing(update)
     platform = _platform_info(slug)
     if platform is None:
         await _show_categories(update, context, 0)
@@ -440,12 +657,14 @@ async def _show_platform_services(
     text = (
         f"{emoji} <b>Semua Layanan {esc(label)}</b>\n\n"
         f"Menampilkan {len(page_rows)} dari {total} layanan.\n"
+        f"{_page_line(safe_page, pages)}\n"
         "Pilih layanan untuk melihat detail harga & ketentuan."
     )
     await helpers.render(
         update.callback_query,
         text,
         menus.platform_services(page_rows, safe_page, pages, slug, label),
+        photo=_menu_banner(settings),
     )
 
 
@@ -482,7 +701,13 @@ async def _show_service_detail(
         )
         return
     text = _service_detail_text(service, settings)
-    kb = menus.service_detail(int(service["id"]), int(service["category_id"]))
+    saved = context.user_data.get("catalog_page") or {}
+    page = 0
+    if _as_int(saved.get("category_id")) == int(service["category_id"]):
+        page = max(0, _as_int(saved.get("page")))
+    kb = menus.service_detail(
+        int(service["id"]), int(service["category_id"]), page
+    )
     await helpers.render(update.callback_query, text, kb)
 
 
@@ -515,7 +740,8 @@ async def _show_search(
     text = (
         "🔍 <b>Hasil Pencarian</b>\n\n"
         f"Kata kunci: <b>{esc(query_text)}</b>\n"
-        f"Ditemukan {total} layanan. Pilih untuk melihat detail."
+        f"Ditemukan {total} layanan. Pilih untuk melihat detail.\n"
+        f"{_page_line(safe_page, pages)}"
     )
     kb = menus.search_results(page_rows, safe_page, pages)
     if update.callback_query:
@@ -543,6 +769,7 @@ async def handle_search_text(update: Update, context: ContextTypes.DEFAULT_TYPE)
 async def _start_purchase(
     update: Update, context: ContextTypes.DEFAULT_TYPE, service_id: int
 ) -> None:
+    await helpers.typing(update)
     db = get_db(context)
     settings = await db.get_settings()
     service = await catalog.get_service(db, service_id)
@@ -741,6 +968,13 @@ async def handle_qty_text(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 PAYABLE_STATUSES = ("pending_payment", "rejected", "resend_requested")
 
 
+def _deadline_passed(order: Mapping[str, Any]) -> bool:
+    """True bila batas waktu pembayaran pesanan sudah lewat."""
+
+    deadline = parse_dt(order.get("payment_deadline"))
+    return deadline is not None and deadline <= now_utc()
+
+
 def _pay_amount(order: Mapping[str, Any]) -> int:
     return int(order.get("pay_amount") or order.get("total_price") or 0)
 
@@ -752,10 +986,9 @@ async def _active_methods(db) -> "list[dict[str, Any]]":
 
 
 def _is_automatic(method: Mapping[str, Any]) -> bool:
-    """True untuk gateway otomatis: Atlantic, TOKOSHOPP, atau ZANNPAY."""
+    """True untuk gateway otomatis: TOKOSHOPP atau ZANNPAY."""
 
-    kind = str(method.get("kind") or "")
-    return kind == "atlantic" or kind in AUTO_FLOWS
+    return str(method.get("kind") or "") in AUTO_FLOWS
 
 
 async def _method_kind(db: Database, method_id: int) -> str:
@@ -788,12 +1021,16 @@ async def _show_payment_card(
         lines.append(f"Kode Unik: <b>+{code}</b>")
         lines.append(f"Nominal Bayar: <b>{format_rupiah(_pay_amount(order))}</b>")
     lines.append(f"Batas Bayar: {fmt_dt(order.get('payment_deadline'))}")
+    countdown = helpers.countdown_text(order.get("payment_deadline"))
+    if countdown:
+        lines.append(countdown)
     lines.append("")
     automatic = [row for row in methods if _is_automatic(row)]
+    automatic.sort(key=lambda row: 0 if str(row.get("kind")) == "zannpay" else 1)
     manual = [row for row in methods if not _is_automatic(row)]
     if automatic:
         lines.append("💳 <b>Pembayaran Otomatis</b>")
-        lines.append("QRIS dinamis. Gambar QR dikirim di chat ini dan pembayaran dicek sistem.")
+        lines.append("QRIS atau kanal lain. Detail pembayaran dikirim di chat ini dan dicek sistem.")
     if manual:
         if automatic:
             lines.append("")
@@ -812,7 +1049,15 @@ async def _show_payment_card(
     text = "\n".join(lines)
     kb = menus.payment_options(int(order["id"]), bool(automatic), bool(manual))
     if update.callback_query:
-        await helpers.render(update.callback_query, text, kb)
+        message = await helpers.render(update.callback_query, text, kb)
+        schedule_countdown(
+            context,
+            message,
+            "orders",
+            int(order["id"]),
+            order.get("payment_deadline"),
+            text,
+        )
     else:
         await update.effective_message.reply_text(
             text, reply_markup=kb, parse_mode=ParseMode.HTML
@@ -847,6 +1092,7 @@ async def _show_payment_group(
 
     methods = await _active_methods(db)
     automatic = [row for row in methods if _is_automatic(row)]
+    automatic.sort(key=lambda row: 0 if str(row.get("kind")) == "zannpay" else 1)
     manual = [row for row in methods if not _is_automatic(row)]
     selected = automatic if group == "a" else manual
     if not selected:
@@ -870,7 +1116,7 @@ async def _show_payment_group(
         else "🧾 <b>Pembayaran Manual</b>"
     )
     note = (
-        "Pilih QRIS otomatis yang ingin dipakai."
+        "Pilih metode pembayaran otomatis yang ingin dipakai."
         if group == "a"
         else "Pilih metode transfer, lalu kirim foto bukti pembayaran."
     )
@@ -887,16 +1133,19 @@ async def _show_payment_group(
 
 
 async def _show_payment_card_method(
-    update: Update, context: ContextTypes.DEFAULT_TYPE, order: Mapping[str, Any], method: Mapping[str, Any]
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    order: Mapping[str, Any],
+    method: Mapping[str, Any],
+    payment_code: str = "",
 ) -> None:
     """Kartu detail satu metode: rekening/QRIS, nominal, dan instruksi."""
 
-    if str(method.get("kind") or "") == "atlantic":
-        await _show_atlantic_card(update, context, order, method)
-        return
     flow = AUTO_FLOWS.get(str(method.get("kind") or ""))
     if flow is not None:
-        await _show_qris_auto_card(update, context, order, method, flow)
+        await _show_qris_auto_card(
+            update, context, order, method, flow, payment_code
+        )
         return
 
     code = int(order.get("unique_code") or 0)
@@ -943,116 +1192,17 @@ async def _show_payment_card_method(
         )
 
 
-async def _show_atlantic_card(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
-    order: Mapping[str, Any],
-    method: Mapping[str, Any],
-    deposit_method: "Mapping[str, Any] | None" = None,
-) -> None:
-    """Pembayaran otomatis Atlantic: pilih metode, lalu tampilkan instruksinya."""
-
-    if atlantic_service.deadline_passed(order):
-        # Tagihan yang batas waktunya lewat tidak bisa dibayar lagi, jadi jangan
-        # tampilkan gambarnya. Arahkan pembeli membuat pesanan baru.
-        await helpers.render(
-            update.callback_query,
-            "⏰ <b>Waktu pembayaran sudah lewat</b>\n\n"
-            f"Invoice: <code>{esc(order['invoice'])}</code>\n"
-            f"Batas waktu: {fmt_dt(order.get('payment_deadline'))}\n\n"
-            "Pembayaran ini tidak bisa dilanjutkan. Silakan buat pesanan baru.",
-            menus.kb(
-                [
-                    [menus.success("🛒 Pesan Baru", "m:buy")],
-                    [menus.neutral("🔎 Cek Pesanan", f"od:{order['id']}")],
-                ]
-            ),
-        )
-        return
-
-    db = get_db(context)
-    settings = await db.get_settings()
-    back = menus.back_menu("⬅️ Metode Pembayaran", f"pm:{order['id']}")
-    if not atlantic_service.is_ready(settings):
-        await helpers.render(
-            update.callback_query,
-            "⚡ <b>Pembayaran Otomatis belum aktif</b>\n\n"
-            "Admin belum mengisi API key Atlantic atau mematikan gateway "
-            "otomatis. Pilih metode lain atau "
-            "hubungi admin.",
-            back,
-        )
-        return
-
-    if deposit_method is None:
-        existing = await db.fetchone(
-            "SELECT * FROM atlantic_orders WHERE order_kind = 'smm' AND order_id = ? "
-            "AND status = 'pending'",
-            (int(order["id"]),),
-        )
-        active = None if existing is not None else await atlantic_service.cached_methods(
-            db, settings
-        )
-        if active is not None and len(active) > 1:
-            await helpers.render(
-                update.callback_query,
-                "⚡ <b>Pilih Metode Pembayaran</b>\n\n"
-                f"Invoice: <code>{esc(order['invoice'])}</code>\n"
-                f"Nominal: <b>{format_rupiah(order.get('total_price'))}</b>\n\n"
-                "Pilih QRIS, transfer bank, e-wallet, atau Virtual Account.",
-                menus.atlantic_methods(int(order["id"]), active),
-            )
-            return
-        if active is not None and len(active) == 1:
-            deposit_method = active[0]
-
-    try:
-        transaction = await atlantic_service.ensure_transaction(
-            db, "smm", order, settings, method, deposit_method
-        )
-    except atlantic_service.AtlanticError as exc:
-        logger.warning("Atlantic gagal membuat order %s: %s", order["invoice"], exc.message)
-        hint = atlantic_service.access_help(exc.message)
-        text = (
-            "❌ <b>Pembayaran otomatis gagal dibuat</b>\n\n"
-            f"{esc(exc.message)}\n\n"
-            f"Kode: <code>{esc(exc.code)}</code>"
-        )
-        if hint:
-            text += "\n\n" + hint
-        else:
-            text += "\nCoba lagi beberapa saat atau pilih metode pembayaran lain."
-        await helpers.render(update.callback_query, text, back)
-        return
-
-    store = str(settings.get("bot_name") or "PENELSSMSTORE").strip() or "PENELSSMSTORE"
-    text = atlantic_service.payment_text(order, transaction, store)
-    image = None
-    if str(transaction.get("method_type") or "qris") == "qris":
-        image = atlantic_service.qr_image(order["invoice"], transaction.get("qris"))
-        if image is None:
-            text += (
-                "\n\n⚠️ Gambar QR tidak tersedia. Tekan "
-                "<b>🔄 CEK PEMBAYARAN</b> lalu hubungi admin bila tetap kosong."
-            )
-    await helpers.render(
-        update.callback_query,
-        text,
-        menus.atlantic_card(int(order["id"]), int(method.get("id") or 0)),
-        photo=image,
-    )
-
-
 async def _show_qris_auto_card(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
     order: Mapping[str, Any],
     method: Mapping[str, Any],
     flow,
+    payment_code: str = "",
 ) -> None:
-    """Pembayaran QRIS otomatis (TOKOSHOPP / ZANNPAY) untuk pesanan SMM."""
+    """Pembayaran otomatis (TOKOSHOPP / ZANNPAY) untuk pesanan SMM."""
 
-    if atlantic_service.deadline_passed(order):
+    if _deadline_passed(order):
         await helpers.render(
             update.callback_query,
             "⏰ <b>Waktu pembayaran sudah lewat</b>\n\n"
@@ -1081,10 +1231,35 @@ async def _show_qris_auto_card(
         )
         return
 
+    if bool(getattr(flow, "CHANNEL_PICKER", False)) and not payment_code:
+        active = await flow.active_transaction(db, "smm", int(order["id"]))
+        if active is None:
+            options = await flow.channels(settings)
+            if len(options) > 1:
+                await helpers.render(
+                    update.callback_query,
+                    "⚡ <b>Pilih Metode Pembayaran</b>\n\n"
+                    f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+                    f"Nominal: <b>{format_rupiah(_pay_amount(order))}</b>\n\n"
+                    "Pilih QRIS atau kanal lain (virtual account, e-wallet, "
+                    "dan seterusnya).",
+                    menus.payment_channels(
+                        int(order["id"]), int(method.get("id") or 0), options
+                    ),
+                )
+                return
+            if options:
+                payment_code = options[0]["code"]
+
     try:
-        transaction = await flow.ensure_transaction(
-            db, "smm", order, settings, method
-        )
+        if payment_code and getattr(flow, "CHANNEL_PICKER", False):
+            transaction = await flow.ensure_transaction(
+                db, "smm", order, settings, method, payment_code=payment_code
+            )
+        else:
+            transaction = await flow.ensure_transaction(
+                db, "smm", order, settings, method
+            )
     except flow.GatewayError as exc:
         logger.warning(
             "%s gagal membuat order %s: %s", flow.LABEL, order["invoice"], exc
@@ -1100,27 +1275,33 @@ async def _show_qris_auto_card(
 
     store = str(settings.get("bot_name") or "PENELSSMSTORE").strip() or "PENELSSMSTORE"
     text = flow.payment_text(order, transaction, store)
+    countdown = helpers.countdown_text(order.get("payment_deadline"))
+    if countdown:
+        text += f"\n\n{countdown}"
     image = flow.qr_image(order["invoice"], transaction)
-    if image is None:
+    if image is None and not str(transaction.get("checkout_url") or "").strip():
         text += (
             "\n\n⚠️ Gambar QR tidak tersedia. Tekan "
             "<b>🔄 CEK PEMBAYARAN</b> lalu hubungi admin bila tetap kosong."
         )
-    await helpers.render(
+    message = await helpers.render(
         update.callback_query,
         text,
-        menus.atlantic_card(int(order["id"]), int(method.get("id") or 0)),
+        menus.auto_card(int(order["id"]), int(method.get("id") or 0)),
         photo=image,
+    )
+    schedule_countdown(
+        context, message, "orders", int(order["id"]), order.get("payment_deadline"), text
     )
 
 
-async def _check_atlantic_payment(
+async def _check_auto_payment(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
     order_id: int,
     method_id: int = 0,
 ) -> None:
-    """Tombol Cek Status: verifikasi pembayaran QRIS saat itu juga."""
+    """Tombol Cek Status: verifikasi pembayaran otomatis saat itu juga."""
 
     query = update.callback_query
     db = get_db(context)
@@ -1141,14 +1322,12 @@ async def _check_atlantic_payment(
 
     settings = await db.get_settings()
     flow = AUTO_FLOWS.get(await _method_kind(db, method_id))
-    if flow is not None:
-        ok, message, transaction = await flow.check_and_settle(
-            context.bot, db, settings, "smm", order_id
-        )
-    else:
-        ok, message, transaction = await atlantic_service.check_and_settle(
-            context.bot, db, settings, "smm", order_id
-        )
+    if flow is None:
+        await helpers.safe_answer(query, "Metode pembayaran otomatis tidak aktif.", True)
+        return
+    ok, message, transaction = await flow.check_and_settle(
+        context.bot, db, settings, "smm", order_id
+    )
     await helpers.safe_answer(query, message, show_alert=True)
     status = str((transaction or {}).get("status") or "").lower()
     if ok:
@@ -1165,13 +1344,13 @@ async def _check_atlantic_payment(
     await _show_order_detail(update, context, order_id)
 
 
-async def _cancel_atlantic(
+async def _cancel_auto_payment(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
     order_id: int,
     method_id: int = 0,
 ) -> None:
-    """Tombol Batalkan Pembayaran: tutup QRIS aktif lalu hapus tampilannya."""
+    """Tombol Batalkan Pembayaran: tutup pembayaran aktif lalu hapus tampilannya."""
 
     query = update.callback_query
     db = get_db(context)
@@ -1185,14 +1364,12 @@ async def _cancel_atlantic(
 
     settings = await db.get_settings()
     flow = AUTO_FLOWS.get(await _method_kind(db, method_id))
-    if flow is not None:
-        ok, message = await flow.cancel_transaction(
-            context.bot, db, settings, "smm", order_id
-        )
-    else:
-        ok, message = await atlantic_service.cancel_transaction(
-            context.bot, db, settings, "smm", order_id
-        )
+    if flow is None:
+        await helpers.safe_answer(query, "Metode pembayaran otomatis tidak aktif.", True)
+        return
+    ok, message = await flow.cancel_transaction(
+        context.bot, db, settings, "smm", order_id
+    )
     await helpers.safe_answer(query, message, show_alert=not ok)
     if not ok:
         await _show_order_detail(update, context, order_id)
@@ -1209,8 +1386,8 @@ async def _cancel_atlantic(
     await helpers.temp(
         update,
         context,
-        "❌ Pembayaran QRIS dibatalkan. Gambar QRIS lama sudah tidak berlaku.\n"
-        "Tekan <b>💳 PEMBAYARAN OTOMATIS</b> untuk membuat QRIS baru.",
+        "❌ Pembayaran dibatalkan. Gambar QRIS/link lama sudah tidak berlaku.\n"
+        "Tekan <b>💳 PEMBAYARAN OTOMATIS</b> untuk membuat pembayaran baru.",
     )
 
 
@@ -1219,6 +1396,7 @@ async def _show_order_payment(
     context: ContextTypes.DEFAULT_TYPE,
     order_id: int,
     method_id: int = 0,
+    payment_code: str = "",
 ) -> None:
     """Tampilkan metode pembayaran / detail rekening untuk satu order milik pengguna."""
 
@@ -1255,7 +1433,9 @@ async def _show_order_payment(
                 ),
             )
             return
-        await _show_payment_card_method(update, context, order, method)
+        await _show_payment_card_method(
+            update, context, order, method, payment_code
+        )
         return
     await _show_payment_card(update, context, order)
 
@@ -1623,6 +1803,7 @@ def _order_line(order: Mapping[str, Any]) -> "dict[str, Any]":
 
 
 async def _show_active_orders(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await helpers.typing(update)
     db = get_db(context)
     uid = int(update.effective_user.id)
     rows = await db.fetchall(
@@ -1653,6 +1834,7 @@ async def _show_active_orders(update: Update, context: ContextTypes.DEFAULT_TYPE
 async def _show_history(
     update: Update, context: ContextTypes.DEFAULT_TYPE, page: int = 0
 ) -> None:
+    await helpers.typing(update)
     db = get_db(context)
     uid = int(update.effective_user.id)
     rows = await db.fetchall(
@@ -1697,7 +1879,8 @@ def order_detail_text(
         "",
         "<blockquote>" + "\n".join(status_lines) + "</blockquote>",
         "",
-        f"Progress: {order_progress(order['payment_status'], order['order_status'])}",
+        "Progress:",
+        order_progress(order["payment_status"], order["order_status"]),
         "",
         f"ID Layanan: <code>{esc(order['provider_service_id'])}</code>",
         f"Target: {esc(order['target'])}",
@@ -1734,6 +1917,7 @@ def order_detail_text(
 async def _show_order_detail(
     update: Update, context: ContextTypes.DEFAULT_TYPE, order_id: int
 ) -> None:
+    await helpers.typing(update)
     db = get_db(context)
     order = await db.fetchone(
         "SELECT * FROM orders WHERE id = ? AND user_telegram_id = ?",
@@ -1935,9 +2119,35 @@ async def cb_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         context.user_data.pop("draft", None)
         context.user_data.pop("state", None)
         await show_main(update, context)
-    elif action in ("buy", "cats"):
+    elif action == "buy":
+        await _show_platform_grid(update, context)
+    elif action == "cats":
         await _show_categories(update, context, 0)
-    elif action in ("ig", "tt", "tg", "wa"):
+    elif action in (
+        "ig",
+        "yt",
+        "tt",
+        "fb",
+        "web",
+        "tg",
+        "sp",
+        "tw",
+        "shp",
+        "kick",
+        "twitch",
+        "wa",
+        "th",
+        "li",
+        "sc",
+        "snack",
+        "reddit",
+        "pin",
+        "snap",
+        "likee",
+        "google",
+        "dc",
+        "capcut",
+    ):
         await _show_platform(update, context, action)
     elif action == "check":
         await _show_active_orders(update, context)
@@ -2062,35 +2272,23 @@ async def cb_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     if action == "pk" and len(parts) >= 2 and parts[1].isdigit():
         method = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
-        await _check_atlantic_payment(update, context, int(parts[1]), method)
+        await _check_auto_payment(update, context, int(parts[1]), method)
         return
 
     if action == "pkc" and len(parts) >= 2 and parts[1].isdigit():
         method = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
-        await _cancel_atlantic(update, context, int(parts[1]), method)
+        await _cancel_auto_payment(update, context, int(parts[1]), method)
         return
 
     if (
-        action == "atlm"
+        action == "pmc"
         and len(parts) >= 4
-        and parts[1] == "smm"
+        and parts[1].isdigit()
         and parts[2].isdigit()
-        and parts[3].isdigit()
     ):
-        db = get_db(context)
-        order = await db.fetchone(
-            "SELECT * FROM orders WHERE id = ? AND user_telegram_id = ?",
-            (int(parts[2]), int(update.effective_user.id)),
+        await _show_order_payment(
+            update, context, int(parts[1]), int(parts[2]), parts[3][:32]
         )
-        chosen = await atlantic_service.method_by_id(db, int(parts[3]))
-        methods = await _active_methods(db)
-        automatic = [
-            row for row in methods if str(row.get("kind") or "") == "atlantic"
-        ]
-        if order is not None and chosen is not None and automatic:
-            await _show_atlantic_card(update, context, order, automatic[0], chosen)
-            return
-        await helpers.safe_answer(query, "Metode pembayaran tidak ditemukan.", True)
         return
 
     if action == "pmo" and len(parts) >= 3 and parts[1].isdigit():

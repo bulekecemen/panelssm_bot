@@ -25,9 +25,6 @@ from services import (
     mutations as mutations_service,
     notify,
     orders as order_service,
-    atlantic as atlantic_service,
-    atlantic_webhook as atlantic_webhook_service,
-    ppob as ppob_service,
     pricing,
     receipts,
     tokoshopp_pay as tokoshopp_service,
@@ -39,7 +36,6 @@ from utils.helpers import (
     LOCAL_TZ,
     esc,
     fmt_dt,
-    now_utc,
     format_price,
     format_rupiah,
     utc_iso,
@@ -90,7 +86,6 @@ SETTING_HINTS = {
 KIND_LABELS = {
     "bank": "🏦 Bank",
     "qris": "📱 QRIS",
-    "atlantic": "⚡ QRIS Otomatis (Atlantic)",
     "ewallet": "💳 E-Wallet",
     "other": "💠 Lainnya",
 }
@@ -109,50 +104,6 @@ QRIS_DEFAULT_INSTRUCTIONS = (
     "3. Simpan bukti pembayaran, lalu tekan tombol Kirim Bukti Pembayaran.\n"
     "Pembayaran diverifikasi manual oleh admin."
 )
-
-
-# QRIS otomatis: gambar & nominal dibuat dari API Atlantic untuk setiap invoice.
-ATLANTIC_DEFAULT_LABEL = "QRIS Otomatis (Atlantic)"
-ATLANTIC_DEFAULT_DETAILS = (
-    "QRIS dinamis dari Atlantic. Gambar QR dan nominal bayar dibuat otomatis "
-    "untuk setiap invoice; pembayaran terverifikasi tanpa menunggu admin."
-)
-ATLANTIC_DEFAULT_INSTRUCTIONS = (
-    "1. Buka aplikasi bank/e-wallet, pilih menu Scan QRIS.\n"
-    "2. Scan gambar QRIS di atas. Nominal sudah terisi otomatis, jangan diubah.\n"
-    "3. Setelah membayar, tunggu beberapa detik lalu tekan tombol "
-    "Cek Status Pembayaran.\n"
-    "Pembayaran diverifikasi otomatis oleh sistem."
-)
-
-
-async def create_atlantic_method(db) -> "tuple[int, bool]":
-    """Pastikan ada satu metode QRIS otomatis; kembalikan ``(id, baru)``."""
-
-    existing = await db.fetchone(
-        "SELECT id FROM payment_methods WHERE kind = 'atlantic' "
-        "ORDER BY sort_order, id LIMIT 1"
-    )
-    if existing:
-        return int(existing["id"]), False
-    order = int(await db.scalar("SELECT COUNT(*) FROM payment_methods", default=0))
-    await db.execute(
-        "INSERT INTO payment_methods(kind, label, details, instructions, is_active, "
-        "sort_order, created_at) VALUES('atlantic', ?, ?, ?, 1, ?, ?)",
-        (
-            ATLANTIC_DEFAULT_LABEL,
-            ATLANTIC_DEFAULT_DETAILS,
-            ATLANTIC_DEFAULT_INSTRUCTIONS,
-            order,
-            utc_iso(),
-        ),
-    )
-    method_id = int(
-        await db.scalar(
-            "SELECT id FROM payment_methods ORDER BY id DESC LIMIT 1", default=0
-        )
-    )
-    return method_id, True
 
 
 async def create_qris_method(db) -> "tuple[int, bool]":
@@ -188,7 +139,6 @@ PROVIDER_ADAPTERS = (
     "perfectpanel",
     "pusatpanel",
     "custom",
-    "atlantic_ppob",
 )
 
 
@@ -1186,68 +1136,6 @@ async def _add_qris_method(
     )
 
 
-async def _add_atlantic_method(
-    update: Update, context: ContextTypes.DEFAULT_TYPE
-) -> None:
-    """Tombol ⚡ Tambah QRIS Otomatis: aktifkan metode berbasis Atlantic."""
-
-    db = get_db(context)
-    method_id, created = await create_atlantic_method(db)
-    settings = await db.get_settings()
-    configured = atlantic_service.is_ready(settings)
-    if created:
-        await db.audit(
-            update.effective_user.id, "payment_method_added", f"atlantic:{method_id}"
-        )
-    lines = [
-        "⚡ <b>QRIS Otomatis (Atlantic)</b>",
-        "",
-        (
-            "Metode berhasil ditambahkan dan langsung aktif."
-            if created
-            else "Metode QRIS otomatis sudah terdaftar."
-        ),
-    ]
-    if configured:
-        lines.extend(
-            [
-                "",
-                "API key sudah tersimpan. Pembeli akan mendapat QRIS dinamis "
-                "beserta nominal persis untuk setiap invoice.",
-            ]
-        )
-    else:
-        lines.extend(
-            [
-                "",
-                "⚠️ <b>Gateway otomatis belum siap.</b> Tekan tombol ⚙️ "
-                "Pengaturan Payment Gateway, isi API key dari dashboard "
-                "Atlantic, dan pastikan gateway aktif.",
-                "Pastikan juga QRIS statis sudah aktif di akun merchant Atlantic Pedia.",
-            ]
-        )
-    await helpers.render(
-        update.callback_query,
-        "\n".join(lines),
-        admin_kb.back_admin(f"adm:pm:d:{method_id}", "⬅️ Detail Metode"),
-    )
-
-
-def _gateway_indicator(settings: "dict[str, Any]") -> str:
-    """Teks status koneksi gateway yang disimpan setelah tes terakhir."""
-
-    if not atlantic_service.is_configured(settings):
-        return "❌ Belum dikonfigurasi"
-    if not atlantic_service.gateway_enabled(settings):
-        return "🔴 Nonaktif"
-    status = str(settings.get("atlantic_gateway_status") or "").strip()
-    if status == "connected":
-        return "🟢 Terhubung"
-    if status == "error":
-        return "🟠 Gagal terhubung — tes ulang"
-    return "⚪ Siap (belum dites)"
-
-
 async def _show_tokoshopp(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ) -> None:
@@ -1334,7 +1222,7 @@ async def _enable_tokoshopp_method(
             "INSERT INTO payment_methods(kind, label, details, instructions, "
             "is_active, sort_order, created_at) VALUES('tokoshopp', ?, ?, ?, 1, 0, ?)",
             (
-                "QRIS Otomatis (TOKOSHOPP)",
+                "Pembayaran Otomatis (TOKOSHOPP)",
                 "QRIS dinamis dari gateway TOKOSHOPP",
                 "Scan QRIS yang dikirim bot. Nominal terisi otomatis.",
                 utc_iso(),
@@ -1349,7 +1237,7 @@ async def _enable_tokoshopp_method(
         "✅ <b>Metode pembayaran aktif</b>\n\n"
         f"{esc(message)}\n\n"
         "Pembeli sekarang melihat <b>Pembayaran Otomatis → "
-        "QRIS Otomatis (TOKOSHOPP)</b> saat membayar pesanan.",
+        "Pembayaran Otomatis (TOKOSHOPP)</b> saat membayar pesanan.",
         admin_kb.back_admin("adm:tks", "⬅️ TOKOSHOPP"),
     )
 
@@ -1441,19 +1329,19 @@ async def _enable_zannpay_method(
             "UPDATE payment_methods SET is_active = 1 WHERE id = ?",
             (int(existing["id"]),),
         )
-        message = "Metode QRIS ZANNPAY diaktifkan kembali."
+        message = "Metode pembayaran ZANNPAY diaktifkan kembali."
     else:
         await db.execute(
             "INSERT INTO payment_methods(kind, label, details, instructions, "
             "is_active, sort_order, created_at) VALUES('zannpay', ?, ?, ?, 1, 0, ?)",
             (
-                "QRIS Otomatis (ZANNPAY)",
-                "QRIS dinamis dari gateway ZANNPAY",
-                "Scan QRIS yang dikirim bot. Nominal terisi otomatis.",
+                "Pembayaran Otomatis (ZANNPAY)",
+                "Pembayaran otomatis dari gateway ZANNPAY (QRIS atau kanal lain)",
+                "Pilih QRIS atau kanal lain yang tersedia, lalu bayar sesuai nominal.",
                 utc_iso(),
             ),
         )
-        message = "Metode QRIS ZANNPAY ditambahkan ke daftar pembayaran."
+        message = "Metode pembayaran ZANNPAY ditambahkan ke daftar pembayaran."
     if not zannpay_service.callback_url(settings):
         message += (
             "\n\n⚠️ WEBHOOK_URL atau ZANNPAY_CALLBACK_URL belum diisi. "
@@ -1465,452 +1353,8 @@ async def _enable_zannpay_method(
         "✅ <b>Metode pembayaran aktif</b>\n\n"
         f"{esc(message)}\n\n"
         "Pembeli sekarang melihat <b>Pembayaran Otomatis → "
-        "QRIS Otomatis (ZANNPAY)</b> saat membayar pesanan.",
+        "Pembayaran Otomatis (ZANNPAY)</b> saat membayar pesanan.",
         admin_kb.back_admin("adm:znp", "⬅️ ZANNPAY"),
-    )
-
-
-async def _show_atlantic(
-    update: Update, context: ContextTypes.DEFAULT_TYPE
-) -> None:
-    """Pengaturan Payment Gateway Atlantic (API key, status, on/off)."""
-
-    db = get_db(context)
-    settings = await db.get_settings()
-    key = atlantic_service.api_key(settings)
-    enabled = atlantic_service.gateway_enabled(settings)
-    masked = secretbox.mask(key)
-    updated = settings.get("atlantic_api_key_updated_at") or ""
-    checked = settings.get("atlantic_gateway_checked_at") or ""
-    methods = int(
-        await db.scalar(
-            "SELECT COUNT(*) FROM payment_methods WHERE kind = 'atlantic'", default=0
-        )
-    )
-    deposit_methods = int(
-        await db.scalar("SELECT COUNT(*) FROM atlantic_methods", default=0)
-    )
-    username = str(settings.get("atlantic_username") or "").strip()
-    text = (
-        "⚙️ <b>Pengaturan Payment Gateway</b>\n\n"
-        "Gateway otomatis: <b>Atlantic Pedia</b>\n"
-        f"🔑 API Key: <b>{esc(masked)}</b>\n"
-        f"👤 Username Atlantic: <b>{esc(username or 'belum terbaca')}</b>\n"
-        f"🔌 Status gateway: <b>{'Aktif 🟢' if enabled else 'Nonaktif 🔴'}</b>\n"
-        f"📡 Indikator koneksi: <b>{_gateway_indicator(settings)}</b>\n"
-        f"🕒 API key diperbarui: {esc(fmt_dt(updated) if updated else '-')}\n"
-        f"🧪 Tes terakhir: {esc(fmt_dt(checked) if checked else '-')}\n"
-        f"🌐 Base URL: <code>{esc(atlantic_service.base_url(settings))}</code>\n"
-        f"🕒 Zona waktu timestamp: <b>{esc(atlantic_service.gateway_timezone_name(settings))}</b>\n"
-        f"🏦 Metode deposit tersimpan: <b>{deposit_methods}</b>\n"
-        f"📱 Metode aktif: <b>{methods}</b>\n\n"
-        "Bot membuat order LIVE lewat API Atlantic, menampilkan QRIS dinamis "
-        "di chat, lalu memeriksa status pembayaran setiap 30 detik. Tidak perlu "
-        "webhook atau domain publik.\n\n"
-        "API key disimpan terenkripsi di database dan hanya ditampilkan sebagian. "
-        "Ambil key dari dashboard Atlantic Pedia (Pengaturan → API Key)."
-    )
-    await helpers.render(
-        update.callback_query, text, admin_kb.atlantic_menu(bool(key), enabled)
-    )
-
-
-async def _test_atlantic(
-    update: Update, context: ContextTypes.DEFAULT_TYPE
-) -> None:
-    """Uji API key & langganan Atlantic tanpa membuat transaksi."""
-
-    db = get_db(context)
-    settings = await db.get_settings()
-    back = admin_kb.back_admin("adm:pk", "⬅️ Payment Gateway")
-    now = utc_iso()
-    try:
-        data = await atlantic_service.get_profile(settings)
-    except atlantic_service.AtlanticError as exc:
-        await db.set_setting("atlantic_gateway_status", "error")
-        await db.set_setting("atlantic_gateway_checked_at", now)
-        hint = ""
-        code = str(exc.code)
-        if code == "cloudflare_block":
-            hint = (
-                "\n\nIni bukan masalah API key. Server bot diblokir proteksi "
-                "Cloudflare Atlantic, jadi permintaan tidak sampai ke API. "
-                "Jalankan bot di server atau jaringan lain, atau minta Atlantic "
-                "mengizinkan IP server ini."
-            )
-        elif atlantic_service.is_ip_not_allowed(exc.message):
-            # Atlantic memakai whitelist IP; IP server bot belum terdaftar.
-            ip = atlantic_service.denied_ip(exc.message)
-            hint = (
-                "\n\n<b>IP server belum diizinkan Atlantic.</b>\n"
-                f"IP yang dipakai bot: <code>{esc(ip or '-')}</code>\n"
-                "Tambahkan IP itu ke daftar IP yang diizinkan di dashboard "
-                "Atlantic, lalu tes lagi. Ini bukan masalah API key.\n"
-                "Bila IP itu mengandung titik dua (<code>:</code>), itu IPv6. "
-                "Banyak gateway hanya menerima IPv4, jadi minta hosting memakai "
-                "IPv4 atau minta Atlantic mengizinkan IPv6 tersebut."
-            )
-        elif code in ("http_401", "http_403") or "credential" in str(
-            exc.message
-        ).lower():
-            # Bantu admin mencocokkan key yang tersimpan dengan dashboard.
-            hint = (
-                "\n\nKey tersimpan: <code>{}</code>\n"
-                "Atlantic menolak key ini. Periksa: key diambil dari menu "
-                "Pengaturan → API Key di atlantich2h.com, key belum dicabut "
-                "atau dibuat ulang, langganan H2H aktif, dan IP server "
-                "diizinkan bila whitelist IP dipakai."
-            ).format(esc(secretbox.mask(atlantic_service.api_key(settings))))
-        await helpers.render(
-            update.callback_query,
-            "❌ <b>Koneksi Atlantic gagal</b>\n\n"
-            f"Kode: <code>{esc(exc.code)}</code>\n"
-            f"Pesan: {esc(exc.message)}{hint}",
-            back,
-        )
-        return
-    await db.set_setting("atlantic_gateway_status", "connected")
-    await db.set_setting("atlantic_gateway_checked_at", now)
-    username = str(data.get("username") or "").strip()
-    if username:
-        # Username dipakai untuk memvalidasi signature webhook (md5(username)).
-        await db.set_setting("atlantic_username", username)
-    text = (
-        "✅ <b>Koneksi Atlantic Berhasil</b>\n\n"
-        f"Nama: <b>{esc(data.get('name') or '-')}</b>\n"
-        f"Username: <b>{esc(data.get('username') or '-')}</b>\n"
-        f"Email: {esc(data.get('email') or '-')}\n"
-        f"Telepon: {esc(data.get('phone') or '-')}\n"
-        f"Saldo: <b>{esc(data.get('balance') or '-')}</b>\n"
-        f"Status: <b>{esc(data.get('status') or '-')}</b>"
-    )
-    await helpers.render(update.callback_query, text, back)
-
-
-ATLANTIC_TX_CONDITIONS = {
-    "all": ("1 = 1", ()),
-    "paid": ("status IN ('paid','success')", ()),
-    "pending": ("status = 'pending'", ()),
-    "failed": ("status IN ('failed','cancelled','canceled','cancel')", ()),
-    "expired": ("status = 'expired'", ()),
-}
-
-ATLANTIC_TX_LABELS = {
-    "all": "Semua",
-    "paid": "Berhasil",
-    "pending": "Pending",
-    "failed": "Gagal",
-    "expired": "Kedaluwarsa",
-}
-
-
-async def _show_atlantic_methods(
-    update: Update, context: ContextTypes.DEFAULT_TYPE, note: str = ""
-) -> None:
-    """Daftar metode deposit Atlantic dari cache + tombol sinkron."""
-
-    db = get_db(context)
-    settings = await db.get_settings()
-    rows = await db.fetchall(
-        "SELECT * FROM atlantic_methods ORDER BY type, name, id"
-    )
-    synced = str(settings.get("atlantic_methods_synced_at") or "")
-    lines = ["🏦 <b>Metode Deposit Atlantic</b>", ""]
-    if not rows:
-        lines.append(
-            "Belum ada data metode. Tekan <b>🔄 Sinkron Metode</b> untuk "
-            "mengambil daftar terbaru dari Atlantic."
-        )
-    else:
-        lines.append(f"Tersimpan: <b>{len(rows)}</b> metode")
-        for row in rows:
-            allowed = atlantic_service.method_type_enabled(settings, row["type"])
-            active = bool(row["is_active"]) and allowed
-            kind = atlantic_service.METHOD_TYPE_LABELS.get(
-                str(row["type"]), str(row["type"])
-            )
-            fee = int(row["fee"] or 0)
-            percent = str(row["fee_percent"] or "0")
-            lines.append(
-                f"{'🟢' if active else '🔴'} <b>{esc(row['name'])}</b> — {esc(kind)}\n"
-                f"   Kode: <code>{esc(row['metode'])}</code>\n"
-                f"   Min {format_rupiah(row['min_amount'])} • "
-                f"Maks {format_rupiah(row['max_amount'])} • "
-                f"Biaya {format_rupiah(fee)} + {esc(percent)}%"
-            )
-    lines.append("")
-    lines.append(
-        f"🕒 Sinkron terakhir: {esc(fmt_dt(synced) if synced else '-')}\n"
-        "Metode nonaktif dari Atlantic tidak ditampilkan ke pembeli."
-    )
-    if note:
-        lines.insert(0, esc(note) + "\n")
-    await helpers.render(
-        update.callback_query,
-        "\n".join(lines),
-        admin_kb.atlantic_methods_menu(settings),
-    )
-
-
-WEBHOOK_KIND_LABELS = {
-    "all": "Semua",
-    "prabayar": "Prabayar",
-    "pascabayar": "Pascabayar",
-    "deposit": "Deposit",
-    "transfer": "Transfer",
-}
-WEBHOOK_STATUS_LABELS = {
-    0: "⏳ Menunggu",
-    1: "✅ Berhasil",
-    2: "♻️ Duplikat",
-    3: "⚠️ Tidak cocok",
-    4: "❌ Gagal",
-}
-WEBHOOK_DATE_LABELS = {
-    0: "Semua tanggal",
-    1: "24 jam terakhir",
-    7: "7 hari terakhir",
-    30: "30 hari terakhir",
-}
-WEBHOOK_QUERY_MAX = 64
-
-
-def webhook_like_pattern(value: str) -> str:
-    """Pola LIKE aman: karakter khusus dicari apa adanya, bukan wildcard."""
-
-    escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return f"%{escaped}%"
-
-
-def webhook_filter_where(
-    kind: str = "all", query: str = "", days: int = 0
-) -> "tuple[str, tuple[Any, ...]]":
-    """Klausa WHERE untuk filter jenis, ID/reff_id, dan tanggal webhook."""
-
-    clauses: "list[str]" = []
-    params: "list[Any]" = []
-    if kind != "all":
-        clauses.append("kind = ?")
-        params.append(kind)
-    if query:
-        pattern = webhook_like_pattern(query)
-        clauses.append(
-            "(atlantic_id LIKE ? ESCAPE '\\' OR reff_id LIKE ? ESCAPE '\\')"
-        )
-        params.extend((pattern, pattern))
-    if days > 0:
-        cutoff = utc_iso(now_utc() - timedelta(days=int(days)))
-        clauses.append("created_at >= ?")
-        params.append(cutoff)
-    return " AND ".join(clauses) or "1 = 1", tuple(params)
-
-
-def webhook_filter_state(context: ContextTypes.DEFAULT_TYPE) -> "tuple[str, int]":
-    """Kata kunci dan jumlah hari filter yang tersimpan di sesi admin."""
-
-    raw = context.user_data.get("webhook_filter") or {}
-    query = str(raw.get("q") or "").strip()[:WEBHOOK_QUERY_MAX]
-    try:
-        days = int(raw.get("days") or 0)
-    except (TypeError, ValueError):
-        days = 0
-    if days not in WEBHOOK_DATE_LABELS:
-        days = 0
-    return query, days
-
-
-async def _show_atlantic_webhooks(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
-    kind: str = "all",
-    page: int = 0,
-) -> None:
-    """Atlantic Webhook Management: ringkasan, daftar, detail, proses ulang."""
-
-    db = get_db(context)
-    kind = kind if kind in WEBHOOK_KIND_LABELS else "all"
-    query, days = webhook_filter_state(context)
-    counts: "dict[tuple[str, int], int]" = {}
-    for row in await db.fetchall(
-        "SELECT kind, processed, COUNT(*) AS c FROM atlantic_webhooks "
-        "GROUP BY kind, processed"
-    ):
-        counts[(str(row["kind"]), int(row["processed"]))] = int(row["c"])
-    total = int(await db.scalar("SELECT COUNT(*) FROM atlantic_webhooks", default=0))
-    bad_signature = int(
-        await db.scalar(
-            "SELECT COUNT(*) FROM atlantic_webhooks WHERE signature_ok = 0",
-            default=0,
-        )
-    )
-    where, params = webhook_filter_where(kind, query, days)
-    filtered = int(
-        await db.scalar(
-            f"SELECT COUNT(*) FROM atlantic_webhooks WHERE {where}",
-            tuple(params),
-            default=0,
-        )
-    )
-    pages = max(1, math.ceil(filtered / PER_PAGE)) if filtered else 1
-    page = max(0, min(page, pages - 1))
-    rows = await db.fetchall(
-        f"SELECT * FROM atlantic_webhooks WHERE {where} "
-        "ORDER BY id DESC LIMIT ? OFFSET ?",
-        tuple(params) + (PER_PAGE, page * PER_PAGE),
-    )
-    lines = [
-        "🔔 <b>Atlantic Webhook Management</b>",
-        "",
-        f"Total diterima: <b>{total}</b> • Signature salah: <b>{bad_signature}</b>",
-    ]
-    for key, label in WEBHOOK_KIND_LABELS.items():
-        if key == "all":
-            continue
-        done = counts.get((key, 1), 0)
-        failed = counts.get((key, 4), 0)
-        duplicate = counts.get((key, 2), 0)
-        lines.append(
-            f"• {label}: {sum(v for (k, _), v in counts.items() if k == key)} diterima "
-            f"({done} berhasil, {failed} gagal, {duplicate} duplikat)"
-        )
-    lines.append("")
-    lines.append(f"Filter: <b>{WEBHOOK_KIND_LABELS[kind]}</b> — {filtered} log")
-    if query:
-        lines.append(f"Pencarian: <code>{esc(query)}</code> (ID Atlantic / Reff ID)")
-    lines.append(f"Tanggal: <b>{WEBHOOK_DATE_LABELS[days]}</b>")
-    if not rows:
-        lines.append("Belum ada webhook pada filter ini.")
-    for row in rows:
-        lines.append(
-            f"#{row['id']} • {esc(WEBHOOK_KIND_LABELS.get(str(row['kind']), row['kind']))}"
-            f" • {esc(row['event'] or '-')}\n"
-            f"   Status: {esc(row['status'] or '-')} • "
-            f"{WEBHOOK_STATUS_LABELS.get(int(row['processed']), '-')}\n"
-            f"   ID: <code>{esc(helpers.clip(row['atlantic_id'] or '-', 32))}</code> "
-            f"Reff: <code>{esc(helpers.clip(row['reff_id'] or '-', 32))}</code>\n"
-            f"   {esc(fmt_dt(row['created_at']))}"
-        )
-    text = "\n".join(lines)
-    markup = admin_kb.atlantic_webhook_list(
-        kind, page, pages, [int(r["id"]) for r in rows], query, days
-    )
-    if update.callback_query:
-        await helpers.render(update.callback_query, text, markup)
-    else:
-        await _reply(update, text, markup)
-
-
-async def _show_atlantic_webhook_detail(
-    update: Update, context: ContextTypes.DEFAULT_TYPE, log_id: int
-) -> None:
-    db = get_db(context)
-    row = await db.fetchone(
-        "SELECT * FROM atlantic_webhooks WHERE id = ?", (int(log_id),)
-    )
-    if row is None:
-        await helpers.render(
-            update.callback_query,
-            "Log webhook tidak ditemukan.",
-            admin_kb.back_admin("adm:pk:wh:all:0", "⬅️ Webhook"),
-        )
-        return
-    payload = str(row["payload"] or "")
-    try:
-        payload = json.dumps(json.loads(payload), indent=2, ensure_ascii=False)
-    except ValueError:
-        pass
-    text = (
-        f"🔔 <b>Detail Webhook #{row['id']}</b>\n\n"
-        f"Jenis: {esc(WEBHOOK_KIND_LABELS.get(str(row['kind']), row['kind']))}\n"
-        f"Event: <code>{esc(row['event'] or '-')}</code>\n"
-        f"Status: <code>{esc(row['status'] or '-')}</code>\n"
-        f"ID Atlantic: <code>{esc(row['atlantic_id'] or '-')}</code>\n"
-        f"Reff ID: <code>{esc(row['reff_id'] or '-')}</code>\n"
-        f"Signature valid: {'✅' if row['signature_ok'] else '❌'}\n"
-        f"Pemrosesan: {WEBHOOK_STATUS_LABELS.get(int(row['processed']), '-')}\n"
-        f"Diterima: {esc(fmt_dt(row['created_at']))}\n"
-        f"Diproses: {esc(fmt_dt(row['processed_at']))}\n"
-    )
-    if row["error"]:
-        text += f"Pesan: {esc(helpers.clip(row['error'], 300))}\n"
-    text += f"\n<pre>{esc(helpers.clip(payload, 2000))}</pre>"
-    await helpers.render(
-        update.callback_query,
-        text,
-        admin_kb.atlantic_webhook_detail(int(row["id"]), bool(row["signature_ok"]), int(row["processed"])),
-    )
-
-
-async def _show_atlantic_transactions(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
-    filter_key: str = "all",
-    page: int = 0,
-) -> None:
-    """Riwayat transaksi QRIS Atlantic dengan filter status."""
-
-    db = get_db(context)
-    condition, params = ATLANTIC_TX_CONDITIONS.get(
-        filter_key, ATLANTIC_TX_CONDITIONS["all"]
-    )
-    total = int(
-        await db.scalar(
-            f"SELECT COUNT(*) FROM atlantic_orders WHERE {condition}",
-            tuple(params),
-            default=0,
-        )
-    )
-    pages = max(1, math.ceil(total / PER_PAGE)) if total else 1
-    page = max(0, min(page, pages - 1))
-    rows = await db.fetchall(
-        f"SELECT * FROM atlantic_orders WHERE {condition} "
-        "ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
-        tuple(params) + (PER_PAGE, page * PER_PAGE),
-    )
-    label = ATLANTIC_TX_LABELS.get(filter_key, filter_key)
-    if not rows:
-        text = (
-            f"📜 <b>Riwayat Transaksi Atlantic — {label}</b>\n\n"
-            "Tidak ada transaksi pada filter ini."
-        )
-    else:
-        lines = [
-            f"📜 <b>Riwayat Transaksi Atlantic — {label}</b>",
-            f"Total: {total} transaksi",
-            "",
-        ]
-        for index, row in enumerate(rows, start=1):
-            kind = str(row.get("order_kind") or "smm")
-            table = "nokos_orders" if kind == "nokos" else "orders"
-            service_col = "product_text" if kind == "nokos" else "service_name"
-            detail = await db.fetchone(
-                f"SELECT x.invoice, x.{service_col} AS service_name, "
-                "u.full_name AS buyer_name, u.username AS buyer_username "
-                f"FROM {table} x LEFT JOIN users u ON u.id = x.user_id "
-                "WHERE x.id = ?",
-                (row.get("order_id"),),
-            )
-            detail = detail or {}
-            buyer = str(detail.get("buyer_name") or "-")[:40]
-            username = str(detail.get("buyer_username") or "").strip()
-            if username:
-                buyer += f" (@{username})"
-            amount = int(row.get("pay_amount") or row.get("base_amount") or 0)
-            remote = str(row.get("gateway_status") or row.get("status") or "-")
-            lines.append(
-                f"{index}. <code>{esc(detail.get('invoice') or row.get('reference') or '-')}</code> "
-                f"— {esc(atlantic_service.status_label(row.get('status')))}\n"
-                f"   ID Atlantic: <code>{esc(row.get('atlantic_id'))}</code>\n"
-                f"   Pembeli: {esc(buyer)}\n"
-                f"   Layanan: {esc(helpers.clip(detail.get('service_name') or '-', 60))}\n"
-                f"   Total: <b>{format_rupiah(amount)}</b>\n"
-                f"   Metode: {esc(row.get('method_label') or '-')}\n"
-                f"   Tanggal: {esc(fmt_dt(row.get('created_at')))} ({kind.upper()})\n"
-                f"   Respons gateway: <code>{esc(remote)}</code>"
-            )
-        text = "\n".join(lines)
-    await helpers.render(
-        update.callback_query, text, admin_kb.atlantic_tx_list(filter_key, page, pages)
     )
 
 
@@ -1925,8 +1369,7 @@ async def _show_methods(
         text = (
             "💳 <b>Metode Pembayaran</b>\n\n"
             "Belum ada metode pembayaran. Tambahkan minimal satu agar pelanggan "
-            "dapat membayar: tekan <b>⚡ Tambah QRIS Otomatis</b> untuk QRIS "
-            "dinamis Atlantic, <b>📱 Tambah QRIS</b> untuk QRIS statis, atau "
+            "dapat membayar: tekan <b>📱 Tambah QRIS</b> untuk QRIS statis atau "
             "<b>➕ Tambah Metode</b> untuk bank/e-wallet."
         )
         await helpers.render(
@@ -1937,10 +1380,10 @@ async def _show_methods(
     page = max(0, min(page, pages - 1))
     page_rows = rows[page * PER_PAGE : (page + 1) * PER_PAGE]
     lines = ["💳 <b>Metode Pembayaran</b>", f"Total: {len(rows)} metode", ""]
-    automatic = [row for row in rows if row["kind"] == "atlantic"]
-    manual = [row for row in rows if row["kind"] != "atlantic"]
+    automatic = [row for row in rows if row["kind"] in ("tokoshopp", "zannpay")]
+    manual = [row for row in rows if row["kind"] not in ("tokoshopp", "zannpay")]
     if automatic:
-        lines.append("⚡ <b>Otomatis (Atlantic)</b>")
+        lines.append("⚡ <b>Pembayaran Otomatis</b>")
         for row in automatic:
             lines.append(f"{'🟢' if row['is_active'] else '🔴'} {esc(row['label'])}")
         lines.append("")
@@ -1987,19 +1430,6 @@ async def _show_method(
             "\n\n⚠️ <b>Gambar QRIS belum diunggah.</b> Pembeli belum bisa scan; "
             "kirim foto QRIS lewat tombol 🖼️ Ganti Gambar QRIS."
         )
-    if method["kind"] == "atlantic":
-        settings = await db.get_settings()
-        if atlantic_service.is_ready(settings):
-            text += (
-                "\n\n⚡ Gambar QR & nominal dibuat otomatis dari API Atlantic "
-                "untuk setiap invoice. Pembayaran diverifikasi otomatis."
-            )
-        else:
-            text += (
-                "\n\n⚠️ <b>Gateway otomatis belum siap.</b> Pembeli belum bisa "
-                "mendapat QR otomatis. Buka ⚙️ Pengaturan Payment Gateway "
-                "untuk mengisi API key atau mengaktifkannya."
-            )
     await helpers.render(update.callback_query, text, admin_kb.payment_method_actions(method))
 
 
@@ -2513,6 +1943,8 @@ async def _route(
             "📢 <b>Broadcast Pesan</b>\n\n"
             f"Pesan akan dikirim ke <b>{count}</b> pengguna aktif.\n\n"
             "Kirim teks pesan sekarang (boleh memakai HTML dasar: <b>, <i>, <code>).\n"
+            "Contoh: <code>🔧 Maintenance 22.00–23.00 WIB. Bot kembali normal "
+            "setelah selesai.</code>\n"
             "Broadcast diproses di latar belakang, jadi kamu tetap bisa memakai "
             "menu admin sambil menunggu.",
             admin_kb.back_admin(),
@@ -2521,12 +1953,6 @@ async def _route(
 
     if section == "mut":
         await _show_bank_panel(update, context)
-        return
-
-    if section == "pktx":
-        filter_key = args[0] if args else "all"
-        page = int(args[1]) if len(args) > 1 and args[1].isdigit() else 0
-        await _show_atlantic_transactions(update, context, filter_key, page)
         return
 
     if section == "tks":
@@ -2623,176 +2049,12 @@ async def _route(
         return
 
     if section == "pk":
-        action = args[0] if args else "home"
-        if action == "m":
-            await _show_atlantic_methods(update, context)
-            return
-        if action == "wh":
-            wh_kind = args[1] if len(args) > 1 else "all"
-            wh_page = int(args[2]) if len(args) > 2 and args[2].isdigit() else 0
-            await _show_atlantic_webhooks(update, context, wh_kind, wh_page)
-            return
-        if action == "whq":
-            context.user_data["admin_input"] = {"kind": "webhook_search"}
-            context.user_data["state"] = "admin_input"
-            await helpers.render(
-                update.callback_query,
-                "🔍 <b>Cari Webhook Atlantic</b>\n\n"
-                "Kirim ID transaksi Atlantic atau Reff ID (invoice) yang dicari.\n"
-                "Kirim <b>-</b> untuk menghapus kata kunci.",
-                admin_kb.back_admin("adm:pk:wh:all:0", "⬅️ Webhook"),
-            )
-            return
-        if action == "whf":
-            days = int(args[1]) if len(args) > 1 and args[1].isdigit() else 0
-            if days not in WEBHOOK_DATE_LABELS:
-                days = 0
-            filters = dict(context.user_data.get("webhook_filter") or {})
-            filters["days"] = days
-            context.user_data["webhook_filter"] = filters
-            await _show_atlantic_webhooks(update, context, "all", 0)
-            return
-        if action == "whx":
-            context.user_data.pop("webhook_filter", None)
-            await _show_atlantic_webhooks(update, context, "all", 0)
-            return
-        if action == "whd" and len(args) > 1 and args[1].isdigit():
-            await _show_atlantic_webhook_detail(update, context, int(args[1]))
-            return
-        if action == "whr" and len(args) > 1 and args[1].isdigit():
-            log_id = int(args[1])
-            processed, message = await atlantic_webhook_service.retry(
-                db, context.bot, log_id
-            )
-            await db.audit(uid, "atlantic_webhook_retry", f"{log_id} {message}"[:400])
-            await helpers.safe_answer(
-                update.callback_query,
-                message,
-                processed != atlantic_webhook_service.PROCESSED_OK,
-            )
-            await _show_atlantic_webhook_detail(update, context, log_id)
-            return
-        if action == "msync":
-            settings = await db.get_settings()
-            try:
-                count = await atlantic_service.refresh_methods(db, settings)
-            except atlantic_service.AtlanticError as exc:
-                await _show_atlantic_methods(
-                    update, context, note=f"Sinkron gagal: {exc.message}"
-                )
-                return
-            await db.audit(uid, "atlantic_methods_sync", f"count={count}")
-            await _show_atlantic_methods(
-                update, context, note=f"✅ {count} metode disimpan dari Atlantic."
-            )
-            return
-        if action == "t" and len(args) >= 2 and args[1] in ("qris", "bank", "ewallet", "va"):
-            settings = await db.get_settings()
-            key = f"atlantic_type_{args[1]}"
-            raw = str(settings.get(key, "1")).strip().lower()
-            value = "0" if raw not in ("0", "false", "off", "no") else "1"
-            await db.set_setting(key, value)
-            await db.audit(uid, "atlantic_type_toggle", f"{args[1]}={value}")
-            await _show_atlantic_methods(update, context)
-            return
-        if action in ("on", "off"):
-            enabled = 1 if action == "on" else 0
-            await db.set_setting("atlantic_enabled", "1" if enabled else "0")
-            await db.audit(uid, "atlantic_gateway_toggle", f"enabled={enabled}")
-            await _show_atlantic(update, context)
-            return
-        if action == "key":
-            context.user_data["admin_input"] = {"kind": "atlantic_key"}
-            context.user_data["state"] = "admin_input"
-            await helpers.render(
-                update.callback_query,
-                "🔑 <b>API Key Atlantic</b>\n\n"
-                "Kirim API key dari dashboard Atlantic "
-                "(Pengaturan → API Key). Salin apa adanya, tanpa spasi.\n\n"
-                "Pesan berisi key akan dihapus otomatis setelah disimpan.",
-                admin_kb.back_admin("adm:pk", "⬅️ Payment Gateway"),
-            )
-            return
-        if action == "tz":
-            settings = await db.get_settings()
-            context.user_data["admin_input"] = {"kind": "atlantic_tz"}
-            context.user_data["state"] = "admin_input"
-            await helpers.render(
-                update.callback_query,
-                "🕒 <b>Zona Waktu Timestamp Atlantic</b>\n\n"
-                f"Sekarang: <b>{esc(atlantic_service.gateway_timezone_name(settings))}</b>\n\n"
-                "Atlantic mengirim <code>created_at</code> dan "
-                "<code>expired_at</code> tanpa zona waktu. Bot membacanya "
-                "sebagai zona ini, supaya batas waktu QRIS tidak tampil 7 jam "
-                "lebih lambat.\n\n"
-                "Kirim nama zona IANA, mis. <code>Asia/Jakarta</code> (WIB), "
-                "<code>Asia/Makassar</code> (WITA), atau "
-                "<code>Asia/Jayapura</code> (WIT).\n"
-                "Ketik <code>-</code> untuk kembali ke WIB.",
-                admin_kb.back_admin("adm:pk", "⬅️ Payment Gateway"),
-            )
-            return
-        if action == "ppob":
-            settings = await db.get_settings()
-            try:
-                stats = await ppob_service.sync_catalog(db, settings)
-            except (atlantic_service.AtlanticError, ProviderError) as exc:
-                await helpers.render(
-                    update.callback_query,
-                    "❌ <b>Sinkron produk PPOB gagal</b>\n\n"
-                    + esc(getattr(exc, "message", str(exc))),
-                    admin_kb.back_admin("adm:pk", "⬅️ Payment Gateway"),
-                )
-                return
-            await db.audit(
-                uid,
-                "atlantic_ppob_sync",
-                f"total={stats.get('total')} baru={stats.get('created')} "
-                f"nonaktif={stats.get('deactivated')}",
-            )
-            await helpers.render(
-                update.callback_query,
-                "🛒 <b>Produk PPOB Disimpan</b>\n\n"
-                f"Total produk: <b>{int(stats.get('total') or 0)}</b>\n"
-                f"Baru: {int(stats.get('created') or 0)}\n"
-                f"Diperbarui: {int(stats.get('updated') or 0)}\n"
-                f"Dinonaktifkan: {int(stats.get('deactivated') or 0)}\n\n"
-                "Produk tampil di menu pelanggan <b>⚡ Pulsa & PLN</b>.",
-                admin_kb.back_admin("adm:pk", "⬅️ Payment Gateway"),
-            )
-            return
-        if action == "url":
-            context.user_data["admin_input"] = {"kind": "atlantic_url"}
-            context.user_data["state"] = "admin_input"
-            await helpers.render(
-                update.callback_query,
-                "🌐 <b>Base URL Atlantic</b>\n\n"
-                "Kirim base URL API. Bawaan: "
-                "<code>https://atlantich2h.com</code>\n"
-                "Ketik <code>-</code> untuk kembali ke bawaan.",
-                admin_kb.back_admin("adm:pk", "⬅️ Payment Gateway"),
-            )
-            return
-        if action == "test":
-            await _test_atlantic(update, context)
-            return
-        if action == "cara":
-            await helpers.render(
-                update.callback_query,
-                "📖 <b>Cara Mendapatkan API Key Atlantic</b>\n\n"
-                "1. Buka <a href=\"https://atlantich2h.com\">atlantich2h.com</a> "
-                "dan masuk ke akun merchant Atlantic Pedia.\n"
-                "2. Buat/pilih Project untuk bot ini.\n"
-                "3. Aktifkan langganan, lalu buka Pengaturan → API Key.\n"
-                "4. Salin key (boleh berupa deretan huruf dan angka) dan kirim "
-                "ke bot ini lewat tombol 🔑 Isi / Ganti API Key.\n"
-                "5. Pastikan QRIS statis sudah terpasang dan status pembayaran "
-                "otomatis siap di akun merchant.\n\n"
-                "Jangan pernah menempelkan API key ke chat selain lewat menu ini.",
-                admin_kb.back_admin("adm:pk", "⬅️ Payment Gateway"),
-            )
-            return
-        await _show_atlantic(update, context)
+        await helpers.render(
+            update.callback_query,
+            "⚙️ <b>Payment Gateway</b>\n\n"
+            "Pilih gateway pembayaran otomatis yang ingin diatur.",
+            admin_kb.gateway_menu(),
+        )
         return
 
     if section == "set":
@@ -3110,10 +2372,6 @@ async def _route_methods(
     if args[0] == "qris":
         await _add_qris_method(update, context)
         return
-    if args[0] == "pkadd":
-        await _add_atlantic_method(update, context)
-        return
-
     if args[0] == "add":
         context.user_data["admin_input"] = {"kind": "pm_add"}
         context.user_data["state"] = "admin_input"
@@ -3326,93 +2584,7 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         )
         return True
 
-    # ------------------------------------------------------------- Atlantic
-    if kind == "webhook_search":
-        filters = dict(context.user_data.get("webhook_filter") or {})
-        if text == "-":
-            filters.pop("q", None)
-        else:
-            filters["q"] = text[:WEBHOOK_QUERY_MAX]
-        context.user_data["webhook_filter"] = filters
-        context.user_data.pop("admin_input", None)
-        context.user_data.pop("state", None)
-        await _show_atlantic_webhooks(update, context, "all", 0)
-        return True
-
-    if kind == "atlantic_key":
-        # Atlantic memakai token panjang huruf/angka tanpa awalan khusus.
-        # Spasi dan baris baru dari hasil salin dibuang, bukan ditolak.
-        key = atlantic_service.clean_api_key(text)
-        if not atlantic_service.is_valid_api_key(key):
-            await fail(
-                "API key tidak valid. Salin API key dari dashboard Atlantic "
-                "(Pengaturan → API Key) lalu kirim ulang.",
-                admin_kb.back_admin("adm:pk", "⬅️ Payment Gateway"),
-            )
-            return True
-        # Key baru menimpa key lama; disimpan terenkripsi, tidak pernah di log.
-        await db.set_setting("atlantic_api_key", secretbox.seal(key))
-        await db.set_setting("atlantic_api_key_updated_at", utc_iso())
-        await db.set_setting("atlantic_gateway_status", "")
-        await db.audit(uid, "atlantic_api_key", "diperbarui")
-        await _finish_secret_input(
-            update,
-            context,
-            "API key Atlantic",
-            admin_kb.back_admin("adm:pk", "⬅️ Payment Gateway"),
-        )
-        return True
-
-    if kind == "atlantic_url":
-        if text == "-":
-            await db.set_setting("atlantic_base_url", "https://atlantich2h.com")
-            await done(
-                "Base URL Atlantic kembali ke bawaan.",
-                admin_kb.back_admin("adm:pk", "⬅️ Payment Gateway"),
-            )
-            return True
-        if not _valid_url(text):
-            await fail(
-                "URL tidak valid. Contoh: <code>https://atlantich2h.com</code>",
-                admin_kb.back_admin("adm:pk", "⬅️ Payment Gateway"),
-            )
-            return True
-        await db.set_setting("atlantic_base_url", text.rstrip("/"))
-        await done(
-            "Base URL Atlantic disimpan.",
-            admin_kb.back_admin("adm:pk", "⬅️ Payment Gateway"),
-        )
-        return True
-
-    if kind == "atlantic_tz":
-        name = text.strip()
-        if name == "-":
-            await db.set_setting(
-                "atlantic_timezone", atlantic_service.DEFAULT_GATEWAY_TIMEZONE
-            )
-            await db.audit(uid, "atlantic_timezone", "reset WIB")
-            await done(
-                "Zona waktu gateway kembali ke "
-                f"{atlantic_service.DEFAULT_GATEWAY_TIMEZONE}.",
-                admin_kb.back_admin("adm:pk", "⬅️ Payment Gateway"),
-            )
-            return True
-        if not atlantic_service.is_valid_timezone(name):
-            await fail(
-                "Nama zona waktu tidak dikenal. Contoh: "
-                "<code>Asia/Jakarta</code> atau <code>Asia/Makassar</code>.",
-                admin_kb.back_admin("adm:pk", "⬅️ Payment Gateway"),
-            )
-            return True
-        await db.set_setting("atlantic_timezone", name)
-        await db.audit(uid, "atlantic_timezone", name[:80])
-        await done(
-            f"Zona waktu gateway disimpan: {esc(name)}",
-            admin_kb.back_admin("adm:pk", "⬅️ Payment Gateway"),
-        )
-        return True
-
-    # ------------------------------------------------------------- markup
+    # ------------------------------------------------------------- markup    # ------------------------------------------------------------- markup
     if kind == "global_percent":
         value = validators.parse_percent(text)
         if value is None:

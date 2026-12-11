@@ -30,6 +30,7 @@ Bot Telegram profesional untuk berjualan layanan **SMM Panel** (followers, likes
 20. [Layanan Nokos (Nomor Virtual)](#20-layanan-nokos-nomor-virtual)
 21. [Pembayaran Transfer Bank + Kode Unik](#21-pembayaran-transfer-bank-pribadi--kode-unik)
 22. [Struk Pembelian, Channel Telegram & Kelola Riwayat Chat](#22-struk-pembelian-channel-telegram--kelola-riwayat-chat)
+23. [Pengalaman UI/UX (Upgrade)](#23-pengalaman-uiux-upgrade)
 
 ---
 
@@ -45,7 +46,7 @@ Bot Telegram profesional untuk berjualan layanan **SMM Panel** (followers, likes
 | Pembelian | Kategori → layanan → detail → link target → jumlah (tombol ➖/➕ atau ketik) → validasi → ringkasan → konfirmasi → invoice |
 | Nokos | Nomor virtual via API penyedia nomor: negara → layanan → operator → invoice → verifikasi admin → nomor dibeli otomatis → kode SMS dipantau (lihat [bagian 20](#20-layanan-nokos-nomor-virtual)) |
 | Bendera negara | Setiap negara provider nokos diberi emoji bendera menurut ISO 3166-1 alpha-2 (`utils/flags.py`); kode tak dikenal memakai 🌐 |
-| Platform | Empat tombol hijau di paling atas daftar layanan, urut **Instagram → TikTok → Telegram → WhatsApp**. Tiap tombol membuka sub-kategori platform itu + daftar gabungannya dengan pagination |
+| Platform | **Menu Layanan** menampilkan grid 3 kolom berisi 23 platform (Instagram, YouTube, TikTok, Facebook, Website Traffic, Telegram, Spotify, Twitter/X, Shopee, Kick, Twitch, WhatsApp, Threads, LinkedIn, SoundCloud, Snack Video, Reddit, Pinterest, Snapchat, Likee, Google, Discord, CapCut), lalu **Lainnya** dan **🏠 Menu**. Tiap platform membuka sub-kategori + daftar gabungannya dengan pagination |
 | Tampilan | Tombol berwarna Bot API 9.4 (`style`) dengan bentuk pil seragam: **hijau** untuk aksi utama (beli, konfirmasi, kirim bukti, verifikasi), **biru** untuk navigasi & pilihan, **merah** untuk batal/tutup/hapus/tolak, tanpa warna untuk info sekunder. Aksi utama satu baris sendiri, navigasi 2–3 tombol per baris, tombol keluar di baris bawah; teks penjelas panjang memakai blockquote |
 | Anti-duplikasi | `update_id` Telegram, pembayaran, OTP, bukti foto, dan struk diproses tepat sekali; status pengiriman struk disimpan di SQLite sehingga aman setelah restart |
 | Pembayaran | Manual: transfer bank, QRIS (dengan gambar), e-wallet, lainnya. Tanpa deposit/saldo. Webhook pembayaran generik bisa melunasi pesanan otomatis |
@@ -501,9 +502,9 @@ Ada dua mode pembayaran:
 - **Manual** (bawaan): tidak ada deposit, saldo, maupun Telegram Payments.
   Setelah invoice terbit, pembeli memilih metode aktif yang dikelola admin,
   melihat rekening/QRIS, mentransfer sendiri, lalu mengirim foto bukti ke bot.
-- **QRIS otomatis Atlantic Pedia** (opsional, lihat bagian di bawah): bot
-  membuat order QRIS dinamis lewat API Atlantic Pedia, menampilkan QR + nominal
-  persis, lalu memverifikasi pembayaran otomatis lewat polling tanpa webhook.
+- **Pembayaran otomatis** (opsional, lihat bagian di bawah): gateway ZANNPAY
+  atau TOKOSHOPP membuat transaksi untuk setiap invoice, menampilkan QRIS atau
+  kanal lain, lalu memverifikasi pembayaran otomatis lewat polling dan webhook.
 
 Kedua mode tetap berjalan berdampingan dan **dipisah di layar pembeli**. Layar
 pilihan pembayaran hanya memuat dua tombol berurutan:
@@ -513,16 +514,19 @@ pilihan pembayaran hanya memuat dua tombol berurutan:
 [ 🧾 PEMBAYARAN MANUAL ]
 ```
 
-**Pembayaran Otomatis** membuka metode `atlantic`: bot langsung membuat QRIS
-dinamis dan mengirim gambarnya lewat `sendPhoto` ke chat (bukan tautan
-browser). Di bawah gambar tampil nama toko, nominal, status, batas waktu, dan
-cara bayar, ditambah tombol **🔄 CEK PEMBAYARAN** dan **❌ BATALKAN PEMBAYARAN**.
+**Pembayaran Otomatis** membuka gateway aktif (ZANNPAY atau TOKOSHOPP): bot
+membuat transaksi, mengirim gambar QRIS atau tautan pembayaran ke chat, lalu
+menampilkan nama toko, nominal, status, batas waktu, dan cara bayar, ditambah
+tombol **🔄 CEK PEMBAYARAN** dan **❌ BATALKAN PEMBAYARAN**. ZANNPAY juga
+menawarkan pilihan kanal selain QRIS (mis. virtual account atau e-wallet) bila
+merchant mengaktifkannya.
 **Pembayaran Manual** membuka bank/QRIS/e-wallet yang diverifikasi admin; bukti
 transfer tetap dikirim ke admin dan pesanan baru diproses setelah disetujui.
 Daftar metode di menu admin juga dikelompokkan dengan cara yang sama.
 `callback_data` baru hanya `pmo:<order>:a|m` (pilih kelompok), `nks:pmo:...`
 untuk nokos, dan `pkc:<order>:<method>` (batalkan pembayaran); flow manual lama
 (`pm:<order>:<method>`, `payproof`, `paydone`, `paycancel`) tidak berubah.
+Kanal ZANNPAY dipilih lewat `pmc:<order>:<method>:<kode>`.
 
 ### 10.1 Auto hapus pesan menu
 
@@ -538,8 +542,8 @@ notifikasi admin, dan data transaksi **tidak** ikut dihapus.
 
 QRIS yang masih aktif tidak dihapus tanpa pembatalan: tombol
 **❌ BATALKAN PEMBAYARAN** memeriksa status ke provider lebih dulu (bila sudah
-dibayar, transaksi diselesaikan, bukan dibatalkan), menutup QRIS di Atlantic Pedia,
-lalu mengganti tampilan QRIS dengan layar pilihan pembayaran.
+dibayar, transaksi diselesaikan, bukan dibatalkan), menutup transaksi di
+gateway, lalu mengganti tampilan QRIS dengan layar pilihan pembayaran.
 
 Menu Admin → **💳 Metode Pembayaran** (tombolnya juga ada di layar
 **🏦 Rekening Transfer**):
@@ -566,87 +570,40 @@ Di layar pembeli, metode `qris` menampilkan gambar QR plus **Nominal Bayar**
 (bukan "Nominal Transfer") dan instruksi scan. Bila gambar QR belum diunggah,
 pembeli diberi tahu untuk menghubungi admin — tidak ada layar QRIS kosong.
 
-### QRIS otomatis Atlantic Pedia (opsional)
+### Pembayaran otomatis ZANNPAY (opsional)
 
-Metode berjenis `atlantic` membuat QRIS dinamis dari API
-[Atlantic Pedia](https://atlantich2h.com) untuk setiap invoice:
+Metode berjenis `zannpay` membuat transaksi lewat API ZANNPAY untuk setiap
+invoice:
 
-1. Menu Admin → **💳 Metode Pembayaran** → **⚡ Tambah QRIS Otomatis**.
-2. Buka **⚙️ Pengaturan Payment Gateway** (juga ada di **⚙️ Pengaturan Bot**),
-   lalu tekan **🔑 Simpan / Perbarui API Key**. Tempel API key dari dashboard
-   Atlantic Pedia (Pengaturan → API Key). Key dari Atlantic berupa deretan
-   panjang huruf dan angka, tanpa awalan khusus. Bisa juga lewat
-   `ATLANTIC_API_KEY` di `.env`. Pesan berisi key dihapus otomatis setelah
-   disimpan. Key disimpan **terenkripsi** di tabel `settings`, hanya ditampilkan
-   sebagian (`abcd1234…wxyz`), dan tidak pernah masuk log atau pesan error.
-   Kunci enkripsi dibuat otomatis di `data/.secretbox.key`, atau diambil dari
-   `PAYMENT_KEY_SECRET` bila diisi. Key baru langsung menimpa key lama.
-3. Pastikan QRIS statis sudah terpasang dan status pembayaran otomatis siap di
-   akun merchant Atlantic Pedia, lalu tekan **🧪 Tes Koneksi API** (bot memanggil
-   `POST /get_profile` dan menampilkan nama akun + saldo). Hasil tes disimpan
-   sebagai indikator koneksi (🟢 terhubung / 🟠 gagal). Tombol
-   **⏹️ Nonaktifkan Gateway** / **▶️ Aktifkan Gateway** menghentikan atau
-   melanjutkan QRIS otomatis tanpa menghapus API key.
-   **📜 Riwayat Transaksi Atlantic** menampilkan ID Atlantic, invoice, pembeli,
-   layanan, total, metode, status, tanggal, dan respons gateway, dengan filter
-   Berhasil / Pending / Gagal / Kedaluwarsa.
-4. Pembeli memilih metode QRIS otomatis: bot memanggil `POST /deposit/create`
-   (`type=ewallet`, `metode=qris`), menampilkan gambar QRIS (dibuat lokal dari
-   payload `qr_string`/`qr_image`), **Nominal** persis dari response Atlantic
-   (`nominal`), dan batas waktu, dengan tombol **🔄 CEK PEMBAYARAN** + **❌
-   BATALKAN PEMBAYARAN**.
-5. Job `atlantic_sync` memanggil `POST /deposit/status` setiap 30 detik. Saat
-   status menjadi `success` (dinormalisasi ke `paid`), pesanan langsung ditandai
-   lunas, diteruskan ke provider, dan pembeli/admin diberi notifikasi — tanpa
-   persetujuan admin.
+1. Menu Admin → **⚙️ Pengaturan Payment Gateway** → **💠 ZANNPAY** (tombol ini
+   juga ada di **💳 Metode Pembayaran** dan **⚙️ Pengaturan Bot**).
+2. Isi **Merchant ID**, **Secret Key**, dan (opsional) **PIN**, lalu tekan
+   **🧪 Tes Koneksi API**. Rahasia disimpan **terenkripsi** di tabel `settings`,
+   hanya ditampilkan sebagian, dan pesan berisi rahasia dihapus otomatis.
+3. Tekan **➕ Aktifkan Metode** untuk menambahkan metode pembayaran ZANNPAY.
+4. Pembeli memilih metode ZANNPAY. Bot menampilkan daftar kanal dari
+   `payment_methods` (QRIS lebih dulu, lalu kanal lain yang tersedia). Setelah
+   kanal dipilih, bot memanggil aksi `new` dan menampilkan QRIS (dirender lokal
+   dari `qr_content`) atau tautan `checkout_url`.
+5. Job `zannpay_sync` memeriksa aksi `status` tiap 20 detik; webhook
+   `POST /webhook/pay/zannpay` juga bisa melunasi lebih cepat. Saat status
+   `Success`, pesanan langsung dilunasi dan diteruskan ke provider.
 
 Catatan:
 
-- Semua permintaan dikirim sebagai `application/x-www-form-urlencoded` ke
-  `ATLANTIC_BASE_URL` (bawaan `https://atlantich2h.com`) dengan `api_key` di
-  body. Endpoint yang dipakai: `POST /deposit/metode`, `POST /deposit/create`,
-  `POST /deposit/status`, `POST /deposit/cancel`, dan `POST /get_profile`.
-- Bot memakai **polling** sebagai sumber kebenaran status, karena VPS/Termux
-  umumnya tidak punya domain HTTPS publik. Webhook opsional hanya mencatat event;
-  status tetap dikonfirmasi lewat `POST /deposit/status`.
-- Metode deposit diambil dari cache `POST /deposit/metode` (disinkronkan tiap 30
-  menit atau lewat **🏦 Metode Deposit & Biaya**). Hanya metode berstatus aktif
-  dan jenis yang diizinkan admin yang tampil ke pembeli; min/maks/biaya dibaca
-  dari API, bukan ditulis di kode.
-- Jenis yang didukung: QRIS, transfer bank, e-wallet, dan Virtual Account.
-  Respons bank menyimpan nama bank, nomor rekening, dan atas nama; VA menyimpan
-  nomor VA; e-wallet menyimpan tautan pembayaran.
-- Nominal yang ditampilkan diambil dari response Atlantic (`nominal`). Field
-  `fee` dari `/deposit/status` hanya dicatat, tidak ditambahkan ulang. Jangan
-  menghitung ulang nominalnya.
-- Satu pesanan hanya punya satu baris `atlantic_orders`; transaksi kedaluwarsa
-  diganti saat pembeli membuka kartu QRIS lagi, sehingga tidak ada dua QR aktif.
-- Pembayaran yang masuk **setelah** invoice kedaluwarsa tidak diproses otomatis;
-  admin diberi tahu untuk menindaklanjuti (refund/pesanan baru).
-- `ATLANTIC_BASE_URL` bisa diubah dari panel (**🔗 Ubah Base URL**) bila endpoint
-  berubah.
-- `created_at`/`expired_at` dari Atlantic dikirim tanpa zona waktu, jadi bot
-  membacanya sebagai zona gateway. Bawaannya `Asia/Jakarta` (WIB, UTC+7) dan
-  bisa diubah admin lewat **🕒 Zona Waktu Gateway** (nama zona IANA, mis.
-  `Asia/Makassar` atau `Asia/Jayapura`; `-` mengembalikan ke bawaan). Bisa juga
-  lewat `ATLANTIC_TIMEZONE` di `.env`. Waktu yang sudah memuat zona sendiri
-  tidak diubah.
-- Produk **PPOB prabayar** (pulsa, PLN, voucher) memakai API Atlantic yang sama.
-  Admin menekan **🛒 Sinkron Produk PPOB** di menu Atlantic untuk mengambil price
-  list `prabayar` dan menyimpannya sebagai katalog. Pelanggan membuka
-  **⚡ Pulsa & PLN** atau `/ppob`, memilih produk, lalu mengirim nomor tujuan.
-  Pesanan memakai invoice dan pembayaran yang sama; setelah lunas, bot memanggil
-  `/transaksi/create` dengan `reff_id` = nomor invoice agar idempoten. Status
-  dan SN diambil dari `/transaksi/status` dan webhook prabayar.
-- Generate API key tidak perlu mengedit file: semua pengaturan gateway ada di
-  **⚙️ Pengaturan Payment Gateway**. Bot menolak membuat QRIS baru saat gateway
-  dinonaktifkan, tetapi transaksi yang sudah lunas tetap diproses.
-- `python webhook.py` (opsional, jalankan di port berbeda) menerima `POST`:
-  - `/webhook/atlantic/prabayar` → event `transaksi`
-  - `/webhook/atlantic/pascabayar` → event `transaksi.pascabayar`
-  - `/webhook/atlantic/deposit` → event `deposit` / `deposit.fast`
-  - `/webhook/atlantic/transfer` → event `transfer`
-  - `/webhook/pay/<provider>` → webhook pembayaran generik (lihat bawah)
+- Signature: `sha256(merchant + secret_key + trx_id)` untuk `new`/`status`/
+  `cancel`, `sha256(merchant + secret_key + pin)` untuk `profile`, dan
+  `sha256(merchant + secret_key)` untuk `payment_methods`. Webhook wajib lolos
+  verifikasi signature; event yang sama hanya diproses sekali dan dibalas HTTP
+  200 `{"status": true}`.
+- `type_fee = merchant` agar pembeli membayar tepat sebesar total pesanan.
+  Nominal minimum Rp1.000.
+- `trx_id` buatan bot (`INV-...-<epoch>`) unik per percobaan; ID server ZANNPAY
+  disimpan di `zannpay_orders.transaction_id`.
+- Callback URL memakai `ZANNPAY_CALLBACK_URL`, lalu `WEBHOOK_URL` +
+  `/webhook/pay/zannpay`; tanpa URL publik, polling tetap berjalan.
+- Nominal yang diterima berbeda dari tagihan tidak dilunasi otomatis; admin
+  diberi tahu sekali untuk memeriksa dashboard.
 
 ### Webhook pembayaran generik
 
@@ -676,44 +633,6 @@ SMM dan nokos**, bukan menambah saldo.
   event yang sama tidak diproses dua kali.
 - Balasan HTTP: 200 diproses/duplikat, 400 payload tidak valid, 401 signature
   salah, 404 referensi tidak ditemukan, 500 gagal diproses, 503 secret kosong.
-- Signature: header `X-ATL-Signature` harus sama dengan `md5(username
-  Atlantic)`. Username diisi otomatis saat **🧪 Tes Koneksi API** berhasil.
-  Perbandingan memakai `hmac.compare_digest`. Signature salah → 403 dan payload
-  tidak disentuh.
-- Pemrosesan per jenis: prabayar/pascabayar **hanya mengubah pesanan yang
-  `provider_order_id`-nya sama dengan ID Atlantic** dan reff_id cocok; target
-  dicek, SN disimpan ke `provider_sn`. Event yang tidak cocok dibalas 200 agar
-  Atlantic tidak mengulang. Deposit mencocokkan ID/reff_id dan
-  **tetap mengonfirmasi status ke `POST /deposit/status`** sebelum melunasi;
-  transfer mencocokkan ID/ref_id di `atlantic_transfers`.
-- `processing` tidak pernah dianggap lunas. Status final tidak bisa dimundurkan
-  oleh webhook yang datang terlambat. Notifikasi memakai klaim idempoten, jadi
-  tidak terkirim dua kali.
-- Setiap `POST /deposit/create` memakai **`reff_id` unik** (`INVOICE-<epoch>`),
-  bukan nomor invoice saja, karena invoice yang sama dipakai lagi setelah
-  tagihan lama kedaluwarsa atau dibatalkan. Nilainya disimpan di
-  `atlantic_orders.reff_id` agar webhook tetap bisa mencocokkan transaksi lama
-  (baris lama tanpa `reff_id` dicocokkan lewat `reference`).
-- Saat Atlantic mengirim `processing`, transaksi tetap `pending` dengan
-  `gateway_status = 'processing'`, tidak ditandai kedaluwarsa, dan pembatalan
-  ditolak sampai hasil akhir keluar. Setiap perubahan status dicatat di
-  `audit_log` dengan aksi `atlantic_status`.
-- Log webhook disimpan di `atlantic_webhooks` dengan `fingerprint` unik
-  (`jenis:event:ID:status`), payload asli, status pemrosesan, pesan error, dan
-  waktu terima/proses. Admin membukanya di **⚙️ Pengaturan Payment Gateway →
-  🔔 Webhook Atlantic**: filter jenis, **🔍 cari ID transaksi/reff_id**, filter
-  tanggal (24 jam/7 hari/30 hari), detail payload, dan **🔄 Proses Ulang**
-  (hanya untuk log signature valid yang belum berhasil).
-- Balasan HTTP: 200 diproses/duplikat, juga 200 untuk prabayar/pascabayar yang
-  tidak cocok; 400 payload/event tidak valid, 403 signature salah, 404 deposit/
-  transfer tidak ditemukan, 500 database/API gagal (Atlantic boleh mengulang).
-  Dokumentasi resmi tidak mencantumkan format JSON acknowledgement, jadi
-  keputusan ini dipakai dan dicatat.
-- Batasan: halaman dokumentasi webhook (termasuk transfer) diblokir Cloudflare
-  saat pengembangan, jadi struktur transfer mengikuti contoh resmi yang sudah
-  diberikan. Payload prabayar/pascabayar/deposit memakai contoh dari dokumentasi
-  yang diberikan pengguna.
-
 - **Batas waktu pembayaran**: Menu Admin → **⚙️ Pengaturan Bot** → **⏰ Batas Bayar** (5–10080 menit).
 - Nominal transfer = total belanja + kode unik 3 digit. Kode unik tetap
   dialokasikan di database walaupun tidak selalu ditampilkan besar-besar.
@@ -919,7 +838,7 @@ Tersedia pemeriksaan mandiri tanpa Telegram/internet:
 python tools/selfcheck.py
 ```
 
-Hasil pada build ini: **286 pemeriksaan lulus**, mencakup:
+Hasil pada build ini: **294 pemeriksaan lulus**, mencakup:
 
 - perhitungan markup, prioritas markup, harga manual, pembulatan ke atas;
 - validasi link & jumlah;
@@ -949,7 +868,7 @@ Hasil pada build ini: **286 pemeriksaan lulus**, mencakup:
 - anti aksi palsu per keyboard (bagian `[12c]`): setiap fungsi di `keyboards/` dipindai dan gagal bila satu keyboard merender `callback_data` yang sama dua kali, sementara cabang `if`/`else` yang saling eksklusif (mis. sakelar layanan Nokos, `return` lebih awal) tidak ikut ditandai;
 - jangkauan pembayaran QRIS (bagian `[12d]`): tombol **💳 Metode Pembayaran** ada di Menu Admin dan layar Rekening Transfer, tombol **📱 Tambah QRIS** tersedia di daftar metode, preset membuat metode `qris` aktif lengkap dengan instruksi, dan menekannya dua kali tidak membuat metode ganda;
 - pilihan pembayaran (bagian `[12f]`): tombol **💳 PEMBAYARAN OTOMATIS** tampil di atas **🧾 PEMBAYARAN MANUAL** (SMM & nokos), kartu QRIS hanya memuat tombol cek & batal tanpa tautan browser, kata "panel" tidak lagi tampil di label tombol, waktu auto hapus dibaca dengan batas aman, pesan sementara benar-benar dihapus, dan setelah pembayaran dibatalkan transaksi lama ditutup serta QRIS baru bisa dibuat;
-- QRIS otomatis Atlantic Pedia (bagian `[12e]`): tombol **⚡ Tambah QRIS Otomatis** & **🔑 Atlantic** dapat dijangkau dari panel, preset membuat metode `atlantic` aktif (idempoten), payload `qr_string`/`qr_image` dirender menjadi PNG (QRIS kosong tidak membuat gambar palsu), transaksi disimpan di `atlantic_orders` dan dipakai ulang selama masih aktif, serta `settle_paid` memverifikasi tepat satu kali, mencatat bukti `qris` dengan nominal Atlantic, dan meneruskan pesanan ke provider sekali sebagai aktor sistem;
+- pembayaran otomatis ZANNPAY (bagian `[12k]`): tombol pengaturan ZANNPAY ada di urutan atas daftar metode dan menu Payment Gateway, signature SHA-256 diuji, kanal selain QRIS bisa dipilih pembeli, dan transaksi disimpan di `zannpay_orders`;
 
 Selain itu sudah diverifikasi: seluruh file berhasil dikompilasi, semua modul dapat di-import, `build_application()` berhasil mendaftarkan seluruh handler, dan setiap keyboard dapat dirender.
 
@@ -965,8 +884,8 @@ Selain itu sudah diverifikasi: seluruh file berhasil dikompilasi, semua modul da
 | "Belum ada layanan" | Tambahkan provider, tes koneksi, lalu sinkron layanan. |
 | "Format daftar layanan tidak dikenali" | Sesuaikan `actions`/`service_fields` di config provider (bagian 9.3). |
 | API error 401/403 | API key salah atau IP VPS belum di-whitelist provider. |
-| Tes Atlantic gagal `Invalid Credential` (401/403) | Atlantic menolak API key. Ambil ulang key dari menu Pengaturan → API Key di atlantich2h.com, pastikan langganan H2H aktif dan key belum dicabut, lalu cek whitelist IP di dashboard. Layar tes menampilkan key tersimpan dalam bentuk tersamar untuk dicocokkan. |
-| Tes Atlantic gagal karena Cloudflare (HTTP 403 halaman HTML) | IP server bot diblokir proteksi Cloudflare Atlantic, bukan API key salah. Jalankan bot di server/jaringan lain, atau minta Atlantic mengizinkan IP server. Pesan di layar tes menyebut blokir Cloudflare, bukan "balasan tidak dikenali". |
+| Tes ZANNPAY gagal 401/403 | Merchant ID atau secret key salah/dicabut. Salin ulang dari dashboard ZANNPAY, lalu tes lagi. |
+| Tes ZANNPAY gagal 429 | Batas `payment_methods` 1 request / 2 menit. Tunggu dua menit lalu tes lagi. |
 | Harga tidak berubah | Lakukan sinkron layanan; markup admin tidak ditimpa sync. |
 | Pelanggan tidak bisa bayar | Pastikan minimal satu metode pembayaran aktif. |
 | Alert `Error bot: NetworkError: httpx.ReadError` | Gangguan koneksi Telegram sesaat, bukan bug bot. Sejak versi terbaru error ini hanya dicatat di log (tidak lagi dikirim sebagai alert admin). Bila berulang, cek koneksi/DNS server dan `HTTP_TIMEOUT`. |
@@ -1323,7 +1242,53 @@ Yang dicatat adalah pesan masuk pengguna, layar/menu bot (dengan `message_id` bi
 
 ### 22.8 Batasan yang jujur
 
-- Uji langsung ke Telegram/provider nokos membutuhkan token bot, API key provider, rekening nyata, dan channel sungguhan; lingkungan pengembangan ini memverifikasi lewat `python tools/selfcheck.py` (286 pemeriksaan), skrip integrasi DB, dan objek keyboard, bukan aplikasi Telegram asli. Panggilan API Atlantic Pedia diuji dengan klien palsu — transaksi LIVE sungguhan membutuhkan API key dan QRIS merchant aktif.
+- Uji langsung ke Telegram/provider nokos membutuhkan token bot, API key provider, rekening nyata, dan channel sungguhan; lingkungan pengembangan ini memverifikasi lewat `python tools/selfcheck.py` (294 pemeriksaan), skrip integrasi DB, dan objek keyboard, bukan aplikasi Telegram asli. Panggilan API gateway ZANNPAY/TOKOSHOPP diuji dengan klien palsu — transaksi LIVE sungguhan membutuhkan kredensial merchant dan QRIS aktif.
 - Semua pembayaran diverifikasi manual oleh admin. Bot tidak membaca mutasi rekening bank, jadi admin harus mencocokkan nominal bukti dengan mutasi rekening sungguhan sebelum menekan Verifikasi. Jangan pernah menganggap screenshot sebagai bukti lunas.
 - Telegram membatasi penghapusan pesan bot (48 jam). Pesan yang lebih lama tetap ada di chat pengguna meski baris database-nya sudah dihapus.
 - Perubahan channel hanya berlaku untuk transaksi **berikutnya**; struk lama yang sudah ditandai `skipped` tidak dikirim ulang ke channel baru.
+
+
+---
+
+## 23. Pengalaman UI/UX (Upgrade)
+
+Upgrade ini hanya memakai fitur resmi Telegram Bot API; tidak ada animasi atau
+status palsu.
+
+### 23.1 Yang berubah
+
+| Bagian | Perilaku baru |
+|---|---|
+| Grid platform | Menu Layanan: 23 platform, 3 tombol per baris, tombol **Lainnya** dan **🏠 Menu** selebar layar |
+| Nokos | Negara & produk 3 kolom, 9 per halaman, tombol **Lainnya** dan **🏠 Menu** |
+| Warna tombol | Bergantian `primary` → `success` → `danger`, dihitung dari detik saat layar dibuat |
+| Navigasi | Layar baru **mengedit pesan lama** (`edit_text`/`edit_media`); kirim + hapus hanya bila pesan lama tidak bisa diedit |
+| Sambutan `/start` | `⏳ Menyiapkan toko...` → `📚 Memuat katalog...` → menu utama di pesan yang sama |
+| Indikator proses | `sendChatAction` (typing) sebelum memuat katalog, riwayat, detail pesanan, dan kartu pembayaran |
+| Progress pesanan | Bar teks persentase dari status asli, mis. `[■■■■■■■□□□] 75%` + tahap ✅/🔄/⬜ |
+| Hitung mundur | Baris `⏳ Sisa waktu: 09:59` di kartu pembayaran; job mengedit pesan tiap 45 detik sampai lunas, batal, atau kedaluwarsa |
+| Struk | Tombol **🧾 Lihat Pesanan**, **📋 Salin ID** (`copy_text`), dan **🏠 Menu** di struk pembeli |
+| Broadcast | Admin → 📢 Broadcast Pesan untuk pengumuman maintenance/kendala |
+
+### 23.2 Batasan Telegram yang harus dipahami
+
+- Telegram tidak bisa mengubah warna tombol pada pesan yang sudah terkirim
+  kapan saja. Warna baru muncul saat layar dibuat ulang (setiap tombol ditekan).
+- Tidak ada animasi transisi, slide, atau spinner permanen di inline keyboard.
+  `sendChatAction` hanya tampil beberapa detik.
+- Tombol berwarna (`style`) dan **📋 Salin ID** (`copy_text`) hanya tampil di
+  aplikasi Telegram yang mendukung Bot API 9.4/7.11. Klien lama melihat tombol
+  biasa tanpa warna; tombol salin tidak berfungsi di klien lama.
+- Hitung mundur dihitung dari `payment_deadline` di database. Bot tidak
+  menyatakan lunas hanya karena waktu habis atau karena pengguna mengirim bukti.
+- Edit pesan dibatasi rate limit Telegram; karena itu hitung mundur memakai
+  interval 45 detik, bukan 1 detik.
+
+### 23.3 Uji manual cepat
+
+1. `/start` → pesan loading berubah jadi menu tanpa pesan baru menumpuk.
+2. Menu Layanan → grid 3 kolom → pilih platform → kategori → layanan → target → jumlah → konfirmasi.
+3. Tekan tombol Back/Home berulang → hanya satu pesan menu yang berubah.
+4. Buat pesanan, buka pembayaran → baris **Sisa waktu** muncul dan berkurang tiap 45 detik.
+5. Selesaikan pembayaran → hitung mundur berhenti karena status berubah.
+6. Pesanan selesai → struk PNG dengan tombol Lihat Pesanan / Salin ID / Menu.

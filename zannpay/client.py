@@ -55,7 +55,7 @@ def _retry_after(response: httpx.Response, body: Mapping[str, Any]) -> float:
 
 
 class ZannpayClient:
-    """Klien API ZANNPAY v1 untuk QRIS otomatis."""
+    """Klien API ZANNPAY v1 untuk pembayaran otomatis."""
 
     def __init__(
         self,

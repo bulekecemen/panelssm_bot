@@ -107,30 +107,39 @@ def order_progress(payment_status: Any, order_status: Any) -> str:
         return "❌ Gagal"
     if os_ == "submission_failed":
         return "⚠️ Gagal dikirim"
-    if os_ in ("completed",):
-        step = 4
-    elif os_ in ("partial",):
-        step = 3
-    elif os_ in ("pending", "processing"):
-        step = 3
-    elif os_ in ("queued", "submitting"):
-        step = 2
-    elif ps == "paid":
-        step = 2
+    # Enam tahap sesuai alur nyata: dibuat -> bayar -> verifikasi -> kirim ->
+    # proses -> selesai. ``percent`` dan tahap aktif mengikuti status database,
+    # bukan animasi. Tahap "Selesai" hanya aktif saat pesanan benar-benar selesai.
+    if os_ == "completed":
+        percent, active = 100, 5
+    elif os_ == "partial":
+        percent, active = 100, 5
+    elif ps == "pending_payment":
+        percent, active = 15, 0
     elif ps == "awaiting_verification":
-        step = 1
+        percent, active = 30, 1
+    elif os_ in ("pending", "processing") and ps == "paid":
+        percent, active = 75, 3
+    elif os_ == "submitting":
+        percent, active = 60, 2
+    elif os_ == "queued" or ps == "paid":
+        percent, active = 50, 2
     else:
-        step = 0
-    steps = ["Pembayaran", "Verifikasi", "Proses", "Selesai"]
+        percent, active = 0, 0
+    steps = ["Pembayaran", "Verifikasi", "Dikirim", "Diproses", "Selesai"]
     parts: list[str] = []
-    for i, name in enumerate(steps):
-        if i < step:
+    for index, name in enumerate(steps):
+        if index < active:
             parts.append(f"✅ {name}")
-        elif i == step:
+        elif index == active:
             parts.append(f"🔄 {name}")
         else:
             parts.append(f"⬜ {name}")
-    return " → ".join(parts)
+    if os_ == "partial":
+        parts[-1] = "✅ Selesai sebagian"
+    filled = percent // 10
+    bar = "■" * filled + "□" * (10 - filled)
+    return f"[{bar}] {percent}%\n" + " → ".join(parts)
 
 
 # ---------------------------------------------------------------- otorisasi
@@ -176,16 +185,9 @@ async def create_order(
 ) -> "dict[str, Any]":
     """Buat invoice baru (belum dibayar) dan kembalikan baris pesanan."""
 
-    if pricing.is_ppob(service):
-        # Produk PPOB dijual per item; satu pesanan selalu 1 produk.
-        quantity = 1
-        cost = pricing.provider_cost(service["provider_rate"], 1)
-        total = pricing.ppob_total(cost, service, settings)
-        unit_price: Any = total
-    else:
-        unit_price = pricing.service_unit_price(service, settings)
-        total = pricing.order_total(unit_price, quantity)
-        cost = pricing.provider_cost(service["provider_rate"], quantity)
+    unit_price = pricing.service_unit_price(service, settings)
+    total = pricing.order_total(unit_price, quantity)
+    cost = pricing.provider_cost(service["provider_rate"], quantity)
     timeout_minutes = mutations.expire_minutes(settings)
     bank = mutations.bank_config(settings)
     now = utc_iso()

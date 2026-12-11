@@ -13,7 +13,7 @@ from telegram.ext import ApplicationHandlerStop, ContextTypes
 
 from admin import handle_admin_photo, handle_admin_text
 from config import INBOUND_RATE_LIMIT_PER_MINUTE, SESSION_PERSIST_ENABLED, is_admin
-from handlers import nokos as nokos_handlers, ppob as ppob_handlers, user as user_handlers
+from handlers import nokos as nokos_handlers, user as user_handlers
 from services import sessions as session_service
 from keyboards import admin_kb, menus, nokos_kb
 from services import chatlog
@@ -99,8 +99,6 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await user_handlers.handle_link_text(update, context)
     elif state == "await_qty":
         await user_handlers.handle_qty_text(update, context)
-    elif state == "ppob_target":
-        await ppob_handlers.handle_target_text(update, context)
     elif state == "nokos_search":
         await nokos_handlers.handle_search_text(update, context)
     elif state == "nokos_await_proof":

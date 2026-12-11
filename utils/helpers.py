@@ -12,7 +12,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any, Iterable, Sequence
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from telegram import InlineKeyboardMarkup
+from telegram import InlineKeyboardMarkup, InputMediaPhoto
 from telegram.constants import ParseMode
 from telegram.error import BadRequest
 
@@ -350,7 +350,57 @@ async def render(
     if not chat_id:
         return
     async with _screen_lock(int(chat_id)):
-        await _render_locked(query, text, kb, parse_mode, photo)
+        return await _render_locked(query, text, kb, parse_mode, photo)
+
+
+async def _try_edit_screen(
+    message,
+    text: str,
+    kb: "InlineKeyboardMarkup | None",
+    parse_mode: str,
+    photo: Any,
+) -> bool:
+    """Ganti isi pesan lama di tempat. ``False`` = perlu kirim layar baru.
+
+    Pesan teks diedit dengan ``edit_text``; layar bergambar (banner/QRIS)
+    diedit dengan ``edit_media``. Bila jenis pesan tidak cocok atau Telegram
+    menolak, pemanggil kembali ke cara lama (kirim baru lalu hapus lama).
+    """
+
+    if message is None:
+        return False
+    try:
+        if photo is not None:
+            if not getattr(message, "photo", None):
+                return False
+            await message.edit_media(
+                media=InputMediaPhoto(
+                    media=photo,
+                    caption=clip_html_text(text, MAX_CAPTION),
+                    parse_mode=parse_mode,
+                ),
+                reply_markup=kb,
+            )
+            return True
+        if getattr(message, "text", None) is not None:
+            await message.edit_text(
+                text,
+                reply_markup=kb,
+                parse_mode=parse_mode,
+                disable_web_page_preview=True,
+            )
+            return True
+        # Pesan bergambar yang layar berikutnya berupa teks: gambar tidak bisa
+        # dihilangkan lewat edit, jadi pakai jalur kirim baru + hapus lama.
+        return False
+    except BadRequest as exc:
+        if "not modified" in str(exc).lower():
+            return True
+        logger.info("Layar lama tidak bisa diedit (%s); kirim layar baru.", exc)
+        return False
+    except Exception:  # noqa: BLE001 - edit gagal tidak boleh memblokir menu
+        logger.info("Edit layar gagal; kirim layar baru.", exc_info=True)
+        return False
 
 
 async def _render_locked(
@@ -359,12 +409,16 @@ async def _render_locked(
     kb: "InlineKeyboardMarkup | None",
     parse_mode: str,
     photo: Any,
-) -> None:
+) -> Any:
     if len(text) > MAX_MESSAGE:
         text = clip_html_text(text, MAX_MESSAGE)
 
     message = getattr(query, "message", None)
     chat = getattr(message, "chat", None)
+    if chat is not None and await _try_edit_screen(
+        message, text, kb, parse_mode, photo
+    ):
+        return message
 
     # Pesan lama bisa tidak tersedia (lebih dari 48 jam / dihapus).
     if chat is None:
@@ -379,7 +433,8 @@ async def _render_locked(
                 disable_web_page_preview=True,
             )
             await _record_screen(user.id, text, sent_message)
-        return
+            return sent_message
+        return None
 
     sent = False
     sent_message = None
@@ -421,7 +476,7 @@ async def _render_locked(
             )
         except BadRequest as exc:
             logger.warning("Gagal kirim layar: %s", exc)
-            return
+            return None
 
     await _record_screen(chat.id, text, sent_message)
 
@@ -430,6 +485,7 @@ async def _render_locked(
         await message.delete()
     except Exception:  # noqa: BLE001 - pesan lama boleh gagal dihapus
         pass
+    return sent_message
 
 
 async def _record_screen(chat_id: int, text: str, message: Any) -> None:
@@ -443,6 +499,48 @@ async def _record_screen(chat_id: int, text: str, message: Any) -> None:
         )
     except Exception:  # noqa: BLE001 - pencatatan bersifat opsional
         logger.debug("Gagal mencatat layar bot ke riwayat chat.", exc_info=True)
+
+
+async def typing(update: Any) -> None:
+    """Tampilkan indikator "sedang mengetik" sebelum layar yang butuh waktu."""
+
+    try:
+        chat = getattr(update, "effective_chat", None)
+        get_bot = getattr(update, "get_bot", None)
+        if chat is None or get_bot is None:
+            return
+        await get_bot().send_chat_action(chat_id=chat.id, action="typing")
+    except Exception:  # noqa: BLE001 - indikator hanya pemanis
+        logger.debug("Gagal mengirim chat action.", exc_info=True)
+
+
+def remaining_seconds(deadline: Any) -> "int | None":
+    """Sisa detik menuju batas waktu; negatif/None bila tidak diketahui."""
+
+    parsed = parse_dt(deadline)
+    if parsed is None:
+        return None
+    return int((parsed - now_utc()).total_seconds())
+
+
+def format_remaining(seconds: int) -> str:
+    """Format hitung mundur: ``07:45`` atau ``01:02:03`` bila lebih dari sejam."""
+
+    seconds = max(0, int(seconds))
+    minutes, secs = divmod(seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    if hours:
+        return f"{hours:02d}:{minutes:02d}:{secs:02d}"
+    return f"{minutes:02d}:{secs:02d}"
+
+
+def countdown_text(deadline: Any) -> str:
+    """Baris hitung mundur pembayaran, kosong bila batas waktu tidak ada/lewat."""
+
+    left = remaining_seconds(deadline)
+    if left is None or left <= 0:
+        return ""
+    return f"⏳ Sisa waktu: <b>{format_remaining(left)}</b>"
 
 
 def _contact_entry(line: str) -> "tuple[tuple[str, str] | None, str | None]":

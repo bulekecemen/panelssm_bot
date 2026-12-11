@@ -31,7 +31,7 @@ from utils.helpers import esc, fmt_deadline, format_rupiah, now_utc, parse_dt, u
 
 logger = logging.getLogger(__name__)
 
-LABEL = "QRIS Otomatis (TOKOSHOPP)"
+LABEL = "Pembayaran Otomatis (TOKOSHOPP)"
 MIN_AMOUNT = 1_000
 # QRIS TOKOSHOPP berlaku 5 menit; dipakai bila API tidak mengirim batas waktu.
 DEFAULT_TTL_SECONDS = 300

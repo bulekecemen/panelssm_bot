@@ -12,7 +12,6 @@ from services import (
     mutations,
     nokos as nokos_service,
     orders,
-    atlantic as atlantic_service,
     tokoshopp_flow as tokoshopp_service,
     zannpay_flow as zannpay_service,
     receipts,
@@ -27,14 +26,10 @@ SYNC_BATCH = 20
 # memanggil provider). Interval pendek supaya admin cepat diberi tahu; jeda
 # aman per pesanan diatur oleh grace di masing-masing service.
 STUCK_INTERVAL = 120
-# QRIS otomatis diperiksa cepat agar pesanan lunas langsung diproses.
-ATLANTIC_INTERVAL = 30
 # QRIS TOKOSHOPP hanya berlaku 5 menit, jadi diperiksa lebih sering.
 TOKOSHOPP_INTERVAL = 20
 # QRIS ZANNPAY berlaku 30 menit; cek tiap 20 detik agar lunas cepat diproses.
 ZANNPAY_INTERVAL = 20
-# Daftar metode deposit diambil ulang tiap 30 menit agar batas & biaya terbaru.
-ATLANTIC_METHODS_INTERVAL = 1800
 
 
 async def expire_invoices_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -83,18 +78,6 @@ async def status_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         logger.exception("Job sinkronisasi status gagal.")
 
 
-async def atlantic_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Verifikasi otomatis QRIS Atlantic yang masih menunggu pembayaran."""
-
-    db = context.application.bot_data["db"]
-    try:
-        settled = await atlantic_service.poll_pending(context.bot, db)
-        if settled:
-            logger.info("%s pembayaran QRIS otomatis diverifikasi.", settled)
-    except Exception:  # noqa: BLE001 - job tidak boleh mematikan bot
-        logger.exception("Job sinkronisasi Atlantic gagal.")
-
-
 async def tokoshopp_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     """Verifikasi otomatis QRIS TOKOSHOPP yang masih menunggu pembayaran."""
 
@@ -117,22 +100,6 @@ async def zannpay_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
             logger.info("%s pembayaran QRIS ZANNPAY terverifikasi.", settled)
     except Exception:  # noqa: BLE001 - job tidak boleh mematikan bot
         logger.exception("Job sinkronisasi ZANNPAY gagal.")
-
-
-async def atlantic_methods_job(context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Perbarui cache metode deposit Atlantic secara berkala."""
-
-    db = context.application.bot_data["db"]
-    try:
-        settings = await db.get_settings()
-        if not atlantic_service.is_ready(settings):
-            return
-        count = await atlantic_service.refresh_methods(db, settings)
-        logger.info("%s metode deposit Atlantic disimpan.", count)
-    except atlantic_service.AtlanticError as exc:
-        logger.warning("Sinkron metode Atlantic gagal: %s", exc.message)
-    except Exception:  # noqa: BLE001 - job tidak boleh mematikan bot
-        logger.exception("Job metode deposit Atlantic gagal.")
 
 
 async def nokos_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -231,9 +198,6 @@ def setup_jobs(application, sync_interval: int = 300) -> None:
         nokos_sync_job, interval=60, first=75, name="nokos_sync"
     )
     job_queue.run_repeating(
-        atlantic_sync_job, interval=ATLANTIC_INTERVAL, first=40, name="atlantic_sync"
-    )
-    job_queue.run_repeating(
         tokoshopp_sync_job,
         interval=TOKOSHOPP_INTERVAL,
         first=50,
@@ -244,12 +208,6 @@ def setup_jobs(application, sync_interval: int = 300) -> None:
         interval=ZANNPAY_INTERVAL,
         first=55,
         name="zannpay_sync",
-    )
-    job_queue.run_repeating(
-        atlantic_methods_job,
-        interval=ATLANTIC_METHODS_INTERVAL,
-        first=90,
-        name="atlantic_methods",
     )
     job_queue.run_repeating(
         receipt_retry_job, interval=120, first=100, name="receipt_retry"

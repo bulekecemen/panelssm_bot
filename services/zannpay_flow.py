@@ -34,9 +34,12 @@ from zannpay.models import normalize_status
 
 logger = logging.getLogger(__name__)
 
-LABEL = "QRIS Otomatis (ZANNPAY)"
+LABEL = "Pembayaran Otomatis (ZANNPAY)"
 # Nama kelas error dipakai handler agar dispatch gateway bisa seragam.
 GatewayError = ZannpayError
+# Pembeli boleh memilih kanal selain QRIS (VA, e-wallet, dan seterusnya).
+CHANNEL_PICKER = True
+CHANNEL_LIMIT = 12
 MIN_AMOUNT = 1_000
 # Dipakai bila API tidak mengirim ``expired_at``.
 DEFAULT_TTL_SECONDS = 1800
@@ -63,6 +66,71 @@ def status_label(status: Any) -> str:
     """Label status yang aman ditampilkan ke pembeli."""
 
     return STATUS_LABELS.get(normalize_status(status), "Menunggu pembayaran")
+
+
+def _channel_code(row: Mapping[str, Any]) -> str:
+    return str(
+        row.get("code")
+        or row.get("payment")
+        or row.get("method_code")
+        or row.get("metode")
+        or ""
+    ).strip().upper()
+
+
+def _channel_name(row: Mapping[str, Any]) -> str:
+    return str(
+        row.get("name")
+        or row.get("method_name")
+        or row.get("label")
+        or row.get("metode")
+        or ""
+    ).strip()
+
+
+async def channels(settings: Mapping[str, Any]) -> "list[dict[str, str]]":
+    """Daftar kanal pembayaran ZANNPAY (kode + nama), QRIS lebih dulu.
+
+    Daftar diambil dari aksi ``payment_methods`` yang sudah di-cache klien
+    selama 2 menit sesuai batas API. Bila gagal, kembalikan daftar kosong agar
+    pembeli tetap bisa memakai kode bawaan.
+    """
+
+    try:
+        rows = await _run(settings, "payment_methods")
+    except ZannpayError as exc:
+        logger.info("Daftar metode ZANNPAY tidak terbaca: %s", exc)
+        return []
+    except Exception:  # noqa: BLE001 - daftar kanal bersifat opsional
+        logger.info("Daftar metode ZANNPAY gagal dibaca.", exc_info=True)
+        return []
+    result: "list[dict[str, str]]" = []
+    seen: "set[str]" = set()
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, Mapping):
+            continue
+        code = _channel_code(row)
+        if not code or code in seen:
+            continue
+        seen.add(code)
+        result.append({"code": code, "name": _channel_name(row) or code})
+        if len(result) >= CHANNEL_LIMIT:
+            break
+    result.sort(key=lambda item: 0 if "QRIS" in item["code"].upper() else 1)
+    return result
+
+
+async def active_transaction(
+    db: Database, order_kind: str, order_id: int
+) -> "dict[str, Any] | None":
+    """Baris transaksi ZANNPAY yang masih menunggu, atau ``None``."""
+
+    row = await db.fetchone(
+        "SELECT * FROM zannpay_orders WHERE order_kind = ? AND order_id = ? "
+        "AND status = 'pending'",
+        (str(order_kind), int(order_id)),
+    )
+    return dict(row) if row is not None else None
 
 
 def _client(settings: Mapping[str, Any]) -> ZannpayClient:
@@ -263,12 +331,19 @@ async def ensure_transaction(
     order: Mapping[str, Any],
     settings: Mapping[str, Any],
     method: Mapping[str, Any],
+    payment_code: str = "",
 ) -> "dict[str, Any]":
-    """Ambil QRIS aktif untuk pesanan; buat baru bila belum ada/lewat waktu."""
+    """Ambil transaksi aktif; buat baru bila belum ada/lewat waktu.
+
+    ``payment_code`` memilih kanal dari daftar ``payment_methods`` (mis. QRIS,
+    VA, atau e-wallet). Kosong berarti memakai kode bawaan pengaturan.
+    """
 
     lock = _order_lock(order_kind, int(order.get("id") or 0))
     async with lock:
-        return await _ensure_transaction(db, order_kind, order, settings, method)
+        return await _ensure_transaction(
+            db, order_kind, order, settings, method, payment_code
+        )
 
 
 async def _ensure_transaction(
@@ -277,6 +352,7 @@ async def _ensure_transaction(
     order: Mapping[str, Any],
     settings: Mapping[str, Any],
     method: Mapping[str, Any],
+    payment_code: str = "",
 ) -> "dict[str, Any]":
     if not is_ready(settings):
         raise ZannpayError(
@@ -329,7 +405,8 @@ async def _ensure_transaction(
                 note=note,
                 expired_time=expired_time,
                 type_fee=settings_service.type_fee(settings),
-                payment=settings_service.payment_code(settings),
+                payment=payment_code
+                or settings_service.payment_code(settings),
             )
             break
         except ZannpayError as exc:
@@ -369,14 +446,21 @@ async def _ensure_transaction(
     expires_at = utc_iso(parsed_expiry)
 
     pay_amount = int(getattr(transaction, "amount", 0) or amount)
+    used_code = (
+        str(payment_code or "").strip()
+        or str(getattr(transaction, "method_code", "") or "").strip()
+        or settings_service.payment_code(settings)
+    )[:40]
+    used_name = str(getattr(transaction, "method_name", "") or "").strip()[:80]
     now = utc_iso()
     await db.execute(
         """
         INSERT INTO zannpay_orders(
             order_kind, order_id, transaction_id, gateway_order_id, base_amount,
-            pay_amount, qr_content, qr_url, checkout_url, status, gateway_status,
-            method_id, method_label, expires_at, created_at, updated_at
-        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'pending', ?, ?, ?, ?, ?)
+            pay_amount, qr_content, qr_url, checkout_url, payment_code,
+            payment_name, status, gateway_status, method_id, method_label,
+            expires_at, created_at, updated_at
+        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'pending', ?, ?, ?, ?, ?)
         ON CONFLICT(order_kind, order_id) DO UPDATE SET
             transaction_id   = excluded.transaction_id,
             gateway_order_id = excluded.gateway_order_id,
@@ -385,6 +469,8 @@ async def _ensure_transaction(
             qr_content       = excluded.qr_content,
             qr_url           = excluded.qr_url,
             checkout_url     = excluded.checkout_url,
+            payment_code     = excluded.payment_code,
+            payment_name     = excluded.payment_name,
             status           = 'pending',
             gateway_status   = 'pending',
             method_id        = excluded.method_id,
@@ -404,6 +490,8 @@ async def _ensure_transaction(
             qr_content or None,
             qr_url or None,
             checkout_url or None,
+            used_code or None,
+            used_name or None,
             int(method.get("id") or 0) or None,
             str(method.get("label") or LABEL)[:120],
             expires_at,
@@ -804,13 +892,19 @@ async def settle_webhook(
 def payment_text(
     order: Mapping[str, Any], transaction: Mapping[str, Any], store: str
 ) -> str:
-    """Teks instruksi pembayaran QRIS ZANNPAY."""
+    """Teks instruksi pembayaran otomatis dari ZANNPAY."""
 
     amount = int(transaction.get("pay_amount") or order.get("total_price") or 0)
     deadline = fmt_deadline(
         transaction.get("expires_at"), order.get("payment_deadline")
     )
     checkout = str(transaction.get("checkout_url") or "").strip()
+    has_qr = bool(
+        str(transaction.get("qr_content") or transaction.get("qr_url") or "").strip()
+    )
+    channel = str(
+        transaction.get("payment_name") or transaction.get("payment_code") or ""
+    ).strip()
     lines = [
         f"⚡ <b>{esc(transaction.get('method_label') or LABEL)}</b>",
         "",
@@ -818,17 +912,38 @@ def payment_text(
         f"Invoice: <code>{esc(order['invoice'])}</code>",
         f"Layanan: {esc(order.get('service_name') or '-')}",
         f"Nominal: <b>{format_rupiah(amount)}</b>",
-        f"Status: <b>{esc(status_label(transaction.get('status')))}</b>",
-        f"Batas Waktu: {deadline}",
-        "",
-        "<b>Cara bayar</b>",
-        "1. Buka aplikasi bank atau e-wallet, pilih Scan QRIS.",
-        "2. Scan gambar QR di atas. Nominal sudah terisi otomatis, jangan diubah.",
-        "3. Setelah membayar, tekan tombol 🔄 CEK PEMBAYARAN.",
-        "Pembayaran dicek sistem tiap 20 detik; pesanan diproses tanpa menunggu admin.",
     ]
+    if channel and "QRIS" not in channel.upper():
+        lines.append(f"Kanal: <b>{esc(channel)}</b>")
+    lines.extend(
+        [
+            f"Status: <b>{esc(status_label(transaction.get('status')))}</b>",
+            f"Batas Waktu: {deadline}",
+            "",
+            "<b>Cara bayar</b>",
+        ]
+    )
+    if has_qr:
+        lines.extend(
+            [
+                "1. Buka aplikasi bank atau e-wallet, pilih Scan QRIS.",
+                "2. Scan gambar QR di atas. Nominal sudah terisi otomatis, jangan diubah.",
+                "3. Setelah membayar, tekan tombol 🔄 CEK PEMBAYARAN.",
+            ]
+        )
+    else:
+        lines.extend(
+            [
+                "1. Buka tautan pembayaran di bawah ini.",
+                "2. Ikuti instruksi kanal yang dipilih (VA, e-wallet, atau lainnya).",
+                "3. Setelah membayar, tekan tombol 🔄 CEK PEMBAYARAN.",
+            ]
+        )
+    lines.append(
+        "Pembayaran dicek sistem tiap 20 detik; pesanan diproses tanpa menunggu admin."
+    )
     if checkout:
-        lines.append(f"Atau buka invoice: {esc(checkout)}")
+        lines.append(f"Tautan/invoice: {esc(checkout)}")
     lines.extend(
         [
             "",
@@ -837,13 +952,15 @@ def payment_text(
     )
     return "\n".join(lines)
 
-
 __all__ = [
+    "CHANNEL_PICKER",
     "CLOSED_STATUSES",
     "GatewayError",
     "LABEL",
     "MIN_AMOUNT",
+    "active_transaction",
     "cancel_transaction",
+    "channels",
     "check_and_settle",
     "deadline_passed",
     "ensure_transaction",

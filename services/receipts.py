@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 import aiosqlite
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.constants import ParseMode
 from telegram.error import Forbidden, TelegramError
 
@@ -835,6 +836,23 @@ async def _build_data(
     }
 
 
+def buyer_keyboard(invoice: str, order_id: Any) -> InlineKeyboardMarkup:
+    """Tombol struk: lihat pesanan, salin ID invoice, kembali ke menu."""
+
+    rows: "list[list[InlineKeyboardButton]]" = [
+        [
+            InlineKeyboardButton(
+                "🧾 Lihat Pesanan", callback_data=f"od:{int(order_id)}"
+            )
+        ],
+        # Bot API 7.11+: tombol menyalin teks. PTB 21.6 belum punya parameter
+        # khusus, jadi dikirim lewat api_kwargs.
+        [InlineKeyboardButton("📋 Salin ID", api_kwargs={"copy_text": {"text": invoice}})],
+        [InlineKeyboardButton("🏠 Menu", callback_data="m:home")],
+    ]
+    return InlineKeyboardMarkup(rows)
+
+
 def _buyer_caption(data: Mapping[str, Any]) -> str:
     return (
         "🧾 <b>Struk Pembelian</b>\n\n"
@@ -1217,6 +1235,9 @@ async def deliver(bot, db: Database, receipt_id: int) -> bool:
                         filename=f"struk-{data['invoice']}.png",
                         caption=clip_html_text(buyer_caption, 1000),
                         parse_mode=ParseMode.HTML,
+                        reply_markup=buyer_keyboard(
+                            str(data["invoice"]), data["order_id"].lstrip("#")
+                        ),
                     )
                 else:
                     message = await bot.send_message(
@@ -1224,6 +1245,9 @@ async def deliver(bot, db: Database, receipt_id: int) -> bool:
                         text=clip_html_text(render_text_receipt(data), 3800),
                         parse_mode=ParseMode.HTML,
                         disable_web_page_preview=True,
+                        reply_markup=buyer_keyboard(
+                            str(data["invoice"]), data["order_id"].lstrip("#")
+                        ),
                     )
                 file_id = None
                 photos = getattr(message, "photo", None)

@@ -26,14 +26,10 @@ from config import (
     DEFAULT_MARKUP_PERCENT,
     PAYMENT_EXPIRE_MINUTES,
     PAYMENT_TIMEOUT_MINUTES,
-    ATLANTIC_API_KEY,
-    ATLANTIC_BASE_URL,
-    ATLANTIC_TIMEZONE,
     STATUS_SYNC_INTERVAL,
     UNIQUE_CODE_MAX,
     UNIQUE_CODE_MIN,
 )
-from utils import secretbox
 from utils.helpers import now_utc, utc_iso
 
 logger = logging.getLogger(__name__)
@@ -119,55 +115,6 @@ CREATE TABLE IF NOT EXISTS payment_methods (
     created_at         TEXT NOT NULL
 );
 
--- Transaksi QRIS otomatis Atlantic. Satu pesanan hanya punya satu baris;
--- transaksi baru menimpa baris lama agar tidak ada dua QR aktif sekaligus.
-CREATE TABLE IF NOT EXISTS atlantic_orders (
-    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    order_kind    TEXT NOT NULL DEFAULT 'smm',
-    order_id      INTEGER NOT NULL,
-    atlantic_id    TEXT NOT NULL UNIQUE,
-    reference     TEXT,
-    reff_id       TEXT,
-    base_amount   INTEGER NOT NULL DEFAULT 0,
-    pay_amount    INTEGER NOT NULL DEFAULT 0,
-    qris          TEXT,
-    status        TEXT NOT NULL DEFAULT 'pending',
-    gateway_status TEXT NOT NULL DEFAULT 'pending',
-    method_id     INTEGER,
-    method_label  TEXT NOT NULL DEFAULT '',
-    method_type   TEXT NOT NULL DEFAULT 'qris',
-    metode        TEXT NOT NULL DEFAULT 'qris',
-    fee           INTEGER NOT NULL DEFAULT 0,
-    tambahan      INTEGER NOT NULL DEFAULT 0,
-    pay_url       TEXT,
-    va_number     TEXT,
-    bank_code     TEXT,
-    account_number TEXT,
-    account_holder TEXT,
-    expires_at    TEXT,
-    created_at    TEXT NOT NULL,
-    updated_at    TEXT NOT NULL,
-    UNIQUE (order_kind, order_id)
-);
-
--- Cache metode deposit Atlantic dari POST /deposit/metode. Diperbarui berkala
--- dan hanya metode berstatus aktif yang dipakai untuk membuat deposit.
-CREATE TABLE IF NOT EXISTS atlantic_methods (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    metode      TEXT NOT NULL,
-    type        TEXT NOT NULL DEFAULT '',
-    name        TEXT NOT NULL DEFAULT '',
-    min_amount  INTEGER NOT NULL DEFAULT 0,
-    max_amount  INTEGER NOT NULL DEFAULT 0,
-    fee         INTEGER NOT NULL DEFAULT 0,
-    fee_percent TEXT NOT NULL DEFAULT '0',
-    status      TEXT NOT NULL DEFAULT '',
-    img_url     TEXT,
-    is_active   INTEGER NOT NULL DEFAULT 1,
-    updated_at  TEXT NOT NULL,
-    UNIQUE (metode, type)
-);
-
 -- Transaksi QRIS otomatis TOKOSHOPP. Satu pesanan hanya punya satu baris;
 -- transaksi baru menimpa baris lama agar tidak ada dua QR aktif sekaligus.
 CREATE TABLE IF NOT EXISTS tokoshopp_orders (
@@ -207,6 +154,8 @@ CREATE TABLE IF NOT EXISTS zannpay_orders (
     qr_content     TEXT,
     qr_url         TEXT,
     checkout_url   TEXT,
+    payment_code   TEXT,
+    payment_name   TEXT,
     status         TEXT NOT NULL DEFAULT 'pending',
     gateway_status TEXT NOT NULL DEFAULT 'pending',
     method_id      INTEGER,
@@ -222,29 +171,6 @@ CREATE INDEX IF NOT EXISTS idx_zannpay_orders_status
     ON zannpay_orders(status);
 CREATE INDEX IF NOT EXISTS idx_zannpay_orders_gateway
     ON zannpay_orders(gateway_order_id);
-
--- Log webhook Atlantic. ``fingerprint`` mencegah event status yang sama
--- diproses dua kali, tetapi status berikutnya (processing -> success) tetap
--- diterima karena fingerprint berbeda. Isi payload disimpan tanpa API key.
-CREATE TABLE IF NOT EXISTS atlantic_webhooks (
-    id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    kind         TEXT NOT NULL DEFAULT '',
-    event        TEXT NOT NULL DEFAULT '',
-    fingerprint  TEXT NOT NULL UNIQUE,
-    atlantic_id  TEXT,
-    reff_id      TEXT,
-    status       TEXT,
-    signature_ok INTEGER NOT NULL DEFAULT 0,
-    processed    INTEGER NOT NULL DEFAULT 0,
-    error        TEXT,
-    payload      TEXT NOT NULL DEFAULT '',
-    created_at   TEXT NOT NULL,
-    processed_at TEXT
-);
-
-CREATE INDEX IF NOT EXISTS idx_atlantic_webhooks_kind ON atlantic_webhooks(kind);
-CREATE INDEX IF NOT EXISTS idx_atlantic_webhooks_atlantic ON atlantic_webhooks(atlantic_id);
-CREATE INDEX IF NOT EXISTS idx_atlantic_webhooks_reff ON atlantic_webhooks(reff_id);
 
 -- Log webhook pembayaran generik (gateway apa pun). ``fingerprint`` mencegah
 -- event yang sama diproses dua kali. Isi payload disimpan tanpa secret.
@@ -267,23 +193,6 @@ CREATE TABLE IF NOT EXISTS pay_webhooks (
 
 CREATE INDEX IF NOT EXISTS idx_pay_webhooks_provider ON pay_webhooks(provider);
 CREATE INDEX IF NOT EXISTS idx_pay_webhooks_reference ON pay_webhooks(reference);
-
--- Transfer Atlantic. Tabel ini dipakai webhook transfer untuk mencocokkan ID
--- dan reff_id. Pembuatan transfer lewat API belum diaktifkan di bot ini.
-CREATE TABLE IF NOT EXISTS atlantic_transfers (
-    id             INTEGER PRIMARY KEY AUTOINCREMENT,
-    atlantic_id    TEXT NOT NULL UNIQUE,
-    ref_id         TEXT NOT NULL,
-    bank_code      TEXT,
-    account_number TEXT,
-    account_holder TEXT,
-    amount         INTEGER NOT NULL DEFAULT 0,
-    fee            INTEGER NOT NULL DEFAULT 0,
-    total          INTEGER NOT NULL DEFAULT 0,
-    status         TEXT NOT NULL DEFAULT 'pending',
-    created_at     TEXT NOT NULL,
-    updated_at     TEXT NOT NULL
-);
 
 CREATE TABLE IF NOT EXISTS orders (
     id                   INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -556,23 +465,6 @@ DEFAULT_SETTINGS = {
     "payment_expire_minutes": PAYMENT_EXPIRE_MINUTES,
     "unique_code_min": UNIQUE_CODE_MIN,
     "unique_code_max": UNIQUE_CODE_MAX,
-    # QRIS otomatis Atlantic (API key dapat diubah dari menu admin).
-    # API key disimpan terenkripsi; lihat utils/secretbox.py.
-    "atlantic_api_key": ATLANTIC_API_KEY,
-    "atlantic_base_url": ATLANTIC_BASE_URL,
-    # Zona waktu created_at/expired_at Atlantic (tanpa zona di response JSON).
-    "atlantic_timezone": ATLANTIC_TIMEZONE,
-    "atlantic_enabled": "1",
-    "atlantic_username": "",
-    "atlantic_type_qris": "1",
-    "atlantic_type_bank": "1",
-    "atlantic_type_ewallet": "1",
-    "atlantic_type_va": "1",
-    "atlantic_methods_synced_at": "",
-    "atlantic_webhook_url": "",
-    "atlantic_api_key_updated_at": "",
-    "atlantic_gateway_status": "",
-    "atlantic_gateway_checked_at": "",
     # Channel Telegram untuk struk & notifikasi toko (diatur dari menu admin).
     "channel_id": "",
     "channel_receipts_enabled": "1",
@@ -770,89 +662,19 @@ class Database:
             await self.conn.commit()
             logger.info("Migrasi database: kolom chat_logs.message_id ditambahkan.")
 
-        # Kolom respons gateway pada transaksi QRIS Atlantic (riwayat admin).
-        cursor = await self.conn.execute("PRAGMA table_info(atlantic_orders)")
+        # Kolom kanal pembayaran (QRIS/VA/e-wallet) pada transaksi ZANNPAY.
+        cursor = await self.conn.execute("PRAGMA table_info(zannpay_orders)")
         columns = {row["name"] for row in await cursor.fetchall()}
         await cursor.close()
-        if "gateway_status" not in columns:
-            await self.conn.execute(
-                "ALTER TABLE atlantic_orders ADD COLUMN gateway_status TEXT "
-                "NOT NULL DEFAULT 'pending'"
-            )
-            await self.conn.commit()
-            logger.info(
-                "Migrasi database: kolom atlantic_orders.gateway_status ditambahkan."
-            )
-
-        # Kolom rincian pembayaran (bank, VA, e-wallet) pada transaksi Atlantic.
-        cursor = await self.conn.execute("PRAGMA table_info(atlantic_orders)")
-        columns = {row["name"] for row in await cursor.fetchall()}
-        await cursor.close()
-        additions = (
-            ("reff_id", "TEXT"),
-            ("method_type", "TEXT NOT NULL DEFAULT 'qris'"),
-            ("metode", "TEXT NOT NULL DEFAULT 'qris'"),
-            ("fee", "INTEGER NOT NULL DEFAULT 0"),
-            ("tambahan", "INTEGER NOT NULL DEFAULT 0"),
-            ("pay_url", "TEXT"),
-            ("va_number", "TEXT"),
-            ("bank_code", "TEXT"),
-            ("account_number", "TEXT"),
-            ("account_holder", "TEXT"),
-        )
-        for column, kind in additions:
-            if column in columns:
-                continue
-            await self.conn.execute(
-                f"ALTER TABLE atlantic_orders ADD COLUMN {column} {kind}"
-            )
-            await self.conn.commit()
-            logger.info(
-                "Migrasi database: kolom atlantic_orders.%s ditambahkan.", column
-            )
-
-        # Tabel log webhook Atlantic versi lama hanya punya (event, reference).
-        # Bangun ulang agar menyimpan jenis, ID, status, dan hasil pemrosesan.
-        cursor = await self.conn.execute("PRAGMA table_info(atlantic_webhooks)")
-        old_columns = {row["name"] for row in await cursor.fetchall()}
-        await cursor.close()
-        if old_columns and "kind" not in old_columns:
-            await self.conn.execute(
-                "ALTER TABLE atlantic_webhooks RENAME TO atlantic_webhooks_lama"
-            )
-            await self.conn.execute(
-                """
-                CREATE TABLE atlantic_webhooks (
-                    id           INTEGER PRIMARY KEY AUTOINCREMENT,
-                    kind         TEXT NOT NULL DEFAULT '',
-                    event        TEXT NOT NULL DEFAULT '',
-                    fingerprint  TEXT NOT NULL UNIQUE,
-                    atlantic_id  TEXT,
-                    reff_id      TEXT,
-                    status       TEXT,
-                    signature_ok INTEGER NOT NULL DEFAULT 0,
-                    processed    INTEGER NOT NULL DEFAULT 0,
-                    error        TEXT,
-                    payload      TEXT NOT NULL DEFAULT '',
-                    created_at   TEXT NOT NULL,
-                    processed_at TEXT
+        for column in ("payment_code", "payment_name"):
+            if column not in columns:
+                await self.conn.execute(
+                    f"ALTER TABLE zannpay_orders ADD COLUMN {column} TEXT"
                 )
-                """
-            )
-            await self.conn.execute(
-                """
-                INSERT INTO atlantic_webhooks(
-                    kind, event, fingerprint, atlantic_id, reff_id, status,
-                    signature_ok, processed, error, payload, created_at, processed_at
+                await self.conn.commit()
+                logger.info(
+                    "Migrasi database: kolom zannpay_orders.%s ditambahkan.", column
                 )
-                SELECT event, event, 'lama:' || id, reference, reference, NULL,
-                       signature_ok, 3, 'log lama', payload, created_at, NULL
-                FROM atlantic_webhooks_lama
-                """
-            )
-            await self.conn.execute("DROP TABLE atlantic_webhooks_lama")
-            await self.conn.commit()
-            logger.info("Migrasi database: log webhook Atlantic dibangun ulang.")
 
         # SN/ nomor referensi dari webhook prabayar & pascabayar.
         for table in ("orders", "nokos_orders"):
@@ -867,21 +689,6 @@ class Database:
                 logger.info(
                     "Migrasi database: kolom %s.provider_sn ditambahkan.", table
                 )
-
-        # API key Atlantic lama yang masih teks biasa dienkripsi sekali di sini.
-        cursor = await self.conn.execute(
-            "SELECT value FROM settings WHERE key = 'atlantic_api_key'"
-        )
-        row = await cursor.fetchone()
-        await cursor.close()
-        raw_key = str(row[0] or "") if row is not None else ""
-        if raw_key and not secretbox.is_sealed(raw_key):
-            await self.conn.execute(
-                "UPDATE settings SET value = ? WHERE key = 'atlantic_api_key'",
-                (secretbox.seal(raw_key),),
-            )
-            await self.conn.commit()
-            logger.info("Migrasi database: API key Atlantic dienkripsi.")
 
         # Sisa pengaturan pembayaran online lama dibersihkan total, termasuk
         # API key PayKita lama yang tidak dipakai lagi.
@@ -918,9 +725,6 @@ class Database:
         async with self._lock:
             for key, value in DEFAULT_SETTINGS.items():
                 stored = str(value)
-                # API key dari .env langsung disimpan terenkripsi.
-                if key == "atlantic_api_key" and stored:
-                    stored = secretbox.seal(stored)
                 await self.conn.execute(
                     "INSERT INTO settings(key, value) VALUES(?, ?) "
                     "ON CONFLICT(key) DO NOTHING",

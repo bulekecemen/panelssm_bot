@@ -162,7 +162,7 @@ async def list_categories(db: Database) -> "list[dict[str, Any]]":
         FROM categories c
         JOIN services  s ON s.category_id = c.id AND s.is_active = 1
         JOIN providers p ON p.id = c.provider_id AND p.is_active = 1
-        WHERE c.is_active = 1 AND p.adapter <> 'atlantic_ppob'
+        WHERE c.is_active = 1
         GROUP BY c.id
         ORDER BY c.sort_order ASC, c.name COLLATE NOCASE ASC
         """
@@ -175,7 +175,6 @@ async def services_in_category(db: Database, category_id: int) -> "list[dict[str
         + """
         WHERE s.category_id = ? AND s.is_active = 1
           AND c.is_active = 1 AND p.is_active = 1
-          AND p.adapter <> 'atlantic_ppob'
         ORDER BY s.name COLLATE NOCASE ASC
         """,
         (category_id,),
@@ -185,9 +184,28 @@ async def services_in_category(db: Database, category_id: int) -> "list[dict[str
 # Platform yang diprioritaskan di daftar layanan (urutan sesuai dict).
 PLATFORMS: "dict[str, dict[str, str]]" = {
     "ig": {"label": "Instagram", "emoji": "📸", "keyword": "instagram"},
+    "yt": {"label": "YouTube", "emoji": "▶️", "keyword": "youtube"},
     "tt": {"label": "TikTok", "emoji": "🎵", "keyword": "tiktok"},
+    "fb": {"label": "Facebook", "emoji": "👍", "keyword": "facebook"},
+    "web": {"label": "Website Traffic", "emoji": "🌐", "keyword": "traffic"},
     "tg": {"label": "Telegram", "emoji": "✈️", "keyword": "telegram"},
+    "sp": {"label": "Spotify", "emoji": "🎧", "keyword": "spotify"},
+    "tw": {"label": "Twitter / X", "emoji": "🐦", "keyword": "twitter"},
+    "shp": {"label": "Shopee", "emoji": "🛍️", "keyword": "shopee"},
+    "kick": {"label": "Kick", "emoji": "🎮", "keyword": "kick"},
+    "twitch": {"label": "Twitch", "emoji": "📺", "keyword": "twitch"},
     "wa": {"label": "WhatsApp", "emoji": "💬", "keyword": "whatsapp"},
+    "th": {"label": "Threads", "emoji": "🧵", "keyword": "threads"},
+    "li": {"label": "LinkedIn", "emoji": "💼", "keyword": "linkedin"},
+    "sc": {"label": "SoundCloud", "emoji": "🔊", "keyword": "soundcloud"},
+    "snack": {"label": "Snack Video", "emoji": "🍿", "keyword": "snack"},
+    "reddit": {"label": "Reddit", "emoji": "👽", "keyword": "reddit"},
+    "pin": {"label": "Pinterest", "emoji": "📌", "keyword": "pinterest"},
+    "snap": {"label": "Snapchat", "emoji": "👻", "keyword": "snapchat"},
+    "likee": {"label": "Likee", "emoji": "❤️", "keyword": "likee"},
+    "google": {"label": "Google", "emoji": "🔎", "keyword": "google"},
+    "dc": {"label": "Discord", "emoji": "🗨️", "keyword": "discord"},
+    "capcut": {"label": "CapCut", "emoji": "✂️", "keyword": "capcut"},
 }
 INSTAGRAM_KEYWORD = PLATFORMS["ig"]["keyword"]
 
@@ -202,7 +220,7 @@ async def platform_categories(db: Database, keyword: str) -> "list[dict[str, Any
         FROM categories c
         JOIN services  s ON s.category_id = c.id AND s.is_active = 1
         JOIN providers p ON p.id = c.provider_id AND p.is_active = 1
-        WHERE c.is_active = 1 AND p.adapter <> 'atlantic_ppob'
+        WHERE c.is_active = 1
           AND (LOWER(c.name) LIKE ? OR LOWER(s.name) LIKE ?)
         GROUP BY c.id
         ORDER BY c.name COLLATE NOCASE ASC
@@ -219,7 +237,6 @@ async def platform_services(db: Database, keyword: str) -> "list[dict[str, Any]]
         SERVICE_SELECT
         + """
         WHERE s.is_active = 1 AND c.is_active = 1 AND p.is_active = 1
-          AND p.adapter <> 'atlantic_ppob'
           AND (LOWER(c.name) LIKE ? OR LOWER(s.name) LIKE ?)
         ORDER BY c.name COLLATE NOCASE ASC, s.name COLLATE NOCASE ASC
         """,
@@ -244,7 +261,6 @@ async def get_service(db: Database, service_id: int) -> "dict[str, Any] | None":
         SERVICE_SELECT
         + """
         WHERE s.id = ? AND s.is_active = 1 AND c.is_active = 1 AND p.is_active = 1
-          AND p.adapter <> 'atlantic_ppob'
         """,
         (service_id,),
     )
@@ -258,7 +274,6 @@ async def search_services(
         SERVICE_SELECT
         + """
         WHERE s.is_active = 1 AND c.is_active = 1 AND p.is_active = 1
-          AND p.adapter <> 'atlantic_ppob'
           AND (s.name LIKE ? OR s.provider_service_id LIKE ? OR c.name LIKE ?)
         ORDER BY s.name COLLATE NOCASE ASC
         LIMIT ?

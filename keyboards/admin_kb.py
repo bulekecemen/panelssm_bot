@@ -470,18 +470,8 @@ def payment_methods_list(
             btn("📱 Tambah QRIS", "adm:pm:qris", style="success"),
         ]
     )
-    rows.append(
-        [
-            btn("⚡ Tambah QRIS Otomatis", "adm:pm:pkadd", style="success"),
-            btn("🔑 Atlantic", "adm:pk", style="primary"),
-        ]
-    )
-    rows.append(
-        [
-            btn("🛍️ TOKOSHOPP", "adm:tks", style="primary"),
-            btn("💠 ZANNPAY", "adm:znp", style="primary"),
-        ]
-    )
+    rows.append([btn("💠 ZANNPAY", "adm:znp", style="success")])
+    rows.append([btn("🛍️ TOKOSHOPP", "adm:tks", style="primary")])
     rows.append([btn("⬅️ Admin", "adm:home", style="primary")])
     return kb(rows)
 
@@ -504,13 +494,25 @@ def payment_method_actions(method: Mapping[str, Any]) -> InlineKeyboardMarkup:
         [btn("📝 Ubah Instruksi", f"adm:pm:instr:{method_id}", style="primary")],
     ]
     # QRIS otomatis membuat gambar QR sendiri; unggahan manual tidak berlaku.
-    if str(method.get("kind") or "") not in ("atlantic", "tokoshopp", "zannpay"):
+    if str(method.get("kind") or "") not in ("tokoshopp", "zannpay"):
         rows.append(
             [btn("🖼️ Ganti Gambar QRIS", f"adm:pm:img:{method_id}", style="primary")]
         )
     rows.append([btn("🗑️ Hapus Metode", f"adm:pm:del:{method_id}", style="danger")])
     rows.append([btn("⬅️ Daftar Metode", "adm:pm:0", style="primary")])
     return kb(rows)
+
+
+def gateway_menu() -> InlineKeyboardMarkup:
+    """Menu Payment Gateway: ZANNPAY di urutan paling atas."""
+
+    return kb(
+        [
+            [btn("💠 ZANNPAY", "adm:znp", style="success")],
+            [btn("🛍️ TOKOSHOPP", "adm:tks", style="primary")],
+            [btn("⬅️ Pengaturan", "adm:set", style="primary")],
+        ]
+    )
 
 
 def tokoshopp_menu(configured: bool = False) -> InlineKeyboardMarkup:
@@ -549,186 +551,6 @@ def zannpay_menu(configured: bool = False) -> InlineKeyboardMarkup:
         rows.insert(
             0, [btn("📖 Cara Mendapatkan Kredensial", "adm:znp:cara", style="primary")]
         )
-    rows.append([btn("⬅️ Payment Gateway", "adm:pk", style="primary")])
-    return kb(rows)
-
-
-def atlantic_menu(configured: bool, enabled: bool = True) -> InlineKeyboardMarkup:
-    """Pengaturan Payment Gateway Atlantic (API key, tes, riwayat)."""
-
-    rows: "list[list[InlineKeyboardButton]]" = [
-        [btn("🔑 Simpan / Perbarui API Key", "adm:pk:key", style="primary")],
-        [btn("🧪 Tes Koneksi API", "adm:pk:test", style="success")],
-        [btn("🏦 Metode Deposit & Biaya", "adm:pk:m", style="primary")],
-        [btn("🔔 Webhook Atlantic", "adm:pk:wh:all:0", style="primary")],
-        [btn("📜 Riwayat Transaksi Atlantic", "adm:pktx:all:0", style="primary")],
-    ]
-    if enabled:
-        rows.append(
-            [btn("⏹️ Nonaktifkan Gateway", "adm:pk:off", style="danger")]
-        )
-    else:
-        rows.append([btn("▶️ Aktifkan Gateway", "adm:pk:on", style="success")])
-    rows.append([btn("🔗 Ubah Base URL", "adm:pk:url", style="primary")])
-    rows.append([btn("🕒 Zona Waktu Gateway", "adm:pk:tz", style="primary")])
-    rows.append([btn("🛒 Sinkron Produk PPOB", "adm:pk:ppob", style="success")])
-    rows.append([btn("📱 Tambah QRIS Otomatis", "adm:pm:pkadd", style="success")])
-    if not configured:
-        rows.insert(
-            0,
-            [btn("📖 Cara Mendapatkan API Key", "adm:pk:cara", style="primary")],
-        )
-    rows.append([btn("⬅️ Pengaturan", "adm:set", style="primary")])
-    return kb(rows)
-
-
-def atlantic_methods_menu(settings: Mapping[str, Any]) -> InlineKeyboardMarkup:
-    """Sinkron metode deposit + tombol aktif/nonaktif per jenis."""
-
-    rows: "list[list[InlineKeyboardButton]]" = [
-        [btn("🔄 Sinkron Metode dari API", "adm:pk:msync", style="success")]
-    ]
-    types = (
-        ("qris", "QRIS"),
-        ("bank", "Transfer Bank"),
-        ("ewallet", "E-Wallet"),
-        ("va", "Virtual Account"),
-    )
-    toggles: "list[InlineKeyboardButton]" = []
-    for key, label in types:
-        raw = str(settings.get(f"atlantic_type_{key}", "1")).strip().lower()
-        enabled = raw not in ("0", "false", "off", "no")
-        toggles.append(
-            btn(
-                f"{'✅' if enabled else '⏹️'} {label}",
-                f"adm:pk:t:{key}",
-                style="success" if enabled else "danger",
-            )
-        )
-    rows.extend(_grid(toggles, 2))
-    rows.append([btn("⬅️ Payment Gateway", "adm:pk", style="primary")])
-    return kb(rows)
-
-
-WEBHOOK_FILTERS = (
-    ("all", "Semua"),
-    ("prabayar", "Prabayar"),
-    ("pascabayar", "Pascabayar"),
-    ("deposit", "Deposit"),
-    ("transfer", "Transfer"),
-)
-
-
-WEBHOOK_DATE_FILTERS = (
-    (0, "Semua"),
-    (1, "24 jam"),
-    (7, "7 hari"),
-    (30, "30 hari"),
-)
-
-
-def atlantic_webhook_list(
-    kind: str,
-    page: int,
-    pages: int,
-    log_ids: Sequence[int],
-    query: str = "",
-    days: int = 0,
-) -> InlineKeyboardMarkup:
-    """Filter jenis/tanggal, cari ID atau reff_id, tombol detail, navigasi."""
-
-    rows: "list[list[InlineKeyboardButton]]" = []
-    filters: "list[InlineKeyboardButton]" = []
-    for key, label in WEBHOOK_FILTERS:
-        filters.append(
-            btn(
-                ("• " if key == kind else "") + label,
-                f"adm:pk:wh:{key}:0",
-                style="success" if key == kind else "primary",
-            )
-        )
-    rows.extend(_grid(filters, 2))
-    rows.append(
-        [btn("🔍 Cari ID / Reff ID", "adm:pk:whq", style="primary")]
-    )
-    dates: "list[InlineKeyboardButton]" = []
-    for value, label in WEBHOOK_DATE_FILTERS:
-        dates.append(
-            btn(
-                ("• " if value == days else "") + label,
-                f"adm:pk:whf:{value}",
-                style="success" if value == days else "primary",
-            )
-        )
-    rows.extend(_grid(dates, 2))
-    if query or days:
-        rows.append([btn("❌ Hapus Filter & Pencarian", "adm:pk:whx", style="danger")])
-    detail = [
-        btn(f"#{log_id}", f"adm:pk:whd:{log_id}", style="primary")
-        for log_id in log_ids
-    ]
-    rows.extend(_grid(detail, 3))
-    nav: "list[InlineKeyboardButton]" = []
-    if page > 0:
-        nav.append(btn("⬅️", f"adm:pk:wh:{kind}:{page - 1}", style="primary"))
-    if page < pages - 1:
-        nav.append(btn("➡️", f"adm:pk:wh:{kind}:{page + 1}", style="primary"))
-    if nav:
-        rows.append(nav)
-    rows.append([btn("⬅️ Payment Gateway", "adm:pk", style="primary")])
-    return kb(rows)
-
-
-def atlantic_webhook_detail(
-    log_id: int, signature_ok: bool, processed: int
-) -> InlineKeyboardMarkup:
-    """Detail log webhook + tombol proses ulang yang aman."""
-
-    rows: "list[list[InlineKeyboardButton]]" = []
-    if signature_ok and processed != 1:
-        rows.append(
-            [btn("🔄 Proses Ulang", f"adm:pk:whr:{log_id}", style="success")]
-        )
-    rows.append([btn("⬅️ Daftar Webhook", "adm:pk:wh:all:0", style="primary")])
-    return kb(rows)
-
-
-ATLANTIC_TX_FILTERS = (
-    ("all", "🗂️ Semua", "adm:pktx:all:0"),
-    ("paid", "✅ Berhasil", "adm:pktx:paid:0"),
-    ("pending", "⏳ Pending", "adm:pktx:pending:0"),
-    ("failed", "❌ Gagal", "adm:pktx:failed:0"),
-    ("expired", "⏰ Kedaluwarsa", "adm:pktx:expired:0"),
-)
-
-
-def atlantic_tx_list(
-    filter_key: str, page: int, pages: int
-) -> InlineKeyboardMarkup:
-    """Filter status & navigasi halaman riwayat transaksi Atlantic."""
-
-    rows: "list[list[InlineKeyboardButton]]" = []
-    row: "list[InlineKeyboardButton]" = []
-    for key, label, data in ATLANTIC_TX_FILTERS:
-        row.append(
-            btn(
-                ("• " if key == filter_key else "") + label,
-                data,
-                style="success" if key == filter_key else "primary",
-            )
-        )
-        if len(row) == 2:
-            rows.append(row)
-            row = []
-    if row:
-        rows.append(row)
-    nav: "list[InlineKeyboardButton]" = []
-    if page > 0:
-        nav.append(btn("⬅️", f"adm:pktx:{filter_key}:{page - 1}", style="primary"))
-    if page < pages - 1:
-        nav.append(btn("➡️", f"adm:pktx:{filter_key}:{page + 1}", style="primary"))
-    if nav:
-        rows.append(nav)
     rows.append([btn("⬅️ Payment Gateway", "adm:pk", style="primary")])
     return kb(rows)
 
@@ -794,9 +616,8 @@ def settings_menu() -> InlineKeyboardMarkup:
             [btn("📖 Panduan Pembelian", "adm:set:k:guide_text", style="primary")],
             [btn("⚙️ Nokos", "adm:nks:set", style="primary")],
             [btn("⚙️ Pengaturan Payment Gateway", "adm:pk", style="primary")],
-            [btn("🛍️ Pengaturan TOKOSHOPP", "adm:tks", style="primary")],
             [btn("💠 Pengaturan ZANNPAY", "adm:znp", style="primary")],
-            [btn("📜 Riwayat Transaksi Atlantic", "adm:pktx:all:0", style="primary")],
+            [btn("🛍️ Pengaturan TOKOSHOPP", "adm:tks", style="primary")],
             [btn("🏦 Rekening Transfer", "adm:mut", style="primary")],
             [
                 btn(

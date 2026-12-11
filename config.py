@@ -103,15 +103,6 @@ FIVESIM_BASE_URL: str = _clean(os.getenv("FIVESIM_BASE_URL"), "https://5sim.net/
 
 PAYMENT_TIMEOUT_MINUTES: int = _env_int("PAYMENT_TIMEOUT_MINUTES", 120)
 
-# QRIS otomatis lewat Atlantic Pedia (atlantich2h.com). API key juga bisa diisi dari
-# Menu Admin → Metode Pembayaran → ⚡ Atlantic; nilai di .env menjadi cadangan.
-ATLANTIC_API_KEY: str = _clean(os.getenv("ATLANTIC_API_KEY"))
-ATLANTIC_BASE_URL: str = _clean(
-    os.getenv("ATLANTIC_BASE_URL"), "https://atlantich2h.com"
-)
-# Atlantic mengirim created_at/expired_at tanpa zona; bawaan WIB.
-ATLANTIC_TIMEZONE: str = _clean(os.getenv("ATLANTIC_TIMEZONE"), "Asia/Jakarta")
-
 # TOKOSHOPP (tokoshopp.web.id) untuk QRIS & withdraw. API key juga bisa diisi
 # dari Menu Admin → Metode Pembayaran → 🛍️ TOKOSHOPP; nilai di .env cadangan.
 TOKOSHOPP_API_KEY: str = _clean(os.getenv("TOKOSHOPP_API_KEY"))
