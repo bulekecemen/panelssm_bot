@@ -1,0 +1,214 @@
+{
+    "_comment": "DO NOT EDIT: FILE GENERATED AUTOMATICALLY BY PTERODACTYL PANEL - PTERODACTYL.IO",
+    "meta": {
+        "version": "PTDL_v2",
+        "update_url": null
+    },
+    "exported_at": "2026-12-07T00:00:00+00:00",
+    "name": "PENELSSMSTORE - Bot Telegram SMM Panel",
+    "author": "bulekecemen@users.noreply.github.com",
+    "description": "Egg Python untuk bot Telegram PENELSSMSTORE (jual layanan SMM, pembayaran manual + verifikasi admin, API SMM).\r\n\r\nBot berjalan dengan long polling, jadi tidak butuh port/domain.\r\nToken dan pengaturan dibaca dari variabel di tab Startup (setara isi .env).\r\nData SQLite, log, dan backup tersimpan di folder server sehingga aman saat restart.",
+    "features": null,
+    "docker_images": {
+        "Python 3.12": "ghcr.io/parkervcp/yolks:python_3.12",
+        "Python 3.13": "ghcr.io/parkervcp/yolks:python_3.13",
+        "Python 3.14": "ghcr.io/parkervcp/yolks:python_3.14"
+    },
+    "file_denylist": [],
+    "startup": "if [ -f /home/container/requirements.txt ] && { [ ! -d /home/container/deps ] || [ /home/container/requirements.txt -nt /home/container/deps/.requirements.stamp ]; }; then pip install --no-cache-dir --target /home/container/deps -r /home/container/requirements.txt && touch /home/container/deps/.requirements.stamp; fi; if [[ \"{{AUTO_UPDATE}}\" == \"1\" ]] && [[ -d /home/container/.git ]] && command -v git >/dev/null 2>&1; then git -C /home/container pull --ff-only || echo \"Auto update gagal, lanjut start.\"; fi; PYTHONPATH=/home/container/deps PYTHONUNBUFFERED=1 $(command -v python || echo /usr/local/bin/python) /home/container/{{PY_FILE}}",
+    "config": {
+        "files": "{}",
+        "startup": "{\n    \"done\": \"Memulai polling Telegram\"\n}",
+        "logs": "{}",
+        "stop": "^C"
+    },
+    "scripts": {
+        "installation": {
+            "script": "#!/bin/bash\r\n# ============================================================\r\n#  PENELSSMSTORE - instalasi bot Telegram SMM Panel\r\n#  File server: /mnt/server  (= /home/container saat runtime)\r\n# ============================================================\r\nset -e\r\n\r\ncd /mnt/server\r\necho \"==> Menyiapkan dependensi sistem\"\r\napt-get update -y >/dev/null\r\napt-get install -y git curl ca-certificates >/dev/null\r\n\r\nif [ \"${USER_UPLOAD}\" == \"1\" ] || [ \"${USER_UPLOAD}\" == \"true\" ]; then\r\n    echo \"==> USER_UPLOAD aktif: file diunggah manual, clone dilewati.\"\r\nelif [ ! -d /mnt/server/.git ] && [ -z \"$(ls -A /mnt/server)\" ] && [ -n \"${GIT_ADDRESS}\" ]; then\r\n    echo \"==> Mengambil kode dari ${GIT_ADDRESS}\"\r\n    if [ -n \"${BRANCH}\" ]; then\r\n        git clone --single-branch --branch \"${BRANCH}\" \"${GIT_ADDRESS}\" .\r\n    else\r\n        git clone \"${GIT_ADDRESS}\" .\r\n    fi\r\nelse\r\n    echo \"==> Folder tidak kosong, clone dilewati.\"\r\nfi\r\n\r\nif [ ! -f /mnt/server/requirements.txt ]; then\r\n    echo \"!! requirements.txt tidak ditemukan. Unggah file bot ke /home/container lalu instal ulang.\"\r\n    exit 1\r\nfi\r\n\r\nif [ ! -f /mnt/server/.env ] && [ -f /mnt/server/.env.example ]; then\r\n    cp /mnt/server/.env.example /mnt/server/.env\r\n    echo \"==> .env dibuat dari .env.example (nilai bisa diisi lewat tab Startup).\"\r\nfi\r\n\r\nmkdir -p /mnt/server/data /mnt/server/logs /mnt/server/backups\r\n\r\necho \"==> Memasang paket Python ke folder deps\"\r\npip install --no-cache-dir --upgrade --target /mnt/server/deps -r /mnt/server/requirements.txt && touch /mnt/server/deps/.requirements.stamp\r\n\r\necho \"==> Instalasi selesai. Tekan Start.\"\r\nexit 0\r\n",
+            "container": "python:3.12-slim-bookworm",
+            "entrypoint": "bash"
+        }
+    },
+    "variables": [
+        {
+            "name": "Bot Token",
+            "description": "Token bot dari @BotFather. Contoh: 123456789:AAH...",
+            "env_variable": "BOT_TOKEN",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string",
+            "field_type": "text"
+        },
+        {
+            "name": "Admin Telegram ID",
+            "description": "Telegram ID admin, pisahkan dengan koma. Lihat lewat /id di bot.",
+            "env_variable": "ADMIN_IDS",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string",
+            "field_type": "text"
+        },
+        {
+            "name": "Nama Toko",
+            "description": "Nama toko yang tampil di bot.",
+            "env_variable": "BOT_NAME",
+            "default_value": "PENELSSMSTORE",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string",
+            "field_type": "text"
+        },
+        {
+            "name": "Zona Waktu",
+            "description": "Zona waktu untuk tampilan tanggal, contoh Asia/Jakarta.",
+            "env_variable": "TIMEZONE",
+            "default_value": "Asia/Jakarta",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string",
+            "field_type": "text"
+        },
+        {
+            "name": "Path Database",
+            "description": "Lokasi file SQLite, relatif ke folder server.",
+            "env_variable": "DB_PATH",
+            "default_value": "data/penelssmstore.db",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string",
+            "field_type": "text"
+        },
+        {
+            "name": "Level Log",
+            "description": "DEBUG, INFO, WARNING, ERROR.",
+            "env_variable": "LOG_LEVEL",
+            "default_value": "INFO",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string",
+            "field_type": "text"
+        },
+        {
+            "name": "Markup Persen",
+            "description": "Markup global awal dalam persen. Bisa diubah dari panel admin.",
+            "env_variable": "DEFAULT_MARKUP_PERCENT",
+            "default_value": "20",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string",
+            "field_type": "text"
+        },
+        {
+            "name": "Markup Nominal",
+            "description": "Markup global awal dalam rupiah. Bisa diubah dari panel admin.",
+            "env_variable": "DEFAULT_MARKUP_FIXED",
+            "default_value": "0",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string",
+            "field_type": "text"
+        },
+        {
+            "name": "Batas Bayar (menit)",
+            "description": "Invoice kedaluwarsa setelah sekian menit.",
+            "env_variable": "PAYMENT_TIMEOUT_MINUTES",
+            "default_value": "120",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|integer|min:1",
+            "field_type": "text"
+        },
+        {
+            "name": "Sinkron Status (detik)",
+            "description": "Interval cek status pesanan ke provider.",
+            "env_variable": "STATUS_SYNC_INTERVAL",
+            "default_value": "300",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|integer|min:30",
+            "field_type": "text"
+        },
+        {
+            "name": "Timeout HTTP (detik)",
+            "description": "Batas waktu request ke API provider.",
+            "env_variable": "HTTP_TIMEOUT",
+            "default_value": "30",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|numeric|min:1",
+            "field_type": "text"
+        },
+        {
+            "name": "Backup Tiap (jam)",
+            "description": "Interval backup otomatis database.",
+            "env_variable": "BACKUP_INTERVAL_HOURS",
+            "default_value": "24",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|integer|min:1",
+            "field_type": "text"
+        },
+        {
+            "name": "Simpan Backup",
+            "description": "Jumlah file backup yang disimpan.",
+            "env_variable": "BACKUP_KEEP",
+            "default_value": "14",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|integer|min:1",
+            "field_type": "text"
+        },
+        {
+            "name": "URL Repository",
+            "description": "Repo git yang di-clone saat instalasi.",
+            "env_variable": "GIT_ADDRESS",
+            "default_value": "https://github.com/bulekecemen/panelssm_bot.git",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string",
+            "field_type": "text"
+        },
+        {
+            "name": "Branch Repository",
+            "description": "Branch yang dipakai. Kosong = branch default.",
+            "env_variable": "BRANCH",
+            "default_value": "main",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string",
+            "field_type": "text"
+        },
+        {
+            "name": "File Utama",
+            "description": "File Python yang dijalankan.",
+            "env_variable": "PY_FILE",
+            "default_value": "main.py",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string",
+            "field_type": "text"
+        },
+        {
+            "name": "Auto Update",
+            "description": "1 = git pull setiap start (butuh git di image). 0 = mati.",
+            "env_variable": "AUTO_UPDATE",
+            "default_value": "0",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|boolean",
+            "field_type": "text"
+        },
+        {
+            "name": "Upload Manual",
+            "description": "1 = lewati clone git, pakai file yang kamu unggah sendiri.",
+            "env_variable": "USER_UPLOAD",
+            "default_value": "0",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|boolean",
+            "field_type": "text"
+        }
+    ]
+}

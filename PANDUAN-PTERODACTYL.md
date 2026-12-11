@@ -1,0 +1,486 @@
+# Panduan Instal Pterodactyl Panel sampai Bot Jalan
+
+Panduan ini memasang **Pterodactyl Panel 1.x (stabil)** dan **Wings** di VPS Ubuntu, lalu memasang bot **PENELSSMSTORE** di dalam panel.
+
+- Panel = website pengatur server.
+- Wings = penjalan server (bot Anda jalan di sini).
+- Bot memakai **long polling**, jadi tidak butuh port atau domain sendiri.
+
+Contoh domain yang dipakai di sini:
+
+| Bagian | Contoh |
+|---|---|
+| Panel | `panel.domainanda.com` |
+| Wings / node | `node.domainanda.com` |
+
+Ganti kedua nama itu dengan domain Anda. Arahkan **A record** keduanya ke IP VPS.
+
+Waktu pengerjaan: sekitar 30–60 menit.
+
+---
+
+## 0. Yang harus disiapkan
+
+- VPS **Ubuntu 22.04 atau 24.04**, akses `root` (atau `sudo`).
+- Minimal **2 GB RAM** dan **20 GB disk**. Bot butuh sedikit, tetapi Wings dan Docker memakai RAM.
+- Domain dengan 2 subdomain (panel dan node).
+- Token bot dari [@BotFather](https://t.me/BotFather).
+- ID Telegram admin (bisa dilihat dari command `/id` setelah bot jalan).
+- Virtualisasi **KVM**. Wings tidak jalan di OpenVZ/LXC tanpa dukungan Docker. Cek dengan:
+
+```bash
+systemd-detect-virt
+```
+
+Kalau hasilnya `openvz` atau `lxc`, minta provider mengaktifkan Docker, atau ganti VPS.
+
+---
+
+## 1. Pasang paket dasar
+
+### Ubuntu 24.04
+
+```bash
+apt update && apt -y upgrade
+apt -y install software-properties-common curl ca-certificates gnupg tar unzip git \
+  php8.3 php8.3-{common,cli,gd,mysql,mbstring,bcmath,xml,fpm,curl,zip} \
+  mariadb-server nginx redis-server certbot python3-certbot-nginx
+```
+
+### Ubuntu 22.04
+
+Tambahkan repo PHP lebih dulu:
+
+```bash
+apt -y install software-properties-common
+LC_ALL=C.UTF-8 add-apt-repository -y ppa:ondrej/php
+apt update
+apt -y install php8.3 php8.3-{common,cli,gd,mysql,mbstring,bcmath,xml,fpm,curl,zip} \
+  mariadb-server nginx redis-server certbot python3-certbot-nginx tar unzip git
+```
+
+Pasang Composer 2:
+
+```bash
+curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer
+composer --version
+```
+
+---
+
+## 2. Unduh Panel
+
+```bash
+mkdir -p /var/www/pterodactyl
+cd /var/www/pterodactyl
+curl -Lo panel.tar.gz https://github.com/pterodactyl/panel/releases/latest/download/panel.tar.gz
+tar -xzvf panel.tar.gz
+chmod -R 755 storage/* bootstrap/cache/
+```
+
+---
+
+## 3. Buat database
+
+```bash
+mariadb -u root -p
+```
+
+Kalau prompt password muncul dan belum pernah diisi, tekan Enter.
+
+```sql
+CREATE USER 'pterodactyl'@'127.0.0.1' IDENTIFIED BY 'GANTI_PASSWORD_KUAT';
+CREATE DATABASE panel;
+GRANT ALL PRIVILEGES ON panel.* TO 'pterodactyl'@'127.0.0.1' WITH GRANT OPTION;
+exit
+```
+
+---
+
+## 4. Konfigurasi Panel
+
+```bash
+cd /var/www/pterodactyl
+cp .env.example .env
+COMPOSER_ALLOW_SUPERUSER=1 composer install --no-dev --optimize-autoloader
+php artisan key:generate --force
+```
+
+Simpan `APP_KEY`. Tanpa kunci ini data terenkripsi tidak bisa dipulihkan:
+
+```bash
+grep APP_KEY .env
+```
+
+Isi konfigurasi:
+
+```bash
+php artisan p:environment:setup
+```
+
+Jawaban yang dipakai:
+
+- App URL: `https://panel.domainanda.com`
+- Timezone: `Asia/Jakarta`
+- Session driver: `redis`
+- Cache driver: `redis`
+- Redis host: `127.0.0.1`, port `6379`
+
+```bash
+php artisan p:environment:database
+```
+
+- Host: `127.0.0.1`
+- Port: `3306`
+- Nama database: `panel`
+- User: `pterodactyl`
+- Password: sama dengan langkah 3
+
+```bash
+php artisan p:environment:mail
+```
+
+Isi SMTP kalau perlu email. Kalau tidak, pilih `mail`.
+
+Buat tabel dan data awal:
+
+```bash
+php artisan migrate --seed --force
+```
+
+Buat akun admin panel:
+
+```bash
+php artisan p:user:make
+```
+
+Atur izin file:
+
+```bash
+chown -R www-data:www-data /var/www/pterodactyl/*
+```
+
+---
+
+## 5. Nginx dan HTTPS
+
+Hapus situs default, lalu buat `/etc/nginx/sites-available/pterodactyl.conf`:
+
+```nginx
+server {
+    listen 80;
+    server_name panel.domainanda.com;
+    root /var/www/pterodactyl/public;
+    index index.php;
+
+    client_max_body_size 100m;
+    client_body_timeout 120s;
+    sendfile off;
+
+    location / {
+        try_files $uri $uri/ /index.php?$query_string;
+    }
+
+    location ~ \.php$ {
+        fastcgi_split_path_info ^(.+\.php)(/.+)$;
+        fastcgi_pass unix:/run/php/php8.3-fpm.sock;
+        fastcgi_index index.php;
+        include fastcgi_params;
+        fastcgi_param PHP_VALUE "upload_max_filesize = 100M \n post_max_size=100M";
+        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+        fastcgi_param HTTP_PROXY "";
+        fastcgi_intercept_errors off;
+        fastcgi_read_timeout 300;
+    }
+
+    location ~ /\.ht {
+        deny all;
+    }
+}
+```
+
+Aktifkan lalu pasang sertifikat:
+
+```bash
+rm -f /etc/nginx/sites-enabled/default
+ln -s /etc/nginx/sites-available/pterodactyl.conf /etc/nginx/sites-enabled/
+nginx -t && systemctl reload nginx
+certbot --nginx -d panel.domainanda.com
+```
+
+Buka `https://panel.domainanda.com`. Halaman login harus muncul.
+
+---
+
+## 6. Cron dan queue worker
+
+```bash
+crontab -e
+```
+
+Tambahkan:
+
+```cron
+* * * * * php /var/www/pterodactyl/artisan schedule:run >> /dev/null 2>&1
+```
+
+Buat `/etc/systemd/system/pteroq.service`:
+
+```ini
+[Unit]
+Description=Pterodactyl Queue Worker
+After=redis-server.service
+
+[Service]
+User=www-data
+Group=www-data
+Restart=always
+ExecStart=/usr/bin/php /var/www/pterodactyl/artisan queue:work --queue=high,standard,low --sleep=3 --tries=3
+StartLimitInterval=180
+StartLimitBurst=30
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Jalankan:
+
+```bash
+systemctl enable --now redis-server
+systemctl daemon-reload
+systemctl enable --now pteroq
+systemctl status pteroq --no-pager
+```
+
+---
+
+## 7. Pasang Wings
+
+```bash
+curl -sSL https://get.docker.com/ | CHANNEL=stable bash
+systemctl enable --now docker
+docker info | grep -i "server version"
+```
+
+Unduh Wings:
+
+```bash
+mkdir -p /etc/pterodactyl
+curl -L -o /usr/local/bin/wings "https://github.com/pterodactyl/wings/releases/latest/download/wings_linux_amd64"
+chmod u+x /usr/local/bin/wings
+wings --version
+```
+
+Kalau VPS memakai ARM, ganti `amd64` menjadi `arm64`.
+
+---
+
+## 8. Buat node di Panel
+
+1. Login panel sebagai admin.
+2. Buka **Admin → Nodes → Create New**.
+3. Isi:
+   - Name: `node-1`
+   - FQDN: `node.domainanda.com`
+   - Port: `8080`
+   - Daemon Server File Directory: `/var/lib/pterodactyl/volumes`
+   - Memory: sesuai RAM VPS (misal `2048` MB)
+   - Disk: `20000` MB
+4. Simpan.
+5. Buka tab **Configuration**. Salin isi blok konfigurasi ke `/etc/pterodactyl/config.yml`.
+
+   Cara cepat: tekan **Generate Token**, salin perintah `bash ...` yang muncul, lalu jalankan di VPS. Perintah itu membuat `config.yml` dan sertifikat Wings.
+
+6. Buka tab **Allocation**, tambahkan IP VPS dan port yang akan dipakai server.
+
+   Cari IP dengan:
+
+```bash
+hostname -I | awk '{print $1}'
+```
+
+   Jangan pakai `127.0.0.1`.
+
+7. Di tab **Configuration**, pastikan SSL aktif. Kalau sertifikat belum ada, buat dulu:
+
+```bash
+certbot certonly --nginx -d node.domainanda.com
+```
+
+   Lalu di `config.yml`:
+
+```yaml
+api:
+  host: 0.0.0.0
+  port: 8080
+  ssl:
+    enabled: true
+    cert: /etc/letsencrypt/live/node.domainanda.com/fullchain.pem
+    key: /etc/letsencrypt/live/node.domainanda.com/privkey.pem
+```
+
+Uji Wings:
+
+```bash
+wings --debug
+```
+
+Tunggu sampai muncul pesan bahwa Wings siap, lalu `Ctrl+C`.
+
+Jadikan service `/etc/systemd/system/wings.service`:
+
+```ini
+[Unit]
+Description=Pterodactyl Wings Daemon
+After=docker.service
+Requires=docker.service
+PartOf=docker.service
+
+[Service]
+User=root
+WorkingDirectory=/etc/pterodactyl
+LimitNOFILE=4096
+PIDFile=/var/run/wings/daemon.pid
+ExecStart=/usr/local/bin/wings
+Restart=on-failure
+StartLimitInterval=180
+StartLimitBurst=30
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+systemctl daemon-reload
+systemctl enable --now wings
+systemctl status wings --no-pager
+```
+
+Buka port firewall:
+
+```bash
+ufw allow 22/tcp
+ufw allow 80/tcp
+ufw allow 443/tcp
+ufw allow 8080/tcp
+ufw enable
+```
+
+Kalau server bot nanti memakai port lain, buka juga port itu.
+
+Buka **Admin → Nodes**, status node harus hijau.
+
+---
+
+## 9. Import egg bot
+
+File egg ada di repo: `deploy/egg-penelssmstore-pterodactyl.json`.
+
+1. Buka **Admin → Nests**.
+2. Pilih nest (misal **Software**), tekan **Import Egg**.
+3. Unggah `deploy/egg-penelssmstore-pterodactyl.json`.
+4. Simpan.
+
+Catatan: file ini harus ada di komputer Anda. Unduh dari repo GitHub, atau minta admin repo meng-commit file itu.
+
+---
+
+## 10. Buat server bot
+
+1. **Admin → Servers → Create New**.
+2. Isi:
+   - Name: `PENELSSMSTORE`
+   - Owner: akun Anda
+   - Egg: `PENELSSMSTORE - Bot Telegram SMM Panel`
+   - Docker image: `Python 3.12`
+   - Startup command: biarkan bawaan egg
+   - Allocation: satu port bebas
+   - Memory: `512` MB, Disk: `2000` MB sudah cukup
+3. Tekan **Create Server**.
+
+---
+
+## 11. Isi variabel Startup
+
+Buka server → tab **Startup**. Isi:
+
+| Variabel | Nilai |
+|---|---|
+| Bot Token | token dari @BotFather |
+| Admin Telegram ID | ID Telegram Anda |
+| Nama Toko | nama toko Anda |
+| Zona Waktu | `Asia/Jakarta` |
+| URL Repository | `https://github.com/bulekecemen/panelssm_bot.git` |
+| Branch Repository | `main` |
+| File Utama | `main.py` |
+| Auto Update | `1` (bot menarik kode baru setiap start) |
+| Upload Manual | `0` |
+
+Simpan.
+
+---
+
+## 12. Jalankan bot
+
+1. Tekan **Start**.
+2. Buka tab **Console**.
+3. Tunggu proses selesai: panel memasang `git`, meng-clone repo, lalu memasang dependensi ke folder `deps/`.
+4. Tanda berhasil: console menampilkan `Memulai polling Telegram…`.
+
+Lalu di Telegram:
+
+1. Kirim `/start` ke bot Anda.
+2. Kirim `/admin` untuk membuka panel admin bot.
+3. Di panel admin, isi:
+   - **API SMM**: URL dan API key provider.
+   - **Metode Pembayaran**: transfer bank, QRIS, atau ZANNPAY.
+   - **Rekening & Mutasi**: nama bank, nomor, pemilik.
+   - **Pengaturan Bot**: nama toko, banner, animasi.
+4. Uji dengan satu pesanan kecil.
+
+Bot tidak butuh domain. Cukup koneksi keluar ke internet.
+
+---
+
+## 13. Kalau ada masalah
+
+| Gejala | Penyebab dan solusi |
+|---|---|
+| Panel error 502 | PHP-FPM mati. Jalankan `systemctl restart php8.3-fpm`. Cek `php8.3-fpm.sock` ada di `/run/php/`. |
+| Panel tampil tanpa CSS | `APP_URL` salah. Perbaiki di `.env`, lalu `php artisan config:clear`. |
+| Node merah / Wings offline | Wings mati atau sertifikat salah. Jalankan `wings --debug` dan baca error. |
+| Bot tidak membalas | Token salah, atau ada dua bot dengan token sama. Cek console: `Conflict: terminated by other getUpdates`. Hentikan instance lain. |
+| Bot mati setelah restart | Pastikan server tetap hidup setelah restart VPS. Cek status server di panel. |
+| Struk gagal / error Pillow | Tekan **Reinstall Server**, atau hapus folder `deps/` lalu **Start**. |
+| Database hilang setelah reinstall | Jangan hapus folder `data/`. Backup rutin lewat menu admin bot. |
+
+Perintah berguna:
+
+```bash
+journalctl -u wings -f                 # log Wings
+journalctl -u pteroq -f                # log queue panel
+tail -f /var/log/nginx/pterodactyl.app-error.log
+```
+
+---
+
+## 14. Keamanan
+
+- Jangan bagikan `APP_KEY`, token bot, atau isi `.env`.
+- Pakai password panjang untuk akun panel dan database.
+- Aktifkan 2FA di akun panel.
+- Backup database panel: `mysqldump -u root -p panel > panel.sql`.
+- Backup data bot: folder `data/`, `logs/`, `backups/` di server bot.
+
+---
+
+## Rujukan resmi
+
+- Panel: https://docs.pterodactyl.io/v1/panel/getting-started
+- Web server: https://docs.pterodactyl.io/v1/panel/webserver-configuration
+- Wings: https://docs.pterodactyl.io/v1/wings/installing
+- Rilis panel: https://github.com/pterodactyl/panel/releases
+
+Panduan ini disusun dari dokumentasi resmi Pterodactyl dan kode proyek ini. Langkahnya belum diuji di VPS Anda.
