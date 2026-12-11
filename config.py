@@ -184,6 +184,9 @@ BACKUP_INTERVAL_HOURS: int = _env_int("BACKUP_INTERVAL_HOURS", 24)
 
 # Batas jumlah backup yang disimpan agar disk tidak penuh.
 BACKUP_KEEP: int = _env_int("BACKUP_KEEP", 14)
+# Kirim file backup ke chat pribadi admin (ADMIN_IDS) setiap backup otomatis.
+# 0 = hanya simpan di folder backups/.
+BACKUP_SEND_TO_ADMIN: bool = _clean(os.getenv("BACKUP_SEND_TO_ADMIN"), "1") == "1"
 
 
 def is_admin(telegram_id: "int | None") -> bool:

@@ -161,6 +161,16 @@
             "field_type": "text"
         },
         {
+            "name": "Kirim Backup ke Admin",
+            "description": "1 = file backup dikirim ke chat pribadi admin (Admin Telegram ID). 0 = hanya disimpan di folder backups/.",
+            "env_variable": "BACKUP_SEND_TO_ADMIN",
+            "default_value": "1",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|boolean",
+            "field_type": "text"
+        },
+        {
             "name": "URL Repository",
             "description": "Repo git yang di-clone saat instalasi.",
             "env_variable": "GIT_ADDRESS",

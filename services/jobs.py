@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import html
 import logging
 
 from telegram.ext import ContextTypes
 
-from config import BACKUP_INTERVAL_HOURS
+from config import ADMIN_IDS, BACKUP_INTERVAL_HOURS, BACKUP_SEND_TO_ADMIN
 from services import (
     chatlog,
     mutations,
@@ -151,6 +152,70 @@ async def cleanup_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         logger.exception("Job pembersihan riwayat chat gagal.")
 
 
+# Batas unggah dokumen lewat Bot API adalah 50 MB; sisakan ruang aman.
+TELEGRAM_DOC_LIMIT = 45 * 1024 * 1024
+
+
+def _human_size(size: int) -> str:
+    value = float(size)
+    for unit in ("B", "KB", "MB", "GB"):
+        if value < 1024 or unit == "GB":
+            return f"{value:.1f} {unit}" if unit != "B" else f"{int(value)} B"
+        value /= 1024
+    return f"{value:.1f} GB"
+
+
+async def _send_backup_to_admins(context: ContextTypes.DEFAULT_TYPE, path) -> None:
+    """Kirim file backup ke chat pribadi setiap admin.
+
+    Backup tetap tersimpan di folder ``backups/``. Bila file lebih besar dari
+    batas Telegram, admin hanya diberi tahu agar mengambil file dari server.
+    """
+
+    try:
+        size = path.stat().st_size
+    except OSError:
+        logger.warning("File backup %s tidak dapat dibaca.", path)
+        return
+
+    if size > TELEGRAM_DOC_LIMIT:
+        text = (
+            "💾 <b>Backup otomatis selesai</b>\n\n"
+            f"File: <code>{html.escape(path.name)}</code>\n"
+            f"Ukuran: {_human_size(size)} (terlalu besar untuk dikirim ke Telegram)\n"
+            "Ambil file dari folder <code>backups/</code> di server."
+        )
+        for admin_id in ADMIN_IDS:
+            try:
+                await context.bot.send_message(
+                    chat_id=admin_id, text=text, parse_mode="HTML"
+                )
+            except Exception:  # noqa: BLE001
+                logger.warning("Gagal memberi tahu admin %s soal backup.", admin_id)
+        return
+
+    caption = (
+        "💾 <b>Backup otomatis</b>\n\n"
+        f"File: <code>{html.escape(path.name)}</code>\n"
+        f"Ukuran: {_human_size(size)}\n"
+        f"Waktu: {utc_iso()}"
+    )
+    for admin_id in ADMIN_IDS:
+        try:
+            with open(path, "rb") as handle:
+                await context.bot.send_document(
+                    chat_id=admin_id,
+                    document=handle,
+                    filename=path.name,
+                    caption=caption,
+                    parse_mode="HTML",
+                )
+        except Exception:  # noqa: BLE001 - satu admin gagal, lanjut admin lain
+            logger.warning(
+                "Gagal mengirim backup ke admin %s.", admin_id, exc_info=True
+            )
+
+
 async def backup_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     db = context.application.bot_data["db"]
     try:
@@ -158,6 +223,10 @@ async def backup_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         logger.info("Backup otomatis selesai: %s (%s)", destination.name, utc_iso())
     except Exception:  # noqa: BLE001
         logger.exception("Backup otomatis gagal.")
+        return
+
+    if BACKUP_SEND_TO_ADMIN and ADMIN_IDS:
+        await _send_backup_to_admins(context, destination)
 
 
 def reschedule_status_sync(application, seconds: int) -> None:

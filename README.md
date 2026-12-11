@@ -790,6 +790,7 @@ Tabel: `users`, `providers`, `categories`, `services`, `payment_methods`,
 - Bukti transfer disimpan sebagai `file_id` Telegram + referensi pesan, pengirim (`sender_id`), nominal, dan waktu; gambar tetap tersedia di chat dan bisa dibuka kembali dari detail pesanan.
 - Struk disimpan di `receipts` (satu baris per transaksi) beserta `file_id` hasil kiriman agar bisa dikirim ulang dari riwayat.
 - **Backup otomatis** setiap `BACKUP_INTERVAL_HOURS` ke `backups/`, menyimpan `BACKUP_KEEP` file terakhir.
+- **Backup dikirim ke chat pribadi admin**: dengan `BACKUP_SEND_TO_ADMIN=1` (bawaan), file `.db` dikirim ke setiap ID di `ADMIN_IDS` setelah backup otomatis. File di atas 45 MB tidak dikirim (batas Bot API 50 MB); admin hanya menerima pemberitahuan agar mengambil file dari `backups/`. Set `BACKUP_SEND_TO_ADMIN=0` untuk mematikan.
 - **Backup manual**: Menu Admin → 💾.
 - **Restore**:
 
