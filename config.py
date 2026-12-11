@@ -60,8 +60,77 @@ STORE_CHANNEL_URL: str = _clean(os.getenv("STORE_CHANNEL_URL"))
 TESTIMONI_CHANNEL_ID: str = _clean(os.getenv("TESTIMONI_CHANNEL_ID"))
 TESTIMONI_CHANNEL_URL: str = _clean(os.getenv("TESTIMONI_CHANNEL_URL"))
 
-# Versi bot yang tampil di menu Info Bot.
-APP_VERSION: str = _clean(os.getenv("APP_VERSION"), "1.0.0")
+# Versi bot yang tampil di menu Info Bot dan log startup. Nilai dibaca dari
+# variabel APP_VERSION di tab Startup panel, jadi bisa diubah tanpa edit kode.
+APP_VERSION: str = _clean(os.getenv("APP_VERSION"), "1.1.0")
+
+
+def _read_git_commit() -> str:
+    """Baca hash commit singkat dari folder ``.git`` tanpa memanggil git.
+
+    Kosong bila kode diunggah manual (tanpa ``.git``). Nilai dari variabel
+    ``GIT_COMMIT`` dipakai lebih dulu bila diisi.
+    """
+
+    value = _clean(os.getenv("GIT_COMMIT"))
+    if value:
+        return value[:7].lower()
+
+    git_dir = BASE_DIR / ".git"
+    try:
+        if git_dir.is_file():
+            content = git_dir.read_text(encoding="utf-8").strip()
+            if not content.startswith("gitdir:"):
+                return ""
+            target = Path(content.split(":", 1)[1].strip())
+            git_dir = target if target.is_absolute() else (BASE_DIR / target).resolve()
+        head = (git_dir / "HEAD").read_text(encoding="utf-8").strip()
+        # Worktree memakai folder ref bersama yang ditulis di berkas commondir.
+        dirs = [git_dir]
+        try:
+            common = (git_dir / "commondir").read_text(encoding="utf-8").strip()
+            common_dir = (git_dir / common).resolve()
+            if common_dir != git_dir:
+                dirs.append(common_dir)
+        except OSError:
+            pass
+        if head.startswith("ref:"):
+            ref = head.split(":", 1)[1].strip()
+            head = ""
+            for base in dirs:
+                try:
+                    head = (base / ref).read_text(encoding="utf-8").strip()
+                    break
+                except OSError:
+                    continue
+            if not head:
+                for base in dirs:
+                    try:
+                        packed = (base / "packed-refs").read_text(encoding="utf-8")
+                    except OSError:
+                        continue
+                    for line in packed.splitlines():
+                        parts = line.split(maxsplit=1)
+                        if len(parts) == 2 and parts[1].strip() == ref:
+                            head = parts[0]
+                            break
+                    if head:
+                        break
+    except OSError:
+        return ""
+    head = head.lower()
+    if len(head) < 7 or any(ch not in "0123456789abcdef" for ch in head):
+        return ""
+    return head[:7]
+
+
+GIT_COMMIT: str = _read_git_commit()
+
+
+def version_text() -> str:
+    """Teks versi untuk Info Bot dan log: ``1.1.0 (2d6da86)``."""
+
+    return f"{APP_VERSION} ({GIT_COMMIT})" if GIT_COMMIT else APP_VERSION
 
 def _resolve_path(raw: "str | None", default: str) -> Path:
     path = Path(_clean(raw, default)).expanduser()

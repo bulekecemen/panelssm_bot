@@ -1414,8 +1414,11 @@ ANIM_CELEBRATION_STICKER=
 ### 25.3 Menu Info Bot
 
 - Tombol **ℹ️ Info Bot** di menu utama (`m:info`) menampilkan tabel dua kolom
-  dalam `<pre>`: Owner, Versi, Status bot, Total pengguna, Total pesanan,
+  dalam `<pre>`: Owner, Versi, Commit, Status bot, Total pengguna, Total pesanan,
   Pesanan lunas, Total transaksi, Channel toko, Status akses.
+- Baris **Versi** memakai `APP_VERSION` (variabel tab Startup). Baris **Commit**
+  adalah hash git singkat yang dibaca dari folder `.git`; `tidak diketahui`
+  berarti kode diunggah manual tanpa `.git` (isi `GIT_COMMIT` untuk mengatasinya).
 - Semua angka dari database (`services/info.py`); tidak ada angka statis.
 - Tombol **🔄 REFRESH INFORMASI** mengambil data baru di pesan yang sama.
 - Data dimuat dengan pesan sementara `⏳ Mohon tunggu...` (`helpers.loading`)
@@ -1444,7 +1447,17 @@ Atur di **Menu Admin → Pengaturan Bot**:
   akses.
 - ID pengguna diambil dari `effective_user.id`, bukan dari `callback_data`.
 
-### 25.5 Uji manual
+### 25.5 Memastikan versi yang jalan
+
+- Saat start, log menulis `Versi bot: 1.1.0 (2d6da86)`. Di panel, baris ini ada
+  di **Console** dan `logs/bot.log`.
+- Bandingkan hash dengan commit terbaru di GitHub (`git log --oneline -1`).
+  Hash berbeda = kode di server belum diperbarui.
+- Menu **ℹ️ Info Bot** menampilkan angka yang sama di baris Versi dan Commit.
+- `APP_VERSION` diisi dari variabel tab Startup. Naikkan nilainya saat rilis
+  baru. Hash commit tidak perlu diisi; bot membacanya dari `.git`.
+
+### 25.6 Uji manual
 
 1. Pilih layanan, kirim target, tekan ➕ dua kali → jumlah naik 200 dan total
    berubah. Tekan ➖ sampai batas minimum → berhenti di `min_order`.

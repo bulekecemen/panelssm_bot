@@ -61,6 +61,16 @@
             "field_type": "text"
         },
         {
+            "name": "Versi Bot",
+            "description": "Versi yang tampil di menu Info Bot dan log startup. Naikkan saat rilis baru, contoh 1.1.0. Hash commit dibaca otomatis dari folder .git.",
+            "env_variable": "APP_VERSION",
+            "default_value": "1.1.0",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string",
+            "field_type": "text"
+        },
+        {
             "name": "Zona Waktu",
             "description": "Zona waktu untuk tampilan tanggal, contoh Asia/Jakarta.",
             "env_variable": "TIMEZONE",

@@ -29,6 +29,7 @@ from config import (
     BOT_TOKEN,
     WEBHOOK_URL,
     ensure_directories,
+    version_text,
 )
 from admin import admin_entry, cb_admin
 from database import open_database
@@ -312,6 +313,7 @@ def _start_pay_webhook(listen: str, port: int, telegram_port: "int | None") -> N
 def main() -> None:
     ensure_directories()
     setup_logging()
+    logger.info("Versi bot: %s", version_text())
 
     if not BOT_TOKEN:
         logger.critical(

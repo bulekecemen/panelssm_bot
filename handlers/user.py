@@ -13,7 +13,14 @@ from telegram.constants import ParseMode
 from telegram.error import BadRequest, RetryAfter
 from telegram.ext import ContextTypes
 
-from config import ADMIN_IDS, APP_VERSION, BASE_DIR, MENU_BANNER, is_admin
+from config import (
+    ADMIN_IDS,
+    APP_VERSION,
+    BASE_DIR,
+    GIT_COMMIT,
+    MENU_BANNER,
+    is_admin,
+)
 from database import Database
 from keyboards import admin_kb, menus
 from services import (
@@ -332,7 +339,7 @@ async def _show_bot_info(
         user = await upsert_user(db, update.effective_user)
         state = await _force_state(context, settings, int(user["telegram_id"]))
         rows = await info.snapshot(
-            db, user, settings, _access_label(state), APP_VERSION
+            db, user, settings, _access_label(state), APP_VERSION, GIT_COMMIT
         )
     except Exception:  # noqa: BLE001 - tampilkan pesan gagal, bukan layar kosong
         logger.exception("Gagal memuat menu Info Bot.")

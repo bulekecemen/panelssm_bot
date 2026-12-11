@@ -78,6 +78,7 @@ async def snapshot(
     settings: Mapping[str, Any],
     access_label: str,
     version: str,
+    commit: str = "",
     online: bool = True,
 ) -> "list[tuple[str, str]]":
     """Baris tabel dari database. Angka kosong tampil sebagai ``0``/``-``."""
@@ -112,6 +113,7 @@ async def snapshot(
     return [
         ("Owner", owner),
         ("Versi", version or "-"),
+        ("Commit", commit or "tidak diketahui"),
         ("Status bot", "✔ Online" if online else "✖ Offline"),
         ("Total pengguna", f"{total_users:,}".replace(",", ".")),
         ("Total pesanan", f"{total_orders:,}".replace(",", ".")),

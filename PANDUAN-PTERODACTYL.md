@@ -448,6 +448,7 @@ Buka server → tab **Startup**. Isi:
 | Bot Token | token dari @BotFather |
 | Admin Telegram ID | ID Telegram Anda |
 | Nama Toko | nama toko Anda |
+| Versi Bot | `1.1.0` (naikkan saat rilis baru) |
 | Zona Waktu | `Asia/Jakarta` |
 | URL Repository | `https://github.com/bulekecemen/panelssm_bot.git` |
 | Branch Repository | `main` |
@@ -464,7 +465,8 @@ Simpan.
 1. Tekan **Start**.
 2. Buka tab **Console**.
 3. Tunggu proses selesai: panel memasang `git`, meng-clone repo, lalu memasang dependensi ke folder `deps/`.
-4. Tanda berhasil: console menampilkan `Memulai polling Telegram…`.
+4. Tanda berhasil: console menampilkan `Versi bot: 1.1.0 (hash)` lalu
+   `Memulai polling Telegram…`. Bandingkan hash dengan commit terbaru di GitHub.
 
 Lalu di Telegram:
 
