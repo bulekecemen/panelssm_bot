@@ -22,7 +22,8 @@ Waktu pengerjaan: sekitar 30–60 menit.
 ## 0. Yang harus disiapkan
 
 - VPS **Ubuntu 22.04 atau 24.04**, akses `root` (atau `sudo`).
-- Minimal **2 GB RAM** dan **20 GB disk**. Bot butuh sedikit, tetapi Wings dan Docker memakai RAM.
+- Minimal **2 GB RAM** dan **20 GB disk**. Bot butuh sedikit, tetapi Wings dan Docker memakai RAM. **4 GB RAM** lebih aman kalau server lain akan ditambah.
+- Paket VPS yang dipilih adalah **VPS hosting** (akses root penuh), bukan **Game Panel**. Game Panel adalah panel siap pakai milik provider, jadi Anda tidak bisa memasang Pterodactyl sendiri di dalamnya.
 - Domain dengan 2 subdomain (panel dan node).
 - Token bot dari [@BotFather](https://t.me/BotFather).
 - ID Telegram admin (bisa dilihat dari command `/id` setelah bot jalan).
@@ -33,6 +34,42 @@ systemd-detect-virt
 ```
 
 Kalau hasilnya `openvz` atau `lxc`, minta provider mengaktifkan Docker, atau ganti VPS.
+
+---
+
+## 0.1 Instal cepat (satu baris)
+
+Bagian ini memasang panel **dan** Wings otomatis. Skrip ini buatan komunitas, bukan tim Pterodactyl resmi, tetapi aktif dirawat dan banyak dipakai. Dengan satu perintah, skrip memasang PHP 8.3, MariaDB, nginx, Redis, Docker, panel, dan Wings.
+
+Syarat:
+
+- VPS **baru** (belum ada nginx, PHP, atau MySQL lain).
+- Debian 12/13 atau Ubuntu 22.04/24.04, akses `root`.
+- Domain panel sudah diarahkan ke IP VPS.
+- Port **80** dan **443** terbuka (port 80 dipakai untuk membuat SSL).
+
+Jalankan:
+
+```bash
+bash <(curl -s https://pterodactyl-installer.se)
+```
+
+Urutan pilihan:
+
+1. Pilih **Install both [0] and [1] on the same machine (wings script runs after panel)**.
+2. Isi domain panel, misal `panel.domainanda.com`.
+3. Setujui pembuatan SSL Let's Encrypt (pilih **yes**).
+4. Isi email dan password admin panel. Catat keduanya.
+5. Isi password database, atau biarkan skrip membuat sendiri.
+6. Tunggu proses selesai. Skrip mencatat log di `/var/log/pterodactyl-installer.log`.
+
+Setelah skrip selesai, lanjut ke bagian **8. Buat node di Panel** untuk menghubungkan Wings, lalu bagian **9** dan seterusnya untuk memasang bot.
+
+Kalau ada yang salah, jalankan perintah yang sama lagi dan pilih menu **Uninstall**.
+
+Sumber dan status versi skrip: <https://github.com/pterodactyl-installer/pterodactyl-installer>
+
+Bagian 1 sampai 7 di bawah adalah cara manual. Pakai cara manual kalau ingin mengatur setiap langkah sendiri, atau kalau instal cepat gagal.
 
 ---
 
