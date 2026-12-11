@@ -511,6 +511,13 @@ DEFAULT_SETTINGS = {
         "Status: ✅ LUNAS\n"
         "Waktu: {date}"
     ),
+    # Syarat bergabung ke Channel Store & Channel Testimoni sebelum membeli.
+    # ID dipakai untuk memeriksa keanggotaan, URL untuk tombol bergabung.
+    "force_join_enabled": "0",
+    "store_channel_id": "",
+    "store_channel_url": "",
+    "testimoni_channel_id": "",
+    "testimoni_channel_url": "",
 }
 
 

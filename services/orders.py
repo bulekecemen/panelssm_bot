@@ -196,6 +196,11 @@ async def create_order(
 
     unit_price = pricing.service_unit_price(service, settings)
     total = pricing.order_total(unit_price, quantity)
+    if pricing.below_minimum(total):
+        raise ValueError(
+            f"Total pesanan di bawah batas minimum "
+            f"Rp{pricing.MIN_ORDER_TOTAL:,}.".replace(",", ".")
+        )
     cost = pricing.provider_cost(service["provider_rate"], quantity)
     timeout_minutes = mutations.expire_minutes(settings)
     bank = mutations.bank_config(settings)

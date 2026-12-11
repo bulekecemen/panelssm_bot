@@ -614,6 +614,37 @@ def settings_menu() -> InlineKeyboardMarkup:
                 )
             ],
             [btn("📖 Panduan Pembelian", "adm:set:k:guide_text", style="primary")],
+            [
+                btn(
+                    "🔒 Wajib Join (1/0)",
+                    "adm:set:k:force_join_enabled",
+                    style="primary",
+                ),
+                btn(
+                    "📢 Channel Store",
+                    "adm:set:k:store_channel_id",
+                    style="primary",
+                ),
+            ],
+            [
+                btn(
+                    "⭐ Channel Testimoni",
+                    "adm:set:k:testimoni_channel_id",
+                    style="primary",
+                )
+            ],
+            [
+                btn(
+                    "🔗 URL Store",
+                    "adm:set:k:store_channel_url",
+                    style="primary",
+                ),
+                btn(
+                    "🔗 URL Testimoni",
+                    "adm:set:k:testimoni_channel_url",
+                    style="primary",
+                ),
+            ],
             [btn("⚙️ Nokos", "adm:nks:set", style="primary")],
             [btn("⚙️ Pengaturan Payment Gateway", "adm:pk", style="primary")],
             [btn("💠 Pengaturan ZANNPAY", "adm:znp", style="primary")],

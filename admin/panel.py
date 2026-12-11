@@ -21,6 +21,7 @@ from keyboards import admin_kb
 from services import (
     animations as animations_service,
     catalog,
+    forcejoin,
     history as history_service,
     jobs as jobs_service,
     mutations as mutations_service,
@@ -101,6 +102,24 @@ SETTING_HINTS = {
     "notice_autodelete_seconds": (
         "Kirim lama tampil pesan sementara dalam detik (0 = jangan hapus "
         "otomatis, 5 - 600)."
+    ),
+    "force_join_enabled": (
+        "Kirim 1 untuk mewajibkan bergabung ke channel sebelum membeli, "
+        "atau 0 untuk mematikan syarat ini."
+    ),
+    "store_channel_id": (
+        "Kirim ID atau username Channel Store. Contoh: -1001234567890 "
+        "atau @toko_akszyn. Bot harus menjadi admin channel."
+    ),
+    "store_channel_url": (
+        "Kirim tautan Channel Store, contoh https://t.me/toko_akszyn."
+    ),
+    "testimoni_channel_id": (
+        "Kirim ID atau username Channel Testimoni. Contoh: -1009876543210 "
+        "atau @testi_akszyn. Bot harus menjadi admin channel."
+    ),
+    "testimoni_channel_url": (
+        "Kirim tautan Channel Testimoni, contoh https://t.me/testi_akszyn."
     ),
 }
 
@@ -1538,7 +1557,10 @@ async def _show_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         f"{helpers.auto_delete_seconds(settings) or 'Mati'}"
         f"{' detik' if helpers.auto_delete_seconds(settings) else ''}</b>\n"
         f"🎬 Animasi: <b>"
-        f"{'Aktif' if animations_service.is_enabled(settings) else 'Mati'}</b>\n\n"
+        f"{'Aktif' if animations_service.is_enabled(settings) else 'Mati'}</b>\n"
+        f"🔒 Wajib Join Channel: <b>"
+        f"{'Aktif' if forcejoin.is_enabled(settings) else 'Mati'}</b>\n"
+        f"📢 Channel wajib: <b>{len(forcejoin.channels(settings))} channel</b>\n\n"
         f"📝 Info Toko:\n<pre>{esc(helpers.clip(settings.get('store_info'), 400))}</pre>\n\n"
         f"📖 Panduan:\n<pre>{esc(helpers.clip(settings.get('guide_text'), 500))}</pre>"
     )
@@ -3263,6 +3285,23 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                 jobs_service.reschedule_status_sync(context.application, value)
             except Exception:  # noqa: BLE001 - job queue opsional
                 logger.warning("Gagal menjadwalkan ulang sinkronisasi.", exc_info=True)
+        elif key == "force_join_enabled":
+            if text not in ("0", "1"):
+                await fail("Kirim 1 untuk aktif atau 0 untuk mati.")
+                return True
+            await db.set_setting(key, text)
+        elif key in ("store_channel_id", "testimoni_channel_id"):
+            value = forcejoin.parse_chat_id(text)
+            if value is None:
+                await fail("ID channel harus -100… atau @username (4 - 32 karakter).")
+                return True
+            await db.set_setting(key, value)
+        elif key in ("store_channel_url", "testimoni_channel_url"):
+            value = forcejoin.parse_channel_url(text)
+            if value is None:
+                await fail("Tautan harus https://t.me/namachannel.")
+                return True
+            await db.set_setting(key, value)
         else:
             limit = {
                 "bot_name": 60,

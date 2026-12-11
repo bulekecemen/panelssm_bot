@@ -53,6 +53,16 @@ RECEIPT_WATERMARK: str = _clean(os.getenv("RECEIPT_WATERMARK"), "@ownerakszyn")
 # belum diatur dari Menu Admin → Pengaturan Channel Telegram.
 CHANNEL_ID: str = _clean(os.getenv("CHANNEL_ID"))
 
+# Syarat bergabung (Force Join). Nilai ini hanya cadangan: pengaturan dari
+# Menu Admin → Pengaturan Bot selalu dipakai lebih dulu.
+STORE_CHANNEL_ID: str = _clean(os.getenv("STORE_CHANNEL_ID"))
+STORE_CHANNEL_URL: str = _clean(os.getenv("STORE_CHANNEL_URL"))
+TESTIMONI_CHANNEL_ID: str = _clean(os.getenv("TESTIMONI_CHANNEL_ID"))
+TESTIMONI_CHANNEL_URL: str = _clean(os.getenv("TESTIMONI_CHANNEL_URL"))
+
+# Versi bot yang tampil di menu Info Bot.
+APP_VERSION: str = _clean(os.getenv("APP_VERSION"), "1.0.0")
+
 def _resolve_path(raw: "str | None", default: str) -> Path:
     path = Path(_clean(raw, default)).expanduser()
     if not path.is_absolute():

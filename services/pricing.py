@@ -16,6 +16,15 @@ ZERO = Decimal("0")
 ONE = Decimal("1")
 THOUSAND = Decimal("1000")
 
+# Nominal transaksi terkecil yang boleh diteruskan ke pembayaran/invoice.
+MIN_ORDER_TOTAL = 1000
+
+
+def below_minimum(total: Any) -> bool:
+    """True bila total pesanan di bawah batas minimum pembayaran."""
+
+    return int(to_decimal(total)) < MIN_ORDER_TOTAL
+
 
 def _first(*values: Any) -> Any:
     for value in values:

@@ -1383,3 +1383,73 @@ ANIM_CELEBRATION_STICKER=
    confetti tidak muncul dua kali.
 5. Tolak pembayaran → GIF `failed`.
 6. Selesaikan pesanan → confetti “PESANAN SELESAI”.
+
+## 25. Jumlah ➖/➕, Timer per Detik, Info Bot & Wajib Join Channel
+
+### 25.1 Tombol jumlah & batas minimum
+
+- Tombol ➖/➕ menambah/mengurangi **100** unit. Layanan yang rentangnya
+  (maks − min) lebih kecil dari 100 memakai langkah 1 agar tidak melewati batas
+  layanan.
+- Angka di antara tombol hanya penampil (`m:qty_cur`). Jumlah asli disimpan di
+  sesi pengguna, dan harga selalu dihitung ulang dari data layanan di database.
+- Total di bawah **Rp1.000** ditolak di backend (`pricing.below_minimum`), baik
+  di layar jumlah, ringkasan, maupun `orders.create_order`. Invoice tidak dibuat
+  dan tidak ada permintaan ke gateway.
+- Tombol ➖ berhenti di `min_order`, tombol ➕ berhenti di `max_order`.
+
+### 25.2 Timer pembayaran per detik
+
+- `COUNTDOWN_STEP = 1`: satu pesan pembayaran yang sama diedit tiap detik
+  (`edit_message_text`/`edit_message_caption`), bukan pesan baru.
+- Sisa waktu dihitung dari `payment_deadline` di database, jadi tetap benar
+  setelah bot restart atau saat layar dibuka lagi.
+- Timer berhenti saat status pembayaran berubah, pesan hilang, atau waktu habis.
+- Saat waktu habis, baris waktu diganti `⌛ WAKTU PEMBAYARAN HABIS`. Status
+  pesanan tetap ditentukan job kedaluwarsa dan verifikasi gateway, bukan timer.
+
+### 25.3 Menu Info Bot
+
+- Tombol **ℹ️ Info Bot** di menu utama (`m:info`) menampilkan tabel dua kolom
+  dalam `<pre>`: Owner, Versi, Status bot, Total pengguna, Total pesanan,
+  Pesanan lunas, Total transaksi, Channel toko, Status akses.
+- Semua angka dari database (`services/info.py`); tidak ada angka statis.
+- Tombol **🔄 REFRESH INFORMASI** mengambil data baru di pesan yang sama.
+- Data dimuat dengan pesan sementara `⏳ Mohon tunggu...` (`helpers.loading`)
+  yang **diedit menjadi menu akhir** (`helpers.finish_loading`). Bila gagal,
+  pesan itu menjadi pemberitahuan error dengan tombol coba lagi.
+
+### 25.4 Wajib join Channel Store & Testimoni
+
+Atur di **Menu Admin → Pengaturan Bot**:
+
+| Pengaturan | Arti |
+|---|---|
+| `force_join_enabled` | `1` = wajib join, `0` = mati (bawaan) |
+| `store_channel_id` | ID (`-100…`) atau `@username` Channel Store |
+| `store_channel_url` | Tautan tombol gabung Channel Store |
+| `testimoni_channel_id` | ID atau `@username` Channel Testimoni |
+| `testimoni_channel_url` | Tautan tombol gabung Channel Testimoni |
+
+- Bot **harus menjadi admin** di kedua channel, jika tidak `get_chat_member`
+  gagal dan akses tetap ditutup.
+- Diperiksa saat membuka **Menu Layanan** (`m:buy`) dan saat menekan tombol
+  beli layanan (`buy:<id>`). Pemeriksaan selalu baru ke Telegram Bot API.
+- Tanpa join → layar 🔒 dengan tombol gabung, **🔄 CEK KEANGGOTAAN**, dan kembali.
+- Status `LEFT`/`KICKED`, ID salah, atau error jaringan **tidak pernah** membuka
+  akses.
+- ID pengguna diambil dari `effective_user.id`, bukan dari `callback_data`.
+
+### 25.5 Uji manual
+
+1. Pilih layanan, kirim target, tekan ➕ dua kali → jumlah naik 200 dan total
+   berubah. Tekan ➖ sampai batas minimum → berhenti di `min_order`.
+2. Pilih layanan murah sampai total < Rp1.000 → muncul peringatan, tidak ada
+   invoice, tidak ada tombol konfirmasi.
+3. Buat invoice → amati `⏳ Sisa waktu` berubah tiap detik di pesan yang sama.
+4. Tutup layar lalu buka **Cek Pesanan** → sisa waktu melanjutkan, bukan mulai
+   dari awal.
+5. Buka **ℹ️ Info Bot** → tabel rapi, tekan REFRESH → angka diperbarui.
+6. Aktifkan wajib join, isi kedua channel, lalu tekan **Menu Layanan** dengan
+   akun yang belum join → layar 🔒 muncul. Join, tekan **CEK KEANGGOTAAN** →
+   akses terbuka. Keluar dari channel, tekan Menu Layanan lagi → ditolak.

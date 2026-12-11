@@ -329,6 +329,59 @@ async def temp(
         return None
 
 
+LOADING_TEXT = "⏳ Mohon tunggu...\nSedang menyiapkan menu untuk Anda."
+
+
+async def loading(update, text: str = LOADING_TEXT) -> Any:
+    """Kirim pesan sementara sebelum menu dimuat.
+
+    Kembalikan pesan itu agar bisa diubah menjadi menu akhir dengan
+    :func:`finish_loading`. Bila gagal dikirim, kembalikan ``None`` dan menu
+    akhir tetap bisa dirender seperti biasa.
+    """
+
+    message = getattr(update, "effective_message", None)
+    if message is None:
+        return None
+    try:
+        return await message.reply_text(text)
+    except Exception:  # noqa: BLE001 - pesan sementara hanya pemanis
+        logger.debug("Gagal mengirim pesan sementara.", exc_info=True)
+        return None
+
+
+async def finish_loading(
+    placeholder: Any,
+    text: str,
+    kb: "InlineKeyboardMarkup | None" = None,
+    parse_mode: str = ParseMode.HTML,
+) -> bool:
+    """Ubah pesan sementara menjadi menu akhir. True bila berhasil diedit.
+
+    Bila edit gagal (pesan sudah dihapus atau tidak boleh diedit), pesan
+    sementara dihapus supaya tidak tertinggal, lalu pemanggil mengirim menu
+    akhir lewat jalur biasa.
+    """
+
+    if placeholder is None:
+        return False
+    try:
+        await placeholder.edit_text(
+            text,
+            reply_markup=kb,
+            parse_mode=parse_mode,
+            disable_web_page_preview=True,
+        )
+        return True
+    except Exception:  # noqa: BLE001 - pesan bisa hilang/terlalu lama
+        logger.debug("Pesan sementara tidak bisa diedit.", exc_info=True)
+    try:
+        await placeholder.delete()
+    except Exception:  # noqa: BLE001
+        logger.debug("Pesan sementara tidak bisa dihapus.", exc_info=True)
+    return False
+
+
 async def render(
     query,
     text: str,

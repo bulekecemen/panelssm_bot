@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import logging
 import re
 from pathlib import Path
@@ -11,7 +12,7 @@ from telegram import Update
 from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
-from config import ADMIN_IDS, BASE_DIR, MENU_BANNER, is_admin
+from config import ADMIN_IDS, APP_VERSION, BASE_DIR, MENU_BANNER, is_admin
 from database import Database
 from keyboards import admin_kb, menus
 from services import (
@@ -19,6 +20,8 @@ from services import (
     catalog,
     channel,
     chatlog,
+    forcejoin,
+    info,
     mutations,
     notify,
     orders as order_service,
@@ -52,10 +55,18 @@ PER_PAGE = 8
 HISTORY_PER_PAGE = 6
 MAX_TARGET_LEN = 500
 
-# Hitung mundur pembayaran: satu pesan diedit tiap 45 detik sampai batas waktu
-# atau status pembayaran berubah. Tidak ada animasi palsu, hanya waktu asli.
-COUNTDOWN_STEP = 45
+# Hitung mundur pembayaran: satu pesan yang sama diedit tiap detik sampai
+# batas waktu atau status pembayaran berubah. Tidak ada animasi palsu, hanya
+# waktu asli dari ``payment_deadline`` di database.
+COUNTDOWN_STEP = 1
 COUNTDOWN_RE = re.compile(r"⏳ Sisa waktu: <b>\d{2,}:\d{2}(?::\d{2})?</b>")
+COUNTDOWN_EXPIRED = (
+    "⌛ <b>WAKTU PEMBAYARAN HABIS</b>\n"
+    "Invoice ini sudah kedaluwarsa. Silakan buat pesanan baru."
+)
+# Langkah tombol ➖/➕. Layanan yang batas atasnya lebih kecil dari langkah
+# memakai langkah 1 agar tidak melewati batas minimum/maksimum layanan.
+QUANTITY_STEP = 100
 COUNTDOWN_TABLES = {"orders", "nokos_orders"}
 COUNTDOWN_STATUSES = {
     "pending_payment",
@@ -222,6 +233,161 @@ async def _menu_stats(db: Database, telegram_id: int) -> "tuple[int, int, int, i
     )
 
 
+def _access_label(state: Mapping[str, Any]) -> str:
+    """Teks status akses untuk tabel Info Bot."""
+
+    if not state.get("required"):
+        return "Tidak diwajibkan"
+    return "✅ Terbuka" if state.get("joined") else "🔒 Belum aktif"
+
+
+async def _force_state(
+    context: ContextTypes.DEFAULT_TYPE, settings: Mapping[str, Any], user_id: int
+) -> "dict[str, Any]":
+    """Periksa syarat bergabung. Kegagalan pemeriksaan = akses ditutup."""
+
+    try:
+        return await forcejoin.check(context.bot, settings, int(user_id))
+    except Exception:  # noqa: BLE001 - jangan pernah membuka akses karena error
+        logger.exception("Pemeriksaan syarat bergabung gagal.")
+        return {"required": True, "joined": False, "missing": [], "errors": ["gagal memeriksa channel"]}
+
+
+async def _show_force_join(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    state: "Mapping[str, Any] | None" = None,
+) -> None:
+    """Layar Force Join: tombol bergabung, cek ulang, dan kembali."""
+
+    db = get_db(context)
+    settings = await db.get_settings()
+    if state is None:
+        state = await _force_state(context, settings, int(update.effective_user.id))
+    channels = forcejoin.channels(settings)
+    missing_keys = {str(item.get("key") or "") for item in state.get("missing") or []}
+    lines = [
+        "🔒 <b>AKSES BELUM TERBUKA</b>",
+        "",
+        "Untuk mendapatkan akses seluruh fitur bot,",
+        "Anda wajib bergabung ke channel berikut:",
+        "",
+    ]
+    for index, item in enumerate(channels, 1):
+        label = esc(item.get("label") or "Channel")
+        mark = "✅" if item.get("key") not in missing_keys else str(item.get("emoji") or "📢")
+        lines.append(f"{index}. {mark} {label}")
+    lines.extend(["", "Setelah bergabung, tekan tombol <b>CEK KEANGGOTAAN</b>."])
+    if state.get("errors"):
+        lines.extend(
+            [
+                "",
+                "⚠️ Sebagian channel belum bisa diperiksa. Pastikan bot sudah "
+                "menjadi admin channel, lalu coba lagi.",
+            ]
+        )
+    await helpers.render(update.callback_query, "\n".join(lines), menus.force_join(channels))
+
+
+async def _passes_force_join(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> bool:
+    """True bila pengguna boleh memakai fitur yang dilindungi.
+
+    Pemeriksaan selalu memakai Telegram Bot API (bukan tombol atau cache),
+    jadi pengguna yang keluar dari channel langsung kehilangan akses.
+    """
+
+    db = get_db(context)
+    settings = await db.get_settings()
+    if not forcejoin.is_ready(settings):
+        return True
+    state = await _force_state(context, settings, int(update.effective_user.id))
+    if state.get("joined"):
+        return True
+    await helpers.safe_answer(
+        update.callback_query, "Ikuti channel wajib dulu untuk membuka akses.", True
+    )
+    await _show_force_join(update, context, state)
+    return False
+
+
+async def _show_bot_info(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """Menu Info Bot: tabel dua kolom dari data database.
+
+    Pesan sementara ``⏳ Mohon tunggu...`` ditampilkan lebih dulu, lalu diedit
+    menjadi menu akhir. Bila data gagal dimuat, pesan itu menjadi pemberitahuan
+    error dengan tombol coba lagi, jadi tidak ada pesan loading tertinggal.
+    """
+
+    query = update.callback_query
+    placeholder = await helpers.loading(update)
+    db = get_db(context)
+    kb = menus.retry("m:info")
+    try:
+        settings = await db.get_settings()
+        user = await upsert_user(db, update.effective_user)
+        state = await _force_state(context, settings, int(user["telegram_id"]))
+        rows = await info.snapshot(
+            db, user, settings, _access_label(state), APP_VERSION
+        )
+    except Exception:  # noqa: BLE001 - tampilkan pesan gagal, bukan layar kosong
+        logger.exception("Gagal memuat menu Info Bot.")
+        text = (
+            "⚠️ <b>Info bot gagal dimuat</b>\n\n"
+            "Terjadi kendala saat mengambil data. Silakan coba lagi."
+        )
+        if not await helpers.finish_loading(placeholder, text, kb):
+            await helpers.render(query, text, kb)
+        return
+
+    table = html.escape(info.build_table(rows))
+    text = (
+        "📊 <b>INFORMASI BOT</b>\n\n"
+        f"<pre>{table}</pre>\n\n"
+        "ℹ️ Untuk membuka seluruh fitur, tekan tombol <b>DAPATKAN AKSES</b>."
+    )
+    kb = menus.info_menu(
+        access_available=bool(state.get("required") and not state.get("joined"))
+    )
+    if not await helpers.finish_loading(placeholder, text, kb):
+        await helpers.render(query, text, kb)
+
+
+async def _check_force_join(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """Tombol CEK KEANGGOTAAN: periksa ulang ke Telegram lalu lanjutkan."""
+
+    query = update.callback_query
+    db = get_db(context)
+    settings = await db.get_settings()
+    if not forcejoin.is_ready(settings):
+        await helpers.safe_answer(query, "Syarat bergabung sedang tidak aktif.")
+        await show_main(update, context)
+        return
+    state = await _force_state(context, settings, int(update.effective_user.id))
+    if state.get("joined"):
+        await helpers.safe_answer(
+            query, "✅ Verifikasi berhasil. Akses berhasil dibuka."
+        )
+        await helpers.render(
+            query,
+            "✅ <b>VERIFIKASI BERHASIL</b>\n\n"
+            "Anda sudah bergabung dengan channel wajib.\n\n"
+            "🔓 Akses berhasil dibuka.\n"
+            "Silakan gunakan seluruh fitur bot.",
+            menus.back_menu("🛒 Mulai Belanja", "m:buy"),
+        )
+        return
+    await helpers.safe_answer(
+        query, "Masih ada channel yang belum diikuti.", True
+    )
+    await _show_force_join(update, context, state)
+
+
 def _countdown_name(table: str, order_id: int) -> str:
     return f"countdown:{table}:{order_id}"
 
@@ -273,8 +439,40 @@ def schedule_countdown(
         logger.debug("Gagal menjadwalkan hitung mundur.", exc_info=True)
 
 
+async def _edit_countdown(
+    context: ContextTypes.DEFAULT_TYPE, data: Mapping[str, Any], text: str
+) -> bool:
+    """Edit pesan pembayaran yang sama. True bila Telegram menerima edit."""
+
+    markup = data.get("markup")
+    if markup is None:
+        return False
+    try:
+        if data.get("photo"):
+            await context.bot.edit_message_caption(
+                chat_id=int(data["chat_id"]),
+                message_id=int(data["message_id"]),
+                caption=helpers.clip_html_text(text, helpers.MAX_CAPTION),
+                parse_mode=ParseMode.HTML,
+                reply_markup=markup,
+            )
+        else:
+            await context.bot.edit_message_text(
+                chat_id=int(data["chat_id"]),
+                message_id=int(data["message_id"]),
+                text=text,
+                parse_mode=ParseMode.HTML,
+                disable_web_page_preview=True,
+                reply_markup=markup,
+            )
+        return True
+    except Exception:  # noqa: BLE001 - pesan bisa sudah dihapus/diubah pengguna
+        logger.debug("Edit hitung mundur gagal.", exc_info=True)
+        return False
+
+
 async def countdown_tick(context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Perbarui baris "Sisa waktu" pada pesan pembayaran yang masih terbuka."""
+    """Perbarui baris "Sisa waktu" pada pesan pembayaran tiap detik."""
 
     job = getattr(context, "job", None)
     data = dict(getattr(job, "data", None) or {})
@@ -282,8 +480,18 @@ async def countdown_tick(context: ContextTypes.DEFAULT_TYPE) -> None:
     if table not in COUNTDOWN_TABLES:
         return
     order_id = int(data.get("order_id") or 0)
+    # Tanpa keyboard, edit akan MENGHAPUS tombol. Lebih baik tidak diedit.
+    markup = data.get("markup")
+    if markup is None:
+        return
     left = helpers.remaining_seconds(data.get("deadline"))
-    if left is None or left <= 0:
+    if left is None:
+        return
+    base_text = str(data.get("text") or "")
+    if left <= 0:
+        # Timer berhenti dan pesan menampilkan waktu habis. Status pembayaran
+        # tetap ditentukan job kedaluwarsa & verifikasi gateway, bukan timer.
+        await _edit_countdown(context, data, COUNTDOWN_RE.sub(COUNTDOWN_EXPIRED, base_text))
         return
     db = context.application.bot_data.get("db")
     if db is not None:
@@ -293,12 +501,9 @@ async def countdown_tick(context: ContextTypes.DEFAULT_TYPE) -> None:
         if not row or str(row["payment_status"]) not in COUNTDOWN_STATUSES:
             return
     text = COUNTDOWN_RE.sub(
-        f"⏳ Sisa waktu: <b>{helpers.format_remaining(left)}</b>",
-        str(data.get("text") or ""),
+        f"⏳ Sisa waktu: <b>{helpers.format_remaining(left)}</b>", base_text
     )
-    # Tanpa keyboard, edit akan MENGHAPUS tombol. Lebih baik tidak diedit.
-    markup = data.get("markup")
-    if markup is None:
+    if text == base_text:
         return
     try:
         if data.get("photo"):
@@ -921,15 +1126,21 @@ async def handle_link_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     total = pricing.order_total(unit, minimum)
     await update.effective_message.reply_text(
         _quantity_text(service, draft, minimum, unit, total),
-        reply_markup=menus.quantity_pad(),
+        reply_markup=menus.quantity_pad(minimum),
         parse_mode=ParseMode.HTML,
     )
 
 
-def _quantity_step(minimum: int) -> int:
-    """Langkah tombol ➖/➕: sepersepuluh jumlah minimal, minimal 1."""
+def _quantity_step(service: Mapping[str, Any]) -> int:
+    """Langkah tombol ➖/➕: 100 unit, sesuai aturan layanan SMM.
 
-    return max(1, int(minimum) // 10)
+    Bila rentang layanan lebih sempit dari 100 (layanan satuan), langkahnya 1
+    agar pengguna tetap bisa mencapai batas minimum/maksimum layanan.
+    """
+
+    minimum = max(1, int(service.get("min_order") or 1))
+    maximum = max(minimum, int(service.get("max_order") or minimum))
+    return QUANTITY_STEP if maximum - minimum >= QUANTITY_STEP else 1
 
 
 def _quantity_text(
@@ -944,6 +1155,11 @@ def _quantity_text(
         f"Layanan: <b>{esc(service['name'])}</b>\n"
         f"Target: {esc(draft.get('target') or '-')}\n"
         f"Harga / 1.000: {format_price(unit)}\n"
+        f"Langkah tombol: {_quantity_step(service)}"
+        f" (min {int(service['min_order']):,}/maks {int(service['max_order']):,})".replace(
+            ",", "."
+        )
+        + "\n"
         f"Jumlah: <b>{quantity:,}".replace(",", ".")
         + "</b>\n"
         f"Total: <b>{format_rupiah(total)}</b>\n"
@@ -951,6 +1167,13 @@ def _quantity_text(
         + f" • Maksimal: {int(service['max_order']):,}".replace(",", ".")
         + "\n\nLangkah 2 dari 3\n"
         "Tekan tombol ➖ / ➕, atau kirim angka sendiri."
+        + (
+            "\n\n⚠️ <b>NOMINAL BELUM MEMENUHI BATAS</b>\n"
+            f"Minimal transaksi adalah {format_rupiah(pricing.MIN_ORDER_TOTAL)}.\n"
+            "Silakan tambah jumlah pembelian agar dapat melanjutkan."
+            if pricing.below_minimum(total)
+            else ""
+        )
     )
 
 
@@ -994,7 +1217,7 @@ async def _change_quantity(
 
     minimum = int(service["min_order"])
     maximum = int(service["max_order"])
-    step = _quantity_step(minimum)
+    step = _quantity_step(service)
     quantity = max(minimum, min(maximum, int(draft.get("quantity") or minimum)))
     if change == "plus":
         quantity = min(maximum, quantity + step)
@@ -1008,6 +1231,20 @@ async def _change_quantity(
     context.user_data["draft"] = draft
 
     if change == "ok":
+        if pricing.below_minimum(total):
+            await helpers.safe_answer(
+                query,
+                "Minimal transaksi "
+                f"{format_rupiah(pricing.MIN_ORDER_TOTAL)}. Tambah jumlah dulu.",
+                True,
+            )
+            context.user_data["state"] = "await_qty"
+            await helpers.render(
+                query,
+                _quantity_text(service, draft, quantity, unit, total),
+                menus.quantity_pad(quantity),
+            )
+            return
         context.user_data["state"] = "await_confirm"
         await helpers.render(
             query,
@@ -1020,7 +1257,7 @@ async def _change_quantity(
     await helpers.render(
         query,
         _quantity_text(service, draft, quantity, unit, total),
-        menus.quantity_pad(),
+        menus.quantity_pad(quantity),
     )
 
 
@@ -1050,6 +1287,14 @@ async def handle_qty_text(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     total = pricing.order_total(unit, int(quantity))
     draft["quantity"] = int(quantity)
     context.user_data["draft"] = draft
+    if pricing.below_minimum(total):
+        context.user_data["state"] = "await_qty"
+        await update.effective_message.reply_text(
+            _quantity_text(service, draft, int(quantity), unit, total),
+            reply_markup=menus.quantity_pad(int(quantity)),
+            parse_mode=ParseMode.HTML,
+        )
+        return
     context.user_data["state"] = "await_confirm"
     await update.effective_message.reply_text(
         _summary_text(service, draft, int(quantity), unit, total, settings),
@@ -1591,6 +1836,24 @@ async def _confirm_order(
     )
     if error:
         await helpers.safe_answer(query, error, True)
+        return
+
+    unit = pricing.service_unit_price(service, settings)
+    total = pricing.order_total(unit, int(quantity))
+    if pricing.below_minimum(total):
+        context.user_data["draft"] = draft
+        context.user_data["state"] = "await_qty"
+        await helpers.safe_answer(
+            query,
+            "Minimal transaksi "
+            f"{format_rupiah(pricing.MIN_ORDER_TOTAL)}. Tambah jumlah dulu.",
+            True,
+        )
+        await helpers.render(
+            query,
+            _quantity_text(service, draft, int(quantity), unit, total),
+            menus.quantity_pad(int(quantity)),
+        )
         return
 
     order_settings = dict(settings)
@@ -2261,7 +2524,21 @@ async def cb_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         context.user_data.pop("state", None)
         await show_main(update, context)
     elif action == "buy":
+        if not await _passes_force_join(update, context):
+            return
         await _show_platform_grid(update, context)
+    elif action == "info" or action == "info:refresh":
+        await _show_bot_info(update, context)
+    elif action == "access":
+        await _show_force_join(update, context)
+    elif action == "access:check":
+        await _check_force_join(update, context)
+    elif action == "qty_cur":
+        draft = context.user_data.get("draft") or {}
+        quantity = int(draft.get("quantity") or 0)
+        await helpers.safe_answer(
+            query, f"Jumlah sekarang: {quantity:,}".replace(",", ".")
+        )
     elif action == "cats":
         await _show_categories(update, context, 0)
     elif action == "fav":
@@ -2394,6 +2671,8 @@ async def cb_catalog(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     elif action == "d" and len(parts) >= 2 and parts[1].isdigit():
         await _show_service_detail(update, context, int(parts[1]))
     elif action == "buy" and len(parts) >= 2 and parts[1].isdigit():
+        if not await _passes_force_join(update, context):
+            return
         await _start_purchase(update, context, int(parts[1]))
     elif action == "fav":
         sub = parts[1] if len(parts) > 1 else ""

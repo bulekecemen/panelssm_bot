@@ -182,9 +182,10 @@ def main_menu(is_admin_user: bool = False) -> InlineKeyboardMarkup:
             primary("📖 Panduan", "m:guide"),
         ],
         [
+            neutral("ℹ️ Info Bot", "m:info"),
             neutral("📞 Hubungi Admin", "m:contact"),
-            danger("🧹 Hapus Riwayat Chat", "m:delchat"),
         ],
+        [danger("🧹 Hapus Riwayat Chat", "m:delchat")],
     ]
     if is_admin_user:
         rows.append([success("⚙️ Admin", "adm:home")])
@@ -300,16 +301,51 @@ def cancel_draft() -> InlineKeyboardMarkup:
     return kb([[danger("❌ Tutup", "m:home")]])
 
 
-def quantity_pad() -> InlineKeyboardMarkup:
-    """Tombol kurang/tambah jumlah saat pelanggan mengatur pesanan."""
+def quantity_pad(quantity: int = 0) -> InlineKeyboardMarkup:
+    """Tombol kurang/tambah jumlah saat pelanggan mengatur pesanan.
 
+    Angka di tengah hanya penampil; jumlah sebenarnya selalu dihitung ulang
+    dari data layanan di server.
+    """
+
+    label = f"{int(quantity):,}".replace(",", ".") if quantity else "JUMLAH"
     return kb(
         [
-            [primary("➖", "m:qty_minus"), primary("➕", "m:qty_plus")],
+            [
+                primary("➖", "m:qty_minus"),
+                neutral(label, "m:qty_cur"),
+                primary("➕", "m:qty_plus"),
+            ],
             [success("✅ Lanjut", "m:qty_ok")],
             [danger("❌ Tutup", "m:home")],
         ]
     )
+
+
+def info_menu(access_available: bool = False) -> InlineKeyboardMarkup:
+    """Tombol menu Info Bot: buka akses, segarkan data, kembali."""
+
+    rows: "list[list[InlineKeyboardButton]]" = []
+    if access_available:
+        rows.append([success("🔓 DAPATKAN AKSES", "m:access")])
+    rows.append([primary("🔄 REFRESH INFORMASI", "m:info:refresh")])
+    rows.append([neutral("⬅️ KEMBALI", "m:home")])
+    return kb(rows)
+
+
+def force_join(channels_list: Sequence[Mapping[str, Any]]) -> InlineKeyboardMarkup:
+    """Tombol bergabung per channel, cek ulang, dan kembali."""
+
+    rows: "list[list[InlineKeyboardButton]]" = []
+    for item in channels_list:
+        url = str(item.get("url") or "")
+        if not url:
+            continue
+        label = f"{item.get('emoji') or '📢'} GABUNG {str(item.get('label') or 'CHANNEL').upper()}"
+        rows.append([InlineKeyboardButton(_clip_button_text(label), url=url)])
+    rows.append([success("🔄 CEK KEANGGOTAAN", "m:access:check")])
+    rows.append([neutral("⬅️ KEMBALI", "m:info")])
+    return kb(rows)
 
 
 def delete_chat_confirm() -> InlineKeyboardMarkup:
