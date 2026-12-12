@@ -335,9 +335,9 @@ async def _edit_rich(
     message_id = getattr(old, "message_id", None)
     if not chat_id or not message_id:
         return False
-    # Selalu perbarui satu pesan utama: tombol dari menu lama pun mengubah
-    # tampilan yang sedang aktif, bukan meninggalkan menu ganda.
-    target = helpers.active_message_id(int(chat_id)) or int(message_id)
+    # Perbarui pesan yang ditekan lebih dulu, supaya perubahan tampak di
+    # tempat yang benar dan tidak memunculkan menu ganda di atas.
+    target = int(message_id)
     try:
         await rich_service.edit(
             bot,
@@ -832,12 +832,11 @@ async def show_main(
         chat = getattr(message, "chat", None) or update.effective_chat
         chat_id = getattr(chat, "id", None)
         pressed_id = getattr(message, "message_id", None)
-        target = helpers.active_message_id(int(chat_id)) if chat_id else None
-        if chat_id and (target or pressed_id):
+        if chat_id and pressed_id:
             boot = await start_loading.begin(
                 context.bot,
                 int(chat_id),
-                int(target or pressed_id),
+                int(pressed_id),
                 int(update.effective_user.id),
             )
 
@@ -907,6 +906,9 @@ async def show_main(
             )
         ):
             return
+        previous_id = (
+            helpers.active_message_id(int(chat_id)) if chat_id else None
+        )
         if chat_id and await _send_rich(
             context.bot,
             int(chat_id),
@@ -918,6 +920,14 @@ async def show_main(
         ):
             if chat_id:
                 helpers.forget_active_message(int(chat_id))
+            # Menu lama di atas juga dibersihkan supaya tidak ada dua menu.
+            if previous_id and previous_id != getattr(old, "message_id", None):
+                try:
+                    await context.bot.delete_message(
+                        int(chat_id), int(previous_id)
+                    )
+                except Exception:  # noqa: BLE001 - pesan boleh sudah hilang
+                    logger.debug("Menu lama tidak bisa dihapus.", exc_info=True)
             await _drop_screen(old)
             return
         await helpers.render(update.callback_query, text, kb, photo=banner)

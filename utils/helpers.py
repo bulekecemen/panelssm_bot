@@ -648,30 +648,29 @@ async def _edit_active(
     parse_mode: str,
     photo: Any,
 ) -> Any:
-    """Perbarui satu pesan utama aktif untuk chat ini.
+    """Perbarui pesan yang ditekan lebih dulu, lalu pesan utama cadangan.
 
-    Bila tombol berasal dari menu lama, tampilan yang diperbarui tetap pesan
-    utama (bukan pesan lama itu). Bila pesan utama sudah hilang atau tidak bisa
-    diedit, pemanggil kembali ke pesan yang ditekan lalu ke kirim baru.
+    Urutan ini penting: perubahan harus tampak di pesan yang benar-benar
+    ditekan pengguna, bukan di pesan lama di atasnya. Bila pesan yang ditekan
+    tidak bisa diedit, pesan utama dicoba; bila keduanya gagal, pemanggil
+    mengirim layar baru.
     """
 
-    target = _ACTIVE_MESSAGES.get(chat_id, pressed_id)
-    if target != pressed_id:
-        edited = await _edit_screen_at(
-            bot, chat_id, target, text, kb, parse_mode, photo
-        )
-        if edited is not None:
-            _ACTIVE_MESSAGES[chat_id] = int(target)
-            return edited
-        # Pesan utama sudah dihapus/kedaluwarsa: pakai pesan yang ditekan.
-        _ACTIVE_MESSAGES.pop(chat_id, None)
-
+    previous = _ACTIVE_MESSAGES.get(chat_id)
     edited = await _edit_screen_at(
         bot, chat_id, pressed_id, text, kb, parse_mode, photo
     )
     if edited is not None:
         _ACTIVE_MESSAGES[chat_id] = int(pressed_id)
         return edited
+
+    if previous and previous != pressed_id:
+        edited = await _edit_screen_at(
+            bot, chat_id, previous, text, kb, parse_mode, photo
+        )
+        if edited is not None:
+            _ACTIVE_MESSAGES[chat_id] = int(previous)
+            return edited
     _ACTIVE_MESSAGES.pop(chat_id, None)
     return None
 
@@ -690,6 +689,8 @@ async def _render_locked(
     chat = getattr(message, "chat", None)
     bot = getattr(query, "bot", None)
     pressed_id = getattr(message, "message_id", None)
+    chat_id = 0
+    previous_id = None
 
     if bot is not None and pressed_id:
         chat_id = int(
@@ -698,6 +699,7 @@ async def _render_locked(
             or 0
         )
         if chat_id:
+            previous_id = _ACTIVE_MESSAGES.get(chat_id)
             edited = await _edit_active(
                 bot, chat_id, int(pressed_id), text, kb, parse_mode, photo
             )
@@ -766,7 +768,21 @@ async def _render_locked(
 
     await _record_screen(chat.id, text, sent_message)
 
-    # Pesan lama dihapus setelah layar baru terkirim.
+    # Pesan lama dihapus setelah layar baru terkirim. Pesan menu sebelumnya
+    # ikut dibersihkan supaya tidak ada menu ganda di atas layar baru.
+    new_id = getattr(sent_message, "message_id", None)
+    if (
+        bot is not None
+        and previous_id
+        and sent_message is not None
+        and int(previous_id) != int(new_id or 0)
+    ):
+        try:
+            await bot.delete_message(
+                chat_id=int(chat.id), message_id=int(previous_id)
+            )
+        except Exception:  # noqa: BLE001 - pesan boleh sudah hilang
+            logger.debug("Pesan menu lama tidak bisa dihapus.", exc_info=True)
     try:
         await message.delete()
     except Exception:  # noqa: BLE001 - pesan lama boleh gagal dihapus
