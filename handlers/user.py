@@ -1175,6 +1175,59 @@ async def _show_platform(
     )
 
 
+async def _show_platform_category(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    slug: str,
+    category_id: int,
+    page: int = 0,
+) -> None:
+    """Layanan satu sub-kategori, hanya untuk platform yang sedang dibuka."""
+
+    platform = _platform_info(slug)
+    if platform is None:
+        await _show_categories(update, context, 0)
+        return
+
+    await helpers.typing(update)
+    db = get_db(context)
+    settings = await db.get_settings()
+    label = platform["label"]
+    emoji = platform["emoji"]
+    rows = await catalog.platform_category_services(
+        db, category_id, platform["keyword"]
+    )
+    category_name = await _get_category_name(db, category_id)
+    if not rows:
+        await helpers.render(
+            update.callback_query,
+            f"{emoji} <b>{esc(category_name)}</b>\n\n"
+            f"Belum ada layanan {esc(label)} aktif di kategori ini.",
+            menus.back_menu(f"📁 {label}", f"m:{slug}"),
+        )
+        return
+    enriched = _enrich_prices(rows, settings)
+    page_rows, safe_page, pages, total = paginate(enriched, page, PER_PAGE)
+    text = (
+        f"{emoji} <b>{esc(category_name)}</b>\n\n"
+        f"Hanya layanan <b>{esc(label)}</b> yang tampil di sini.\n"
+        f"Menampilkan {len(page_rows)} dari {total} layanan.\n"
+        f"{_page_line(safe_page, pages)}\n"
+        "Pilih layanan untuk melihat detail harga & ketentuan."
+    )
+    context.user_data["catalog_page"] = {
+        "category_id": int(category_id),
+        "page": int(safe_page),
+        "platform": str(slug),
+    }
+    kb = menus.platform_category(
+        page_rows, slug, label, int(category_id), safe_page, pages
+    )
+    await helpers.render(
+        update.callback_query, text, kb, photo=_menu_banner(settings)
+    )
+
+
 async def _show_platform_services(
     update: Update, context: ContextTypes.DEFAULT_TYPE, slug: str, page: int = 0
 ) -> None:
@@ -1207,6 +1260,10 @@ async def _show_platform_services(
         f"{_page_line(safe_page, pages)}\n"
         "Pilih layanan untuk melihat detail harga & ketentuan."
     )
+    context.user_data["catalog_page"] = {
+        "platform_all": str(slug),
+        "page": int(safe_page),
+    }
     await helpers.render(
         update.callback_query,
         text,
@@ -1277,14 +1334,28 @@ async def _show_service_detail(
         return
     text = _service_detail_text(service, settings)
     saved = context.user_data.get("catalog_page") or {}
-    page = 0
-    if _as_int(saved.get("category_id")) == int(service["category_id"]):
-        page = max(0, _as_int(saved.get("page")))
+    page = max(0, _as_int(saved.get("page")))
+    # Tombol Kembali mengikuti layar asal: satu platform tetap satu platform.
+    back_cb = None
+    platform_slug = str(saved.get("platform") or "")
+    platform_all = str(saved.get("platform_all") or "")
+    if platform_all:
+        back_cb = f"pf:{platform_all}:{page}"
+    elif platform_slug and _as_int(saved.get("category_id")) == int(
+        service["category_id"]
+    ):
+        back_cb = f"pc:{platform_slug}:{service['category_id']}:{page}"
+    elif _as_int(saved.get("category_id")) == int(service["category_id"]):
+        back_cb = f"s:{service['category_id']}:{page}"
     is_favorite = await db.is_favorite(
         int(update.effective_user.id), int(service["id"])
     )
     kb = menus.service_detail(
-        int(service["id"]), int(service["category_id"]), page, is_favorite
+        int(service["id"]),
+        int(service["category_id"]),
+        page,
+        is_favorite,
+        back_cb,
     )
     await helpers.render(update.callback_query, text, kb)
 
@@ -2953,7 +3024,7 @@ async def cb_catalog(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     if not await _passes_force_join(update, context):
         return
 
-    if action in ("cat", "ig", "pf", "c", "s", "srch"):
+    if action in ("cat", "ig", "pf", "pc", "c", "s", "srch"):
         try:
             settings = await get_db(context).get_settings()
             await animations.catalog(
@@ -2971,6 +3042,12 @@ async def cb_catalog(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     elif action == "pf" and len(parts) >= 2:
         page = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
         await _show_platform_services(update, context, parts[1], page)
+    elif action == "pc" and len(parts) >= 4:
+        category_id = int(parts[2]) if parts[2].isdigit() else 0
+        page = int(parts[3]) if parts[3].isdigit() else 0
+        await _show_platform_category(
+            update, context, parts[1], category_id, page
+        )
     elif action == "c" and len(parts) >= 3:
         category_id = int(parts[1]) if parts[1].isdigit() else 0
         page = int(parts[2]) if parts[2].isdigit() else 0

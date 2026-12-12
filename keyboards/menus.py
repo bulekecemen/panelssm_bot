@@ -304,9 +304,17 @@ def services(
 
 
 def service_detail(
-    service_id: int, category_id: int, page: int = 0, is_favorite: bool = False
+    service_id: int,
+    category_id: int,
+    page: int = 0,
+    is_favorite: bool = False,
+    back_cb: "str | None" = None,
 ) -> InlineKeyboardMarkup:
-    """Tombol detail layanan; ``page`` = halaman kategori terakhir yang dibuka."""
+    """Tombol detail layanan; ``page`` = halaman kategori terakhir yang dibuka.
+
+    ``back_cb`` mengarahkan tombol **Kembali** ke layar asal (kategori platform
+    atau semua layanan platform), jadi daftar yang dibuka tetap satu platform.
+    """
 
     if is_favorite:
         favorite = neutral("💔 Hapus Favorit", f"fav:t:{service_id}")
@@ -317,7 +325,10 @@ def service_detail(
             [success("🛒 Beli Sekarang", f"buy:{service_id}")],
             [favorite],
             [
-                primary("⬅️ Kembali", f"s:{category_id}:{max(0, int(page))}"),
+                primary(
+                    "⬅️ Kembali",
+                    back_cb or f"s:{category_id}:{max(0, int(page))}",
+                ),
                 neutral("📂 Kategori", "m:cats"),
             ],
         ]
@@ -661,7 +672,7 @@ def platform_menu(
     buttons = [
         primary(
             f"📁 {_short_label(_platform_name(row['name'], label))} ({row['total']})",
-            f"c:{row['id']}:0",
+            f"pc:{slug}:{row['id']}:0",
         )
         for row in categories_list
     ]
@@ -669,7 +680,43 @@ def platform_menu(
     rows.append([success(f"🗂️ Semua Layanan {label}", f"pf:{slug}:0")])
     rows.append(
         [
-            primary("📂 Kategori", "m:cats"),
+            primary("⬅️ Platform", "m:buy"),
+            neutral("🏠 Menu", "m:home"),
+        ]
+    )
+    return kb(rows)
+
+
+def platform_category(
+    services_list: Sequence[Mapping[str, Any]],
+    slug: str,
+    label: str,
+    category_id: int,
+    page: int,
+    pages: int,
+) -> InlineKeyboardMarkup:
+    """Layanan satu sub-kategori, hanya untuk platform yang sedang dibuka."""
+
+    rows = [
+        [
+            primary(
+                f"{_platform_name(row['name'], label)} — "
+                f"{format_price(row['sell_price'])}/1K",
+                f"d:{row['id']}",
+            )
+        ]
+        for row in services_list
+    ]
+    nav: list[InlineKeyboardButton] = []
+    if page > 0:
+        nav.append(primary("⬅️", f"pc:{slug}:{category_id}:{page - 1}"))
+    if page < pages - 1:
+        nav.append(primary("➡️", f"pc:{slug}:{category_id}:{page + 1}"))
+    if nav:
+        rows.append(nav)
+    rows.append(
+        [
+            primary(f"📁 {label}", PLATFORM_HOME.get(slug, "m:cats")),
             neutral("🏠 Menu", "m:home"),
         ]
     )

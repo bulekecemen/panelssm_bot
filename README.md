@@ -1375,6 +1375,7 @@ status palsu.
 | Bagian | Perilaku baru |
 |---|---|
 | Grid platform | Menu Layanan: 23 platform, 3 tombol per baris, tombol **Lainnya** dan **🏠 Menu** selebar layar |
+| Filter platform | Sub-kategori yang dibuka dari satu platform hanya memuat layanan platform itu (`pc:<slug>:<kategori>:<halaman>`), jadi menekan TikTok tidak menampilkan layanan Instagram atau platform lain |
 | Nokos | Negara & produk 3 kolom, 9 per halaman, tombol **Lainnya** dan **🏠 Menu** |
 | Warna tombol | Semua tombol (pengguna, admin, nokos, struk) berputar `primary` → `success` → `danger`, dihitung dari detik saat layar dibuat |
 | Label kategori | Spasi di dalam `[ ]` dibuang dan nama dipotong rapi, 2 tombol per baris agar tidak terlalu panjang |

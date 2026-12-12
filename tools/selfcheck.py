@@ -393,7 +393,7 @@ def _unrouted_callbacks(root: Path = ROOT) -> "list[tuple[str, str]]":
     catalog_actions = _actions_in(_handler_source(user_source, "cb_catalog"))
     order_actions = _actions_in(_handler_source(user_source, "cb_order"))
     nokos_actions = _actions_in(_handler_source(nokos_source, "cb_nokos"))
-    catalog_prefixes = {"cat", "ig", "c", "s", "d", "buy", "srch"}
+    catalog_prefixes = {"cat", "ig", "pf", "pc", "c", "s", "d", "buy", "srch"}
     order_prefixes = {
         "co",
         "pm",

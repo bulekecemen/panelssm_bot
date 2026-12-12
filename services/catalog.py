@@ -229,6 +229,28 @@ async def platform_categories(db: Database, keyword: str) -> "list[dict[str, Any
     )
 
 
+async def platform_category_services(
+    db: Database, category_id: int, keyword: str
+) -> "list[dict[str, Any]]":
+    """Layanan satu sub-kategori untuk satu platform saja.
+
+    Kategori bisa berisi layanan beberapa platform (mis. "Followers"). Filter
+    nama platform membuat daftar hanya memuat layanan platform yang dipilih.
+    """
+
+    like = f"%{keyword}%"
+    return await db.fetchall(
+        SERVICE_SELECT
+        + """
+        WHERE s.is_active = 1 AND c.is_active = 1 AND p.is_active = 1
+          AND s.category_id = ?
+          AND (LOWER(c.name) LIKE ? OR LOWER(s.name) LIKE ?)
+        ORDER BY s.name COLLATE NOCASE ASC
+        """,
+        (int(category_id), like, like),
+    )
+
+
 async def platform_services(db: Database, keyword: str) -> "list[dict[str, Any]]":
     """Seluruh layanan satu platform lintas kategori."""
 
