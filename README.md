@@ -1414,9 +1414,17 @@ status palsu.
 ### 23.3 Sistem navigasi global (satu pesan aktif)
 
 - Setiap chat punya **satu pesan menu aktif**. `helpers.render` menyimpan
-  `chat_id` → `message_id` (`helpers.active_message_id`), jadi tombol dari
-  pesan menu lama tetap memperbarui tampilan yang sedang aktif, bukan membuat
-  menu kedua.
+  `chat_id` → `message_id` (`helpers.active_message_id`). Pesan yang **ditekan**
+  selalu diperbarui lebih dulu, jadi perubahan tampak di tempat yang benar dan
+  tidak berkedip di pesan lama di atasnya.
+- `helpers.remember_message` mencatat maksimal 8 pesan layar terakhir per chat.
+  Setelah setiap layar berhasil diedit atau dikirim, `helpers.prune_screens`
+  menghapus catatan menu lama yang masih tertinggal (mis. sisa kirim+hapus yang
+  gagal atau menu dari /start sebelumnya). Hasilnya: satu menu per chat, tanpa
+  menu ganda di atas layar baru.
+- Indikator `sendChatAction` **tidak** dikirim untuk callback tombol, karena
+  hanya berkedip di atas layar lalu hilang. Indikator tetap dipakai untuk alur
+  pesan biasa yang butuh waktu.
 - Jenis edit mengikuti jenis pesan: teks memakai `edit_message_text`, pesan
   bergambar memakai `edit_message_caption` (bila teksnya muat) atau
   `edit_message_media`. Pesan yang isinya sama (`message is not modified`)
@@ -1450,7 +1458,7 @@ status palsu.
 1. `/start` → pesan loading berubah jadi menu tanpa pesan baru menumpuk.
 2. Menu Layanan → grid 3 kolom → pilih platform → kategori → layanan → target → jumlah → konfirmasi. Perhatikan status `⏳ Memeriksa pesanan…` lalu `💳 Menyiapkan pembayaran…`.
 3. Buka detail layanan → **⭐ Simpan Favorit** → Menu Utama → **⭐ Favorit** → layanan muncul → buka detail → **💔 Hapus Favorit**.
-3. Tekan tombol Back/Home berulang → hanya satu pesan menu yang berubah.
+3. Tekan tombol Back/Home berulang → hanya satu pesan menu yang berubah, tanpa menu lama tertinggal di atas.
 4. Buat pesanan, buka pembayaran → baris **Sisa waktu** muncul dan berkurang tiap 45 detik.
 5. Selesaikan pembayaran → hitung mundur berhenti karena status berubah.
 6. Pesanan selesai → struk PNG dengan tombol Lihat Pesanan / Salin ID / Menu.

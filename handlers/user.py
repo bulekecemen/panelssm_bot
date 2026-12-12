@@ -366,9 +366,13 @@ async def _send_rich(
     """Kirim menu utama sebagai rich message. False = pakai cara lama."""
 
     try:
-        await rich_service.send(
+        result = await rich_service.send(
             bot, int(chat_id), html_text, kb, media=media, photo=photo
         )
+        # Ingat pesan menu baru supaya tombol berikutnya mengedit pesan ini,
+        # bukan mengirim menu tambahan.
+        if isinstance(result, Mapping):
+            helpers.remember_message(int(chat_id), result.get("message_id"))
         return True
     except Exception as exc:  # noqa: BLE001 - tabel opsional, jangan gagalkan menu
         logger.warning("Kirim tabel menu gagal (%s).", exc)
@@ -906,9 +910,6 @@ async def show_main(
             )
         ):
             return
-        previous_id = (
-            helpers.active_message_id(int(chat_id)) if chat_id else None
-        )
         if chat_id and await _send_rich(
             context.bot,
             int(chat_id),
@@ -918,17 +919,13 @@ async def show_main(
             photo=banner_photo,
             plain_html=rich_plain,
         ):
-            if chat_id:
-                helpers.forget_active_message(int(chat_id))
-            # Menu lama di atas juga dibersihkan supaya tidak ada dua menu.
-            if previous_id and previous_id != getattr(old, "message_id", None):
-                try:
-                    await context.bot.delete_message(
-                        int(chat_id), int(previous_id)
-                    )
-                except Exception:  # noqa: BLE001 - pesan boleh sudah hilang
-                    logger.debug("Menu lama tidak bisa dihapus.", exc_info=True)
             await _drop_screen(old)
+            # Menu lama di atas ikut dibersihkan supaya tidak ada dua menu.
+            await helpers.prune_screens(
+                context.bot,
+                int(chat_id),
+                helpers.active_message_id(int(chat_id)),
+            )
             return
         await helpers.render(update.callback_query, text, kb, photo=banner)
         return

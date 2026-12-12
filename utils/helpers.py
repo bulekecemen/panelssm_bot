@@ -528,6 +528,11 @@ async def render(
 
 # Pesan utama aktif per chat: satu tampilan menu per sesi pengguna.
 _ACTIVE_MESSAGES: "dict[int, int]" = {}
+# Riwayat pesan menu bot per chat. Dipakai untuk membersihkan menu lama yang
+# tertinggal (mis. sisa kirim+hapus yang gagal) supaya chat hanya punya satu
+# menu. Hanya pesan bot yang dicatat di sini.
+_SCREEN_HISTORY: "dict[int, list[int]]" = {}
+MAX_SCREEN_HISTORY = 8
 # Penanda aman untuk "isi pesan sudah sama" (Telegram: message is not modified).
 _UNCHANGED = object()
 
@@ -541,8 +546,37 @@ def active_message_id(chat_id: int) -> "int | None":
 def remember_message(chat_id: int, message_id: Any) -> None:
     """Catat satu pesan sebagai pesan menu aktif untuk chat ini."""
 
-    if message_id:
-        _ACTIVE_MESSAGES[int(chat_id)] = int(message_id)
+    if not message_id:
+        return
+    cid, mid = int(chat_id), int(message_id)
+    _ACTIVE_MESSAGES[cid] = mid
+    history = _SCREEN_HISTORY.setdefault(cid, [])
+    if mid in history:
+        history.remove(mid)
+    history.append(mid)
+    del history[:-MAX_SCREEN_HISTORY]
+
+
+async def prune_screens(bot, chat_id: int, keep_id: Any) -> None:
+    """Hapus pesan menu lama di chat ini, sisakan ``keep_id`` saja.
+
+    Tanpa langkah ini, menu lama bisa tertinggal di atas layar baru (mis. saat
+    kirim+hapus gagal atau bot di-restart). Kegagalan hapus diabaikan: pesan
+    yang lebih dari 48 jam memang tidak bisa dihapus bot.
+    """
+
+    if bot is None or not keep_id:
+        return
+    cid = int(chat_id)
+    keep = int(keep_id)
+    for mid in list(_SCREEN_HISTORY.get(cid) or []):
+        if int(mid) == keep:
+            continue
+        try:
+            await bot.delete_message(chat_id=cid, message_id=int(mid))
+        except Exception:  # noqa: BLE001 - pesan bisa sudah hilang/kedaluwarsa
+            logger.debug("Menu lama %s tidak bisa dihapus.", mid, exc_info=True)
+    _SCREEN_HISTORY[cid] = [keep]
 
 
 def forget_active_message(chat_id: int) -> None:
@@ -661,7 +695,8 @@ async def _edit_active(
         bot, chat_id, pressed_id, text, kb, parse_mode, photo
     )
     if edited is not None:
-        _ACTIVE_MESSAGES[chat_id] = int(pressed_id)
+        remember_message(chat_id, pressed_id)
+        await prune_screens(bot, chat_id, pressed_id)
         return edited
 
     if previous and previous != pressed_id:
@@ -669,7 +704,8 @@ async def _edit_active(
             bot, chat_id, previous, text, kb, parse_mode, photo
         )
         if edited is not None:
-            _ACTIVE_MESSAGES[chat_id] = int(previous)
+            remember_message(chat_id, previous)
+            await prune_screens(bot, chat_id, previous)
             return edited
     _ACTIVE_MESSAGES.pop(chat_id, None)
     return None
@@ -690,7 +726,6 @@ async def _render_locked(
     bot = getattr(query, "bot", None)
     pressed_id = getattr(message, "message_id", None)
     chat_id = 0
-    previous_id = None
 
     if bot is not None and pressed_id:
         chat_id = int(
@@ -699,7 +734,6 @@ async def _render_locked(
             or 0
         )
         if chat_id:
-            previous_id = _ACTIVE_MESSAGES.get(chat_id)
             edited = await _edit_active(
                 bot, chat_id, int(pressed_id), text, kb, parse_mode, photo
             )
@@ -771,18 +805,8 @@ async def _render_locked(
     # Pesan lama dihapus setelah layar baru terkirim. Pesan menu sebelumnya
     # ikut dibersihkan supaya tidak ada menu ganda di atas layar baru.
     new_id = getattr(sent_message, "message_id", None)
-    if (
-        bot is not None
-        and previous_id
-        and sent_message is not None
-        and int(previous_id) != int(new_id or 0)
-    ):
-        try:
-            await bot.delete_message(
-                chat_id=int(chat.id), message_id=int(previous_id)
-            )
-        except Exception:  # noqa: BLE001 - pesan boleh sudah hilang
-            logger.debug("Pesan menu lama tidak bisa dihapus.", exc_info=True)
+    if bot is not None and sent_message is not None:
+        await prune_screens(bot, int(chat.id), new_id)
     try:
         await message.delete()
     except Exception:  # noqa: BLE001 - pesan lama boleh gagal dihapus
@@ -795,7 +819,7 @@ async def _record_screen(chat_id: int, text: str, message: Any) -> None:
 
     message_id = getattr(message, "message_id", None)
     if message_id:
-        _ACTIVE_MESSAGES[int(chat_id)] = int(message_id)
+        remember_message(int(chat_id), int(message_id))
     try:
         from services import chatlog
 
@@ -873,6 +897,10 @@ async def typing(update: Any) -> None:
     """Tampilkan indikator "sedang mengetik" sebelum layar yang butuh waktu."""
 
     try:
+        # Layar tombol berubah langsung di pesan yang sama. Indikator
+        # "mengetik" hanya berkedip di atas layar lalu hilang, jadi dilewati.
+        if getattr(update, "callback_query", None) is not None:
+            return
         chat = getattr(update, "effective_chat", None)
         get_bot = getattr(update, "get_bot", None)
         if chat is None or get_bot is None:

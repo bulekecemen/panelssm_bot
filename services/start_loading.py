@@ -311,6 +311,8 @@ async def begin(
         boot._release()  # noqa: SLF001
         return None
     helpers.remember_message(int(chat_id), int(message_id))
+    # Menu lama di atas pesan ini dibersihkan: satu menu per chat.
+    await helpers.prune_screens(bot, int(chat_id), int(message_id))
     boot.start()
     return boot
 
@@ -345,6 +347,8 @@ async def begin_by_reply(update, user_id: int) -> "Boot | None":
         boot._release()  # noqa: SLF001
         return None
     helpers.remember_message(int(chat_id), boot.message_id)
+    # Menu lama dari /start sebelumnya tidak boleh menumpuk.
+    await helpers.prune_screens(boot.bot, int(chat_id), boot.message_id)
     boot.start()
     return boot
 
