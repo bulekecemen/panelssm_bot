@@ -19,6 +19,7 @@ from services import (
     tokoshopp_flow as tokoshopp_service,
     zannpay_flow as zannpay_service,
     receipts,
+    stock_alerts,
 )
 from utils.helpers import utc_iso
 
@@ -180,6 +181,16 @@ async def nokos_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
                 logger.exception("Sinkronisasi nokos %s gagal.", row["id"])
     except Exception:  # noqa: BLE001
         logger.exception("Job sinkronisasi nokos gagal.")
+
+
+async def stock_alert_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Beri tahu pendaftar saat stok produk katalog tersedia lagi."""
+
+    db = context.application.bot_data["db"]
+    try:
+        await stock_alerts.notify_available(db, context.bot)
+    except Exception:  # noqa: BLE001 - job tidak boleh mematikan bot
+        logger.exception("Job notifikasi stok gagal.")
 
 
 async def receipt_retry_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -358,6 +369,9 @@ def setup_jobs(application, sync_interval: int = 300) -> None:
     )
     job_queue.run_repeating(
         receipt_retry_job, interval=120, first=100, name="receipt_retry"
+    )
+    job_queue.run_repeating(
+        stock_alert_job, interval=600, first=180, name="stock_alerts"
     )
     job_queue.run_repeating(
         cleanup_job, interval=24 * 3600, first=900, name="cleanup_updates"

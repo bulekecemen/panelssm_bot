@@ -18,8 +18,9 @@ from __future__ import annotations
 import time
 from typing import Any, Iterable, Mapping, Sequence
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
 
+from utils import i18n
 from utils.helpers import format_price
 
 
@@ -210,30 +211,78 @@ def platform_grid() -> InlineKeyboardMarkup:
     return kb(rows)
 
 
-def main_menu(is_admin_user: bool = False) -> InlineKeyboardMarkup:
+def main_menu(
+    is_admin_user: bool = False,
+    lang: str = i18n.DEFAULT_LANG,
+    mini_app_url: str = "",
+) -> InlineKeyboardMarkup:
+    """Menu utama; label mengikuti bahasa pilihan pengguna."""
+
+    label = lambda key: i18n.t(lang, key)  # noqa: E731 - pemendek label
     rows: list[list[InlineKeyboardButton]] = [
         [
-            success("🛒 Menu Layanan", "m:buy"),
-            primary("🔎 Cek Pesanan", "m:check"),
+            success(label("buy"), "m:buy"),
+            primary(label("check"), "m:check"),
         ],
         [
-            success("🛍️ Katalog Produk", "skp:home"),
-            primary("📱 Nokos", "nks:home"),
+            success(label("catalog"), "skp:home"),
+            primary(label("nokos"), "nks:home"),
         ],
         [
-            primary("⭐ Favorit", "m:fav"),
-            primary("🧾 Riwayat", "m:hist"),
+            primary(label("fav"), "m:fav"),
+            primary(label("hist"), "m:hist"),
         ],
-        [btn("Panduan", "m:guide", style="primary", icon=HELP_ICON_EMOJI_ID)],
+        [btn(label("guide"), "m:guide", style="primary", icon=HELP_ICON_EMOJI_ID)],
         [
-            neutral("ℹ️ Info Bot", "m:info"),
-            neutral("📞 Hubungi Admin", "m:contact"),
+            primary(label("balance"), "m:bal"),
+            primary(label("lang"), "m:lang"),
         ],
-        [danger("🧹 Hapus Riwayat Chat", "m:delchat")],
+        [
+            neutral(label("info"), "m:info"),
+            neutral(label("contact"), "m:contact"),
+        ],
     ]
+    if mini_app_url:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    _clip_button_text(label("mini")),
+                    web_app=WebAppInfo(url=str(mini_app_url)),
+                )
+            ]
+        )
+    rows.append([danger(label("delchat"), "m:delchat")])
     if is_admin_user:
-        rows.append([success("⚙️ Admin", "adm:home")])
+        rows.append([success(label("admin"), "adm:home")])
     return kb(rows)
+
+
+def language_menu(
+    current: str = i18n.DEFAULT_LANG, lang: str = i18n.DEFAULT_LANG
+) -> InlineKeyboardMarkup:
+    """Empat pilihan bahasa; bahasa aktif diberi tanda centang."""
+
+    buttons = [
+        primary(
+            ("✅ " if code == current else "") + label,
+            f"m:lang:{code}",
+        )
+        for code, label in i18n.LANGS.items()
+    ]
+    rows = _grid(buttons, 2)
+    rows.append([neutral(i18n.t(lang, "menu_home"), "m:home")])
+    return kb(rows)
+
+
+def wallet_menu(lang: str = i18n.DEFAULT_LANG) -> InlineKeyboardMarkup:
+    """Tombol layar Saldo Saya."""
+
+    return kb(
+        [
+            [success(i18n.t(lang, "buy"), "m:buy")],
+            [neutral(i18n.t(lang, "menu_home"), "m:home")],
+        ]
+    )
 
 
 def back_menu(label: str = "🏠 Menu Utama", data: str = "m:home") -> InlineKeyboardMarkup:

@@ -48,8 +48,29 @@ CREATE TABLE IF NOT EXISTS users (
     username           TEXT,
     full_name          TEXT,
     is_blocked         INTEGER NOT NULL DEFAULT 0,
+    balance            INTEGER NOT NULL DEFAULT 0,
+    lang               TEXT NOT NULL DEFAULT 'id',
     created_at         TEXT NOT NULL,
     last_seen          TEXT
+);
+
+-- Riwayat perubahan saldo. Hanya admin yang boleh menambah/mengurangi.
+CREATE TABLE IF NOT EXISTS balance_logs (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    telegram_id        INTEGER NOT NULL,
+    amount             INTEGER NOT NULL,
+    note               TEXT NOT NULL DEFAULT '',
+    admin_id           INTEGER,
+    created_at         TEXT NOT NULL
+);
+
+-- Pendaftar notifikasi stok (kini dipakai katalog SekaliPay).
+CREATE TABLE IF NOT EXISTS stock_alerts (
+    telegram_id        INTEGER NOT NULL,
+    kind               TEXT NOT NULL DEFAULT 'skp',
+    ref_id             INTEGER NOT NULL,
+    created_at         TEXT NOT NULL,
+    PRIMARY KEY (telegram_id, kind, ref_id)
 );
 
 CREATE TABLE IF NOT EXISTS favorites (
@@ -600,6 +621,8 @@ CREATE INDEX IF NOT EXISTS idx_receipts_order     ON receipts(order_kind, order_
 CREATE INDEX IF NOT EXISTS idx_receipts_pending   ON receipts(buyer_status, channel_status);
 CREATE INDEX IF NOT EXISTS idx_chat_logs_user     ON chat_logs(telegram_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_chat_logs_created  ON chat_logs(created_at);
+CREATE INDEX IF NOT EXISTS idx_balance_logs_user  ON balance_logs(telegram_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_stock_alerts_ref   ON stock_alerts(kind, ref_id);
 """
 
 DEFAULT_SETTINGS = {
@@ -625,6 +648,8 @@ DEFAULT_SETTINGS = {
     ),
     "menu_tagline": "⭐ Trusted & High Quality Product",
     "menu_banner": "",
+    # URL https halaman Mini App (tombol WebApp di menu utama). Kosong = mati.
+    "mini_app_url": "",
     "nokos_enabled": "1",
     "nokos_api_key": "",
     "nokos_kurs": "16000",
@@ -739,6 +764,23 @@ class Database:
             await self.conn.execute("ALTER TABLE providers ADD COLUMN api_secret TEXT")
             await self.conn.commit()
             logger.info("Migrasi database: kolom providers.api_secret ditambahkan.")
+
+        # Saldo pengguna dan bahasa antarmuka pilihan pengguna.
+        cursor = await self.conn.execute("PRAGMA table_info(users)")
+        columns = {row["name"] for row in await cursor.fetchall()}
+        await cursor.close()
+        for name, definition in (
+            ("balance", "INTEGER NOT NULL DEFAULT 0"),
+            ("lang", "TEXT NOT NULL DEFAULT 'id'"),
+        ):
+            if name not in columns:
+                await self.conn.execute(
+                    f"ALTER TABLE users ADD COLUMN {name} {definition}"
+                )
+                await self.conn.commit()
+                logger.info(
+                    "Migrasi database: kolom users.%s ditambahkan.", name
+                )
 
         # Kunci idempotensi pembayaran online per pesanan.
         for table in ("orders", "nokos_orders"):

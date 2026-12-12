@@ -22,7 +22,7 @@ import os
 from pathlib import Path
 
 from dotenv import load_dotenv
-from flask import Flask, request, jsonify
+from flask import Flask, request, jsonify, send_from_directory
 from telegram import Bot
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -41,6 +41,69 @@ logger = logging.getLogger("pay_webhook")
 logging.basicConfig(level=logging.INFO)
 
 app = Flask(__name__)
+
+MINIAPP_DIR = BASE_DIR / "miniapp"
+
+
+async def _miniapp_catalog() -> dict:
+    """Katalog publik Mini App: produk aktif beserta harga jual terendah."""
+
+    from services import skp
+
+    db = await open_database()
+    try:
+        settings = await db.get_settings()
+        rows = await db.fetchall(
+            "SELECT p.id, p.name, p.image, c.name AS category, c.emoji, "
+            "c.markup_percent AS cat_markup_percent, "
+            "c.markup_fixed AS cat_markup_fixed, "
+            "MIN(v.price) AS min_price, "
+            "SUM(CASE WHEN v.stock <> 0 THEN 1 ELSE 0 END) AS ready "
+            "FROM skp_products p "
+            "JOIN skp_variants v ON v.product_id = p.id AND v.status = 'active' "
+            "LEFT JOIN skp_categories c ON c.api_id = p.category_key "
+            "WHERE p.is_active = 1 "
+            "GROUP BY p.id ORDER BY c.sort_order, p.name LIMIT 200"
+        )
+        items = []
+        for row in rows:
+            items.append(
+                {
+                    "name": row["name"],
+                    "category": row["category"] or "Lainnya",
+                    "emoji": row["emoji"] or "📦",
+                    "image": row["image"] or "",
+                    "price": int(
+                        skp.sell_price(row["min_price"], row, settings) or 0
+                    ),
+                    "ready": int(row["ready"] or 0) > 0,
+                }
+            )
+        return {
+            "store": str(settings.get("bot_name") or "PENELSSMSTORE"),
+            "info": str(settings.get("store_info") or ""),
+            "items": items,
+        }
+    finally:
+        await db.close()
+
+
+@app.route("/miniapp", methods=["GET"])
+@app.route("/miniapp/", methods=["GET"])
+def miniapp_page():
+    """Halaman Mini App (dibuka tombol WebApp di menu utama)."""
+
+    return send_from_directory(MINIAPP_DIR, "index.html")
+
+
+@app.route("/miniapp/catalog.json", methods=["GET"])
+def miniapp_catalog():
+    try:
+        data = asyncio.run(_miniapp_catalog())
+    except Exception:  # noqa: BLE001 - halaman tetap tampil dengan pesan error
+        logger.exception("Katalog Mini App gagal dimuat.")
+        return jsonify({"store": "", "info": "", "items": []}), 500
+    return jsonify(data)
 
 
 def _payload() -> dict:

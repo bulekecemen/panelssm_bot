@@ -83,11 +83,20 @@ def variants(
 
 
 def variant_detail(
-    variant_id: int, product_id: int, can_check: bool = False
+    variant_id: int,
+    product_id: int,
+    can_check: bool = False,
+    out_of_stock: bool = False,
+    notify_label: str = "🔔 Beri Tahu Saya",
 ) -> InlineKeyboardMarkup:
-    rows: "list[list[InlineKeyboardButton]]" = [
-        [success("🛒 Pesan Sekarang", f"skp:buy:{variant_id}")]
-    ]
+    """Tombol varian. Stok habis = tombol notifikasi, bukan tombol pesan."""
+
+    first = (
+        primary(notify_label, f"skp:na:{variant_id}")
+        if out_of_stock
+        else success("🛒 Pesan Sekarang", f"skp:buy:{variant_id}")
+    )
+    rows: "list[list[InlineKeyboardButton]]" = [[first]]
     if can_check:
         rows.append([primary("🔍 Cek ID", f"skp:chk:{variant_id}")])
     rows.append([neutral("⬅️ Kembali", f"skp:p:{product_id}:0")])

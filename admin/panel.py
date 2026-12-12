@@ -32,6 +32,7 @@ from services import (
     receipts,
     sekalipay_pay as sekalipay_service,
     tokoshopp_pay as tokoshopp_service,
+    wallet as wallet_service,
     zannpay_pay as zannpay_service,
 )
 from services.smm_api import ProviderError, get_adapter, mask_key
@@ -104,6 +105,10 @@ SETTING_HINTS = {
     "notice_autodelete_seconds": (
         "Kirim lama tampil pesan sementara dalam detik (0 = jangan hapus "
         "otomatis, 5 - 600)."
+    ),
+    "mini_app_url": (
+        "Kirim URL https halaman Mini App (contoh: https://domain.com/miniapp). "
+        "Tombol Mini App muncul di menu utama. Kirim - untuk mematikan."
     ),
     "force_join_enabled": (
         "Kirim 1 untuk mewajibkan bergabung ke channel sebelum membeli, "
@@ -1661,6 +1666,7 @@ async def _show_user(
         f"Telegram ID: <code>{user['telegram_id']}</code>\n"
         f"Total Pesanan: {int(stats['total']) if stats else 0}\n"
         f"Total Pembayaran: {format_rupiah(stats['spent'] if stats else 0)}\n"
+        f"Saldo: <b>{format_rupiah(user['balance'] or 0)}</b>\n"
         f"Terdaftar: {fmt_dt(user['created_at'])}\n"
         f"Terakhir Aktif: {fmt_dt(user['last_seen'])}\n"
         f"Status: <b>{'Diblokir 🚫' if user['is_blocked'] else 'Aktif ✅'}</b>"
@@ -2187,6 +2193,32 @@ async def _route(
 
     if section == "user" and args and args[0].isdigit():
         await _show_user(update, context, int(args[0]))
+        return
+
+    if section == "bal" and args and args[0].isdigit():
+        user_id = int(args[0])
+        user = await db.fetchone("SELECT * FROM users WHERE id = ?", (user_id,))
+        if not user:
+            await helpers.render(
+                update.callback_query, "Pengguna tidak ditemukan.", admin_kb.back_admin("adm:users:0")
+            )
+            return
+        context.user_data["admin_input"] = {
+            "kind": "user_balance",
+            "user_id": user_id,
+        }
+        context.user_data["state"] = "admin_input"
+        await helpers.render(
+            update.callback_query,
+            "💰 <b>Tambah / Kurangi Saldo</b>\n\n"
+            f"Pengguna: <b>{esc(user['full_name'] or user['username'] or user['telegram_id'])}"
+            "</b>\n"
+            f"Saldo sekarang: <b>{format_rupiah(user['balance'] or 0)}</b>\n\n"
+            "Kirim nominal yang ditambahkan, contoh: <code>50000</code>.\n"
+            "Untuk mengurangi saldo, beri tanda minus: <code>-10000</code>.\n"
+            "Ketik <b>batal</b> untuk membatalkan.",
+            admin_kb.back_admin(f"adm:user:{user_id}", "⬅️ Detail Pengguna"),
+        )
         return
 
     if section == "user" and len(args) >= 2 and args[0] in ("b", "block") and args[1].isdigit():
@@ -3680,6 +3712,20 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                     await fail("Tautan harus https://t.me/namachannel.")
                     return True
             await db.set_setting(key, value)
+        elif key == "mini_app_url":
+            if text.strip() == "-":
+                await db.set_setting(key, "")
+                await done(
+                    "Tombol Mini App dimatikan.",
+                    admin_kb.back_admin("adm:set", "⬅️ Pengaturan"),
+                )
+                return True
+            if not text.startswith("https://") or len(text) > 300:
+                await fail(
+                    "URL Mini App harus diawali https:// dan maksimal 300 karakter."
+                )
+                return True
+            await db.set_setting(key, text)
         else:
             limit = {
                 "bot_name": 60,
@@ -3695,6 +3741,52 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         await done(
             f"Pengaturan <b>{esc(key)}</b> disimpan.",
             admin_kb.back_admin("adm:set", "⬅️ Pengaturan"),
+        )
+        return True
+
+    # ------------------------------------------------------------- saldo
+    if kind == "user_balance":
+        user_id = int(pending.get("user_id") or 0)
+        amount = wallet_service.parse_amount(text)
+        if amount is None:
+            await fail(
+                "Nominal tidak valid. Contoh: 50000 untuk menambah, "
+                "-10000 untuk mengurangi."
+            )
+            return True
+        target = await db.fetchone("SELECT * FROM users WHERE id = ?", (user_id,))
+        if not target:
+            await fail("Pengguna tidak ditemukan.")
+            return True
+        try:
+            new_balance = await wallet_service.add(
+                db,
+                int(target["telegram_id"]),
+                amount,
+                "Ditambahkan admin" if amount > 0 else "Dikurangi admin",
+                uid,
+            )
+        except ValueError as exc:
+            await fail(str(exc))
+            return True
+        lang = str(target.get("lang") or "id")
+        from utils import i18n
+
+        try:
+            await notify.notify_user(
+                context.bot,
+                int(target["telegram_id"]),
+                i18n.t(lang, "bal_title")
+                + "\n\n"
+                + i18n.t(lang, "bal_amount", amount=format_rupiah(new_balance))
+                + "\n"
+                + wallet_service.format_signed(amount),
+            )
+        except Exception:  # noqa: BLE001 - saldo tetap tersimpan
+            logger.warning("Gagal memberi tahu saldo pengguna.", exc_info=True)
+        await done(
+            f"Saldo pengguna diperbarui. Saldo baru: {format_rupiah(new_balance)}",
+            admin_kb.back_admin(f"adm:user:{user_id}", "⬅️ Detail Pengguna"),
         )
         return True
 

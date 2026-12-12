@@ -613,6 +613,7 @@ def user_actions(user: Mapping[str, Any]) -> InlineKeyboardMarkup:
         toggle = btn("🚫 Blokir Pengguna", f"adm:user:b:{user_id}", style="danger")
     return kb(
         [
+            [btn("💰 Tambah / Kurangi Saldo", f"adm:bal:{user_id}", style="success")],
             [toggle],
             [btn("⬅️ Daftar Pengguna", "adm:users:0", style="primary")],
         ]
@@ -693,6 +694,13 @@ def settings_menu() -> InlineKeyboardMarkup:
                 btn(
                     "⏱️ Auto Hapus Pesan",
                     "adm:set:k:notice_autodelete_seconds",
+                    style="primary",
+                )
+            ],
+            [
+                btn(
+                    "🌐 URL Mini App",
+                    "adm:set:k:mini_app_url",
                     style="primary",
                 )
             ],

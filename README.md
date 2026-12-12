@@ -32,6 +32,8 @@ Bot Telegram profesional untuk berjualan layanan **SMM Panel** (followers, likes
 22. [Struk Pembelian, Channel Telegram & Kelola Riwayat Chat](#22-struk-pembelian-channel-telegram--kelola-riwayat-chat)
 23. [Pengalaman UI/UX (Upgrade)](#23-pengalaman-uiux-upgrade)
 24. [Animasi: GIF, Sticker & Confetti](#24-animasi-gif-sticker--confetti)
+25. [Jumlah ➖/➕, Timer, Info Bot & Wajib Join](#25-jumlah--timer-per-detik-info-bot--wajib-join-channel)
+26. [Bahasa, Saldo, Notifikasi Stok & Mini App](#26-bahasa-saldo-notifikasi-stok--mini-app)
 
 ---
 
@@ -1653,3 +1655,57 @@ Atur di **Menu Admin → Pengaturan Bot**:
 6. Aktifkan wajib join, isi kedua channel, lalu tekan **Menu Layanan** dengan
    akun yang belum join → layar 🔒 muncul. Join, tekan **CEK KEANGGOTAAN** →
    akses terbuka. Keluar dari channel, tekan Menu Layanan lagi → ditolak.
+
+---
+
+## 26. Bahasa, Saldo, Notifikasi Stok & Mini App
+
+### 26.1 Bahasa (Indonesia, English, Melayu, 中文)
+
+- Tombol **🌐 Bahasa / Language / 语言** di menu utama membuka 4 pilihan.
+- Pilihan disimpan di kolom `users.lang`; bahasa aktif diberi ✅.
+- Label menu utama, layar bahasa, layar saldo, dan pesan notifikasi stok
+  memakai bahasa pilihan. Nama layanan, katalog, dan teks buatan admin tetap
+  memakai teks aslinya (tidak diterjemahkan otomatis).
+- Semua teks ada di `utils/i18n.py`; tambah kunci baru di sana bila perlu.
+
+### 26.2 Saldo pengguna (ditambahkan admin)
+
+- Menu Admin → **👥 Kelola Pengguna** → pilih pengguna →
+  **💰 Tambah / Kurangi Saldo**.
+- Kirim `50000` untuk menambah, `-10000` untuk mengurangi. Saldo tidak boleh
+  minus.
+- Setiap perubahan dicatat di `balance_logs` (nominal, catatan, admin, waktu)
+  dan pengguna menerima pesan saldo baru.
+- Pengguna melihat saldo dan 5 mutasi terakhir lewat **💰 Saldo Saya**.
+- Saldo **belum** dipotong otomatis untuk pembelian; pembayaran tetap memakai
+  alur invoice yang sudah ada.
+
+### 26.3 Notifikasi stok katalog
+
+- Varian dengan stok 0 menampilkan **🔔 Beri Tahu Saya** (bukan tombol pesan).
+- Pendaftar disimpan di `stock_alerts`. Job `stock_alerts` berjalan tiap 10
+  menit; saat `skp_variants.stock > 0` dan status `active`, pendaftar diberi
+  tahu sekali, lalu barisnya dihapus.
+- Stok -1 (tanpa batas) tidak pernah dianggap habis.
+
+### 26.4 Mini App
+
+- Halaman statis `miniapp/index.html` + data `GET /miniapp/catalog.json`
+  disajikan oleh `webhook.py`. Isinya katalog SKP aktif dengan harga jual
+  (markup sudah dihitung) dan status stok.
+- Isi **Menu Admin → Pengaturan Bot → 🌐 URL Mini App** dengan URL https
+  halaman itu, contoh `https://domainkamu.com/miniapp`. Bot harus berjalan
+  dengan `WEBHOOK_URL` https agar halaman ini bisa dibuka.
+- Setelah URL disimpan, tombol **🌐 Mini App** muncul di menu utama. Kirim `-`
+  untuk mematikan tombol.
+
+### 26.5 Uji manual
+
+1. Menu → 🌐 Bahasa → pilih English → label menu berubah dan tetap sama
+   setelah kirim /start ulang.
+2. Admin → Kelola Pengguna → tambah saldo 50000 → pengguna menerima pesan dan
+   **Saldo Saya** menampilkan Rp50.000. Coba `-60000` → ditolak.
+3. Buka produk berstok 0 → tekan 🔔 → naikkan stok varian di server
+   (`UPDATE skp_variants SET stock = 5 …`) → tunggu job → pesan masuk.
+4. Isi URL Mini App lalu tekan tombolnya di menu utama di HP.

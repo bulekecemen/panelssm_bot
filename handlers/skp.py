@@ -12,8 +12,8 @@ from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
 from keyboards import skp_kb
-from services import animations, notify, skp, skp_pay
-from utils import helpers
+from services import animations, notify, skp, skp_pay, stock_alerts
+from utils import helpers, i18n
 from utils.helpers import esc, format_rupiah
 
 logger = logging.getLogger(__name__)
@@ -188,9 +188,20 @@ async def _show_variant(query, context: ContextTypes.DEFAULT_TYPE, variant_id: i
         f"Harga: <b>{format_rupiah(price)}</b>",
         f"Proses: {esc((row.get('order_process') or 'otomatis').upper())}",
     ]
-    if int(row.get("stock") or -1) >= 0:
-        lines.append(f"Stok: {row.get('stock')}")
+    lang = i18n.normalize(
+        await db.scalar(
+            "SELECT lang FROM users WHERE telegram_id = ?",
+            (int(query.from_user.id),),
+            default="id",
+        )
+    )
+    stock = int(row.get("stock") or -1)
+    if stock >= 0:
+        lines.append(f"Stok: {stock}")
     lines.append("")
+    if stock == 0:
+        lines.append(i18n.t(lang, "stock_out"))
+        lines.append("")
     lines.append("Data yang dibutuhkan:")
     for field in fields:
         lines.append(f"• {esc(field['label'])}")
@@ -203,6 +214,8 @@ async def _show_variant(query, context: ContextTypes.DEFAULT_TYPE, variant_id: i
             int(variant_id),
             int(row["product_id"]),
             skp.validation_available(row),
+            out_of_stock=stock == 0,
+            notify_label=i18n.t(lang, "stock_btn"),
         ),
     )
 
@@ -501,7 +514,7 @@ async def cb_skp(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     page = args[1] if len(args) > 1 and args[1].isdigit() else ""
     # Animasi loading hanya saat pindah layar. Tombol halaman dan tombol kecil
     # (Cek ID) tidak memutar animasi supaya terasa cepat.
-    same_screen = action == "chk" or (
+    same_screen = action in ("chk", "na") or (
         action in ("c", "p") and page and int(page) > 0
     )
     if not same_screen:
@@ -531,6 +544,30 @@ async def cb_skp(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if action == "v" and args and args[0].isdigit():
             await helpers.safe_answer(query)
             await _show_variant(query, context, int(args[0]))
+            return
+        if action == "na" and args and args[0].isdigit():
+            db = _db(context)
+            variant_id = int(args[0])
+            added = await stock_alerts.subscribe(
+                db, int(update.effective_user.id), stock_alerts.KIND_SKP, variant_id
+            )
+            info = await stock_alerts.variant_info(db, variant_id)
+            lang = i18n.normalize(
+                await db.scalar(
+                    "SELECT lang FROM users WHERE telegram_id = ?",
+                    (int(update.effective_user.id),),
+                    default="id",
+                )
+            )
+            message = i18n.t(lang, "stock_ok" if added else "stock_already")
+            await helpers.safe_answer(query, message)
+            if info:
+                await helpers.render(
+                    query,
+                    ("🔔 <b>" + esc(str(info.get("product_name") or "")) + "</b>\n"
+                     + esc(str(info.get("name") or "")) + "\n\n" + message),
+                    skp_kb.back("⬅️ Kembali", f"skp:p:{info['product_id']}:0"),
+                )
             return
         if action == "buy" and args and args[0].isdigit():
             await helpers.safe_answer(query)

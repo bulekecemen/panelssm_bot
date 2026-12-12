@@ -40,9 +40,10 @@ from services import (
     receipts,
     rich as rich_service,
     start_loading,
+    wallet,
 )
 from services.orders import is_final_status, order_label, order_progress, payment_label
-from utils import helpers, validators
+from utils import helpers, i18n, validators
 from utils.helpers import (
     esc,
     fmt_dt,
@@ -105,6 +106,19 @@ COUNTDOWN_STATUSES = {
 
 def get_db(context: ContextTypes.DEFAULT_TYPE) -> Database:
     return context.application.bot_data["db"]
+
+
+def _lang(user: "Mapping[str, Any] | None") -> str:
+    """Bahasa tampilan pengguna (bawaan: Indonesia)."""
+
+    return i18n.normalize((user or {}).get("lang"))
+
+
+def _mini_app_url(settings: "Mapping[str, Any] | None") -> str:
+    """URL Mini App; hanya URL https yang sah dipakai tombol WebApp."""
+
+    value = str((settings or {}).get("mini_app_url") or "").strip()
+    return value if value.startswith("https://") else ""
 
 
 async def upsert_user(db: Database, tg_user) -> "dict[str, Any]":
@@ -874,7 +888,11 @@ async def show_main(
         await boot.fail("Inisialisasi server gagal diselesaikan.", menus.retry())
         return
 
-    kb = menus.main_menu(is_admin(tg_user.id if tg_user else None))
+    kb = menus.main_menu(
+        is_admin(tg_user.id if tg_user else None),
+        lang=_lang(user),
+        mini_app_url=_mini_app_url(settings),
+    )
     banner = _menu_banner(settings)
     banner_tag, banner_media, banner_photo = _rich_banner(banner)
     rich_html = _menu_rich_html(
@@ -2874,6 +2892,62 @@ async def _delete_own_chat(
     await helpers.render(query, "\n".join(lines), menus.back_menu())
 
 
+async def _show_language(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    user: "Mapping[str, Any] | None" = None,
+    note: str = "",
+) -> None:
+    """Layar pilih bahasa: Indonesia, English, Melayu, 中文."""
+
+    db = get_db(context)
+    if user is None:
+        user = await upsert_user(db, update.effective_user)
+    lang = _lang(user)
+    lines = [i18n.t(lang, "lang_title"), "", i18n.t(lang, "lang_choose"), ""]
+    for code, label in i18n.LANGS.items():
+        mark = "✅ " if code == lang else ""
+        lines.append(f"{mark}{label}")
+    lines.extend(["", f"<i>{i18n.t(lang, 'lang_note')}</i>"])
+    if note:
+        lines.insert(0, f"✅ <b>{esc(note)}</b>\n")
+    await helpers.render(
+        update.callback_query, "\n".join(lines), menus.language_menu(lang, lang)
+    )
+
+
+async def _show_balance(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """Layar saldo pengguna: jumlah dan mutasi terakhir."""
+
+    db = get_db(context)
+    user = await upsert_user(db, update.effective_user)
+    lang = _lang(user)
+    tg_id = int(user["telegram_id"])
+    amount = await wallet.balance(db, tg_id)
+    rows = await wallet.history(db, tg_id, 5)
+    lines = [
+        i18n.t(lang, "bal_title"),
+        "",
+        i18n.t(lang, "bal_amount", amount=format_rupiah(amount)),
+        "",
+    ]
+    if rows:
+        lines.append(i18n.t(lang, "bal_history"))
+        for row in rows:
+            note = str(row.get("note") or "").strip()
+            lines.append(
+                f"• <b>{esc(wallet.format_signed(int(row['amount'] or 0)))}</b>"
+                f" — {esc(fmt_dt(row.get('created_at'), '%d/%m/%Y %H:%M'))}"
+                + (f"\n  <i>{esc(note)}</i>" if note else "")
+            )
+    else:
+        lines.append(i18n.t(lang, "bal_empty"))
+    lines.extend(["", f"<i>{i18n.t(lang, 'bal_note')}</i>"])
+    await helpers.render(update.callback_query, "\n".join(lines), menus.wallet_menu(lang))
+
+
 async def cb_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     await helpers.safe_answer(query)
@@ -2892,7 +2966,13 @@ async def cb_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     # Animasi loading untuk semua menu. Menu utama sudah memutarnya sendiri.
     # Tombol jumlah ➖/➕ hanya mengubah angka di layar yang sama, jadi dilewati
     # supaya terasa cepat.
-    if action != "home" and action not in ("qty_minus", "qty_plus", "qty_cur"):
+    if action != "home" and action not in (
+        "qty_minus",
+        "qty_plus",
+        "qty_cur",
+        "lang",
+        "bal",
+    ) and not action.startswith("lang:"):
         try:
             settings = await db.get_settings()
             await animations.loading(
@@ -2928,6 +3008,20 @@ async def cb_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         context.user_data.pop("draft", None)
         context.user_data.pop("state", None)
         await show_main(update, context)
+    elif action == "lang":
+        await _show_language(update, context, user)
+    elif action.startswith("lang:"):
+        code = i18n.normalize(action.split(":", 1)[1])
+        await db.execute(
+            "UPDATE users SET lang = ? WHERE telegram_id = ?",
+            (code, int(user["telegram_id"])),
+        )
+        user = dict(user)
+        user["lang"] = code
+        await helpers.safe_answer(query, i18n.t(code, "lang_saved"))
+        await _show_language(update, context, user, note=i18n.t(code, "lang_saved"))
+    elif action == "bal":
+        await _show_balance(update, context)
     elif action == "buy":
         if not await _passes_force_join(update, context):
             return
