@@ -38,6 +38,7 @@ from services import (
     zannpay_flow as zannpay_service,
     pricing,
     receipts,
+    rich as rich_service,
 )
 from services.orders import is_final_status, order_label, order_progress, payment_label
 from utils import helpers, validators
@@ -215,6 +216,83 @@ def _main_text(
         )
     lines.append(info or "Selamat datang! Silakan pilih menu di bawah ini 👇")
     return "\n".join(lines)
+
+
+def _menu_rich_html(
+    settings: Mapping[str, Any],
+    user: "Mapping[str, Any] | None" = None,
+    total_orders: int = 0,
+    total_paid: int = 0,
+    bot_paid: int = 0,
+    total_members: int = 0,
+) -> str:
+    """HTML rich message menu utama: data member dalam tabel Info/Detail."""
+
+    name = str(settings.get("bot_name") or "PENELSSMSTORE").strip().upper()
+    info = str(settings.get("store_info") or "").strip()
+    tagline = str(
+        settings.get("menu_tagline") or "⭐ Trusted & High Quality Product"
+    ).strip()
+    parts = [
+        f"<p><b>{esc(name)}</b></p>",
+        f"<p>👤 AUTO ORDER {esc(name)}</p>",
+        f"<p>{esc(tagline)}</p>",
+    ]
+    if user is not None:
+        username = str(user.get("username") or "").strip()
+        rows = (
+            ("👥 Member", "@" + esc(username) if username else "-"),
+            ("🆔 User ID", f"<code>{int(user['telegram_id'])}</code>"),
+            ("🧾 Total Pesanan", str(int(total_orders))),
+            ("💸 Total Transaksi", esc(format_rupiah(total_paid))),
+            ("📅 Bergabung", esc(fmt_dt(user.get("created_at"), "%d/%m/%Y"))),
+            ("💰 Total Pendapatan Bot", esc(format_rupiah(bot_paid))),
+            ("👥 Total Member", str(int(total_members))),
+            ("⏱ Runtime", esc(_runtime_text())),
+        )
+        cells = "".join(
+            f"<tr><td>{label}</td><td>{value}</td></tr>" for label, value in rows
+        )
+        parts.append(
+            "<table bordered striped>"
+            "<tr><th>Info</th><th>Detail</th></tr>"
+            f"{cells}</table>"
+        )
+    parts.append(
+        f"<p>{esc(info)}</p>"
+        if info
+        else "<p>Selamat datang! Silakan pilih menu di bawah ini 👇</p>"
+    )
+    return "".join(parts)
+
+
+async def _edit_rich(
+    bot: Any, message: Any, html_text: str, kb: Any
+) -> bool:
+    """Ganti isi pesan lama dengan tabel rich message. False = pakai cara lama."""
+
+    chat = getattr(message, "chat", None)
+    chat_id = getattr(chat, "id", None)
+    message_id = getattr(message, "message_id", None)
+    if not chat_id or not message_id:
+        return False
+    try:
+        await rich_service.edit(bot, int(chat_id), int(message_id), html_text, kb)
+        return True
+    except Exception as exc:  # noqa: BLE001 - tabel opsional, jangan gagalkan menu
+        logger.info("Edit tabel menu gagal (%s); pakai tampilan teks.", exc)
+        return False
+
+
+async def _send_rich(bot: Any, chat_id: int, html_text: str, kb: Any) -> bool:
+    """Kirim menu utama sebagai rich message. False = pakai cara lama."""
+
+    try:
+        await rich_service.send(bot, int(chat_id), html_text, kb)
+        return True
+    except Exception as exc:  # noqa: BLE001 - tabel opsional, jangan gagalkan menu
+        logger.warning("Kirim tabel menu gagal (%s); pakai tampilan teks.", exc)
+        return False
 
 
 def _menu_banner(settings: "Mapping[str, Any] | None" = None) -> "Any":
@@ -682,10 +760,15 @@ async def show_main(
 
     kb = menus.main_menu(is_admin(tg_user.id if tg_user else None))
     banner = _menu_banner(settings)
+    rich_html = _menu_rich_html(
+        settings, user, total_orders, total_paid, bot_paid, total_members
+    )
 
     if update.callback_query:
         # Animasi "loading" hanya saat menu dibuka lewat tombol, bukan /start.
         await animations.loading(context.bot, tg_user.id if tg_user else None, settings)
+        if await _edit_rich(context.bot, update.callback_query.message, rich_html, kb):
+            return
         await helpers.render(update.callback_query, text, kb, photo=banner)
         return
 
@@ -697,24 +780,18 @@ async def show_main(
             )
         except Exception:  # noqa: BLE001 - edit gagal, lanjut kirim hasil
             logger.debug("Edit tahap loading gagal.", exc_info=True)
-        if banner is None:
-            try:
-                await placeholder.edit_text(
-                    text,
-                    reply_markup=kb,
-                    parse_mode=ParseMode.HTML,
-                    disable_web_page_preview=True,
-                )
-                return
-            except Exception:  # noqa: BLE001 - pesan bisa sudah hilang
-                logger.debug("Edit menu akhir gagal; kirim pesan baru.", exc_info=True)
-        else:
-            try:
-                await placeholder.delete()
-            except Exception:  # noqa: BLE001 - pesan boleh sudah hilang
-                logger.debug("Gagal menghapus pesan loading.", exc_info=True)
+        if await _edit_rich(context.bot, placeholder, rich_html, kb):
+            return
+        try:
+            await placeholder.delete()
+        except Exception:  # noqa: BLE001 - pesan boleh sudah hilang
+            logger.debug("Gagal menghapus pesan loading.", exc_info=True)
 
     message = update.effective_message
+    chat = update.effective_chat or getattr(message, "chat", None)
+    chat_id = getattr(chat, "id", None)
+    if chat_id and await _send_rich(context.bot, int(chat_id), rich_html, kb):
+        return
     if banner is not None:
         try:
             await message.reply_photo(
