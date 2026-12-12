@@ -16,6 +16,7 @@ from keyboards import admin_kb, menus, nokos_kb
 from services import (
     animations,
     channel,
+    forcejoin,
     mutations,
     nokos as nokos_service,
     notify,
@@ -141,6 +142,44 @@ async def _render(update: Update, text: str, kb, photo=None) -> Any:
         parse_mode=ParseMode.HTML,
         disable_web_page_preview=True,
     )
+
+
+async def _force_join_blocks(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, settings: Mapping[str, Any]
+) -> bool:
+    """True bila pengguna wajib bergabung tetapi belum/tidak lagi bergabung.
+
+    Pemeriksaan memakai Telegram Bot API setiap kali, jadi pengguna yang keluar
+    dari channel harus membuka akses lagi sebelum memakai Nokos.
+    """
+
+    state = await forcejoin.check(
+        context.bot, settings, int(update.effective_user.id)
+    )
+    if state.get("joined"):
+        return False
+    channels = forcejoin.channels(settings)
+    missing = {str(item.get("key") or "") for item in state.get("missing") or []}
+    lines = [
+        "🔒 <b>AKSES BELUM TERBUKA</b>",
+        "",
+        "Untuk memakai Nokos, bergabung dulu ke channel berikut:",
+        "",
+    ]
+    for index, item in enumerate(channels, 1):
+        mark = (
+            "✅"
+            if str(item.get("key") or "") not in missing
+            else str(item.get("emoji") or "📢")
+        )
+        lines.append(f"{index}. {mark} {esc(item.get('label') or 'Channel')}")
+    lines.extend(["", "Setelah bergabung, tekan tombol <b>CEK KEANGGOTAAN</b>."])
+    if update.callback_query:
+        await helpers.safe_answer(
+            update.callback_query, "Ikuti channel wajib dulu untuk membuka akses.", True
+        )
+    await _render(update, "\n".join(lines), menus.force_join(channels))
+    return True
 
 
 # ------------------------------------------------------------------ katalog
@@ -1314,6 +1353,8 @@ async def cb_nokos(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             nokos_kb.back_home("🏠 Menu Utama", "m:home"),
         )
         return
+    if await _force_join_blocks(update, context, settings):
+        return
     if not nokos_service.is_enabled(settings):
         await _render(
             update,
@@ -1766,6 +1807,8 @@ async def nokos_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         await update.effective_message.reply_text(
             "🚫 Akun kamu diblokir. Hubungi admin untuk informasi lebih lanjut."
         )
+        return
+    if await _force_join_blocks(update, context, settings):
         return
     if not nokos_service.is_enabled(settings):
         await _render(

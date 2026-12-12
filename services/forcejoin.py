@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from typing import Any, Mapping
 
 from telegram.constants import ChatMemberStatus
@@ -20,11 +21,19 @@ from config import (
     STORE_CHANNEL_URL,
     TESTIMONI_CHANNEL_ID,
     TESTIMONI_CHANNEL_URL,
+    is_admin,
 )
 
 logger = logging.getLogger(__name__)
 
 ENABLED_KEY = "force_join_enabled"
+
+# Cache singkat untuk hasil "sudah bergabung" saja.
+# Hasil "belum bergabung" dan error tidak disimpan, jadi user yang baru join
+# atau baru keluar langsung terlihat statusnya.
+JOIN_CACHE_SECONDS = 30
+_JOIN_CACHE: "dict[tuple[str, int], float]" = {}
+_JOIN_CACHE_MAX = 5000
 
 # Status yang dianggap sudah bergabung. LEFT dan KICKED (BANNED) tidak.
 JOINED_STATUSES = frozenset(
@@ -137,20 +146,60 @@ def is_ready(settings: Mapping[str, Any]) -> bool:
     return is_enabled(settings) and bool(channels(settings))
 
 
-async def is_joined(bot: Any, chat_id: str, user_id: int) -> "tuple[bool, str | None]":
-    """``(sudah bergabung, pesan error)``. Error = jangan beri akses."""
+def is_required_for(settings: Mapping[str, Any], user_id: int) -> bool:
+    """True bila pengguna ini wajib bergabung.
 
+    Admin dan owner (``ADMIN_IDS``) tidak pernah diwajibkan, jadi pemilik bot
+    tetap bisa mengelola bot walau belum bergabung ke channel.
+    """
+
+    if is_admin(user_id):
+        return False
+    return is_ready(settings)
+
+
+def _cache_already_joined(chat_id: str, user_id: int) -> bool:
+    key = (str(chat_id), int(user_id))
+    stamp = _JOIN_CACHE.get(key)
+    if stamp is None:
+        return False
+    if time.monotonic() - stamp > JOIN_CACHE_SECONDS:
+        _JOIN_CACHE.pop(key, None)
+        return False
+    return True
+
+
+def _cache_mark_joined(chat_id: str, user_id: int) -> None:
+    if len(_JOIN_CACHE) >= _JOIN_CACHE_MAX:
+        _JOIN_CACHE.clear()
+    _JOIN_CACHE[(str(chat_id), int(user_id))] = time.monotonic()
+
+
+async def is_joined(
+    bot: Any, chat_id: str, user_id: int, use_cache: bool = True
+) -> "tuple[bool, str | None]":
+    """``(sudah bergabung, pesan error)``. Error = jangan beri akses.
+
+    Hasil positif disimpan paling lama ``JOIN_CACHE_SECONDS`` detik agar tombol
+    menu tidak memanggil Telegram berulang kali. Hasil negatif selalu baru.
+    """
+
+    if use_cache and _cache_already_joined(chat_id, user_id):
+        return True, None
     try:
         member = await bot.get_chat_member(chat_id=chat_id, user_id=int(user_id))
     except Exception as exc:  # noqa: BLE001 - jaringan/izin/ID salah
         logger.info("Gagal memeriksa anggota %s: %s", chat_id, exc)
         return False, str(exc)[:200]
     status = getattr(member, "status", None)
-    return status in JOINED_STATUSES, None
+    joined = status in JOINED_STATUSES
+    if use_cache and joined:
+        _cache_mark_joined(chat_id, user_id)
+    return joined, None
 
 
 async def check(
-    bot: Any, settings: Mapping[str, Any], user_id: int
+    bot: Any, settings: Mapping[str, Any], user_id: int, use_cache: bool = True
 ) -> "dict[str, Any]":
     """Periksa semua channel wajib.
 
@@ -158,7 +207,7 @@ async def check(
     "errors": [str]}``. ``joined`` hanya True bila semua channel valid.
     """
 
-    required = is_ready(settings)
+    required = is_required_for(settings, user_id)
     result: "dict[str, Any]" = {
         "required": required,
         "joined": True,
@@ -169,7 +218,9 @@ async def check(
         return result
 
     for item in channels(settings):
-        ok, error = await is_joined(bot, item["chat_id"], user_id)
+        ok, error = await is_joined(
+            bot, item["chat_id"], user_id, use_cache=use_cache
+        )
         if ok:
             continue
         result["joined"] = False

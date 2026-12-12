@@ -1451,9 +1451,21 @@ Atur di **Menu Admin → Pengaturan Bot**:
 
 - Bot **harus menjadi admin** di kedua channel, jika tidak `get_chat_member`
   gagal dan akses tetap ditutup.
-- Diperiksa saat membuka **Menu Layanan** (`m:buy`), saat menekan tombol beli
-  layanan (`buy:<id>`), dan saat menekan Konfirmasi Pesanan (`co:`). Pemeriksaan
-  selalu baru ke Telegram Bot API, jadi pengguna yang keluar channel ditolak.
+- Diperiksa ulang di **setiap tombol menu** (`m:…`), tombol katalog
+  (`cat|ig|pf|c|s|d|buy|srch|fav:`), tombol pesanan (`co|pm|…|payproof:`), dan
+  **menu Nokos** (`nks:…`, `/nokos`). Pengguna yang keluar channel harus
+  membuka akses lagi lewat **🔄 CEK KEANGGOTAAN**.
+- Tombol yang tetap boleh dipakai tanpa join: `home`, `info`, `info:refresh`,
+  `access`, `access:check`, `guide`, `contact`, `delchat`.
+- **Admin/owner** (`ADMIN_IDS`) tidak pernah diwajibkan bergabung. Info Bot
+  menulis `Status akses: Tidak diwajibkan` untuk mereka.
+- Syarat ini hanya aktif bila `force_join_enabled = 1`; `0` membuat semua
+  pengguna melihat `Status akses: Tidak diwajibkan`.
+- Hasil **sudah bergabung** disimpan di cache memori 30 detik
+  (`JOIN_CACHE_SECONDS`). Hasil **belum bergabung** dan error tidak pernah
+  disimpan, jadi user yang baru join langsung terbaca. Tombol **🔄 CEK
+  KEANGGOTAAN** selalu memeriksa ulang tanpa cache. Jadi user yang keluar
+  channel kehilangan akses paling lambat 30 detik setelah pemeriksaan terakhir.
 - Tanpa join → layar 🔒 dengan tombol gabung, **🔄 CEK KEANGGOTAAN**, dan kembali.
 - Status `LEFT`/`KICKED`, ID salah, atau error jaringan **tidak pernah** membuka
   akses.

@@ -59,6 +59,21 @@ AUTO_FLOWS = {
     "zannpay": zannpay_service,
 }
 
+# Tombol yang tetap bisa dipakai walau syarat bergabung belum terpenuhi.
+_ACCESS_FREE_ACTIONS = frozenset(
+    {
+        "home",
+        "info",
+        "info:refresh",
+        "access",
+        "access:check",
+        "guide",
+        "contact",
+        "delchat",
+        "delchat:yes",
+    }
+)
+
 PER_PAGE = 8
 HISTORY_PER_PAGE = 6
 MAX_TARGET_LEN = 500
@@ -250,12 +265,17 @@ def _access_label(state: Mapping[str, Any]) -> str:
 
 
 async def _force_state(
-    context: ContextTypes.DEFAULT_TYPE, settings: Mapping[str, Any], user_id: int
+    context: ContextTypes.DEFAULT_TYPE,
+    settings: Mapping[str, Any],
+    user_id: int,
+    use_cache: bool = True,
 ) -> "dict[str, Any]":
     """Periksa syarat bergabung. Kegagalan pemeriksaan = akses ditutup."""
 
     try:
-        return await forcejoin.check(context.bot, settings, int(user_id))
+        return await forcejoin.check(
+            context.bot, settings, int(user_id), use_cache=use_cache
+        )
     except Exception:  # noqa: BLE001 - jangan pernah membuka akses karena error
         logger.exception("Pemeriksaan syarat bergabung gagal.")
         return {"required": True, "joined": False, "missing": [], "errors": ["gagal memeriksa channel"]}
@@ -272,6 +292,18 @@ async def _show_force_join(
     settings = await db.get_settings()
     if state is None:
         state = await _force_state(context, settings, int(update.effective_user.id))
+    if not state.get("required"):
+        await helpers.safe_answer(
+            update.callback_query, "Akun ini tidak diwajibkan bergabung."
+        )
+        await helpers.render(
+            update.callback_query,
+            "🔓 <b>AKSES TERBUKA</b>\n\n"
+            "Akun ini tidak diwajibkan bergabung ke channel.\n"
+            "Semua fitur bisa dipakai.",
+            menus.back_menu(),
+        )
+        return
     channels = forcejoin.channels(settings)
     missing_keys = {str(item.get("key") or "") for item in state.get("missing") or []}
     lines = [
@@ -365,14 +397,15 @@ async def _show_bot_info(
         f"• <b>{html.escape(str(label))}</b>: {html.escape(str(value))}"
         for label, value in rows
     )
-    text = (
-        "📊 <b>INFORMASI BOT</b>\n\n"
-        f"{details}\n\n"
-        "ℹ️ Untuk membuka seluruh fitur, tekan tombol <b>DAPATKAN AKSES</b>."
+    access_available = bool(state.get("required") and not state.get("joined"))
+    note = (
+        "ℹ️ Akses ditutup karena kamu belum atau sudah tidak bergabung ke "
+        "channel. Tekan <b>DAPATKAN AKSES</b> untuk membukanya lagi."
+        if access_available
+        else "ℹ️ Akses akun ini terbuka."
     )
-    kb = menus.info_menu(
-        access_available=bool(state.get("required") and not state.get("joined"))
-    )
+    text = "📊 <b>INFORMASI BOT</b>\n\n" f"{details}\n\n" f"{note}"
+    kb = menus.info_menu(access_available=access_available)
     if not await helpers.finish_loading(placeholder, text, kb):
         await helpers.render(query, text, kb)
 
@@ -389,7 +422,10 @@ async def _check_force_join(
         await helpers.safe_answer(query, "Syarat bergabung sedang tidak aktif.")
         await show_main(update, context)
         return
-    state = await _force_state(context, settings, int(update.effective_user.id))
+    # Tombol ini sengaja melewati cache: hasil harus yang terbaru dari Telegram.
+    state = await _force_state(
+        context, settings, int(update.effective_user.id), use_cache=False
+    )
     if state.get("joined"):
         await helpers.safe_answer(
             query, "✅ Verifikasi berhasil. Akses berhasil dibuka."
@@ -2543,6 +2579,14 @@ async def cb_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     action = query.data.split(":", 1)[1] if ":" in query.data else ""
+
+    # Syarat bergabung diperiksa ulang di setiap tombol. Pengguna yang keluar
+    # dari channel langsung kehilangan akses dan harus membukanya lagi.
+    if action not in _ACCESS_FREE_ACTIONS and not await _passes_force_join(
+        update, context
+    ):
+        return
+
     if action == "delchat":
         await helpers.render(
             query,
@@ -2682,6 +2726,10 @@ async def cb_catalog(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     parts = query.data.split(":")
     action = parts[0]
 
+    # Tombol katalog lama juga harus ikut syarat bergabung.
+    if not await _passes_force_join(update, context):
+        return
+
     if action in ("cat", "ig", "pf", "c", "s", "srch"):
         try:
             settings = await get_db(context).get_settings()
@@ -2748,6 +2796,10 @@ async def cb_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     parts = query.data.split(":")
     action = parts[0]
+
+    # Tombol pesanan/pembayaran lama juga harus ikut syarat bergabung.
+    if not await _passes_force_join(update, context):
+        return
 
     if action == "co" and len(parts) >= 2 and parts[1].isdigit():
         await helpers.safe_answer(query, "Membuat invoice…")
