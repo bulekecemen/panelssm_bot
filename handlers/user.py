@@ -893,7 +893,8 @@ async def show_main(
         return
 
     if placeholder is not None:
-        # Bar loading berhenti sebelum status lama dihapus.
+        # Biarkan bar loading tampil sebentar, lalu hentikan sebelum dihapus.
+        await helpers.wait_loading(placeholder)
         await helpers.stop_loading(placeholder)
         # Status tetap satu pesan sampai menu siap, seperti bot contoh.
         chat = update.effective_chat or getattr(placeholder, "chat", None)

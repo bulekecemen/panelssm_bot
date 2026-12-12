@@ -358,8 +358,13 @@ def loading_text(step: int = 0) -> str:
 
 LOADING_TEXT = loading_text()
 
+# Lama minimal pesan loading tampil sebelum diganti menu (detik), supaya bar
+# sempat terlihat dan tidak langsung terhapus.
+LOADING_MIN_SECONDS = LOADING_STEP_SECONDS * 4
+
 # Animasi bar loading yang sedang berjalan, per pesan (chat_id, message_id).
 _LOADING_TASKS: "dict[tuple[int, int], asyncio.Task]" = {}
+_LOADING_STARTED: "dict[tuple[int, int], float]" = {}
 
 
 def _loading_key(message: Any) -> "tuple[int, int] | None":
@@ -396,10 +401,31 @@ def _start_loading_animation(message: Any) -> None:
     if key is None:
         return
     try:
+        _LOADING_STARTED[key] = asyncio.get_running_loop().time()
         task = asyncio.create_task(_animate_loading(message, key))
     except RuntimeError:  # tidak ada event loop berjalan
+        _LOADING_STARTED.pop(key, None)
         return
     _LOADING_TASKS[key] = task
+
+
+async def wait_loading(placeholder: Any, minimum: "float | None" = None) -> None:
+    """Tunggu sebentar agar bar loading sempat terlihat sebelum diganti menu.
+
+    Tanpa jeda ini pesan loading bisa dihapus dalam beberapa milidetik saat
+    data menu sudah siap cepat, sehingga animasinya tidak pernah terlihat.
+    """
+
+    key = _loading_key(placeholder)
+    if key is None:
+        return
+    started = _LOADING_STARTED.get(key)
+    if started is None:
+        return
+    target = LOADING_MIN_SECONDS if minimum is None else float(minimum)
+    remaining = target - (asyncio.get_running_loop().time() - started)
+    if remaining > 0:
+        await asyncio.sleep(remaining)
 
 
 async def stop_loading(placeholder: Any) -> None:
@@ -408,6 +434,7 @@ async def stop_loading(placeholder: Any) -> None:
     key = _loading_key(placeholder)
     if key is None:
         return
+    _LOADING_STARTED.pop(key, None)
     task = _LOADING_TASKS.pop(key, None)
     if task is None or task.done():
         return
@@ -454,6 +481,7 @@ async def finish_loading(
 
     if placeholder is None:
         return False
+    await wait_loading(placeholder)
     await stop_loading(placeholder)
     try:
         await placeholder.edit_text(

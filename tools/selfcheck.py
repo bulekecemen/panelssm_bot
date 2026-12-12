@@ -3753,6 +3753,12 @@ async def run() -> None:
             "bar loading ber-quote naik 0% sampai 100%",
         )
         check(
+            helpers.LOADING_MIN_SECONDS >= 1.0
+            and "wait_loading" in main_src
+            and "wait_loading" in helpers.finish_loading.__code__.co_names,
+            "pesan loading tampil minimal 1 detik sebelum diganti menu",
+        )
+        check(
             "_main_failed" in main_src
             and "edit_text" in failed_src
             and "Coba Lagi" in menus.retry().inline_keyboard[0][0].text,
