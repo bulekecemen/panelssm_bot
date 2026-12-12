@@ -7,10 +7,15 @@ from typing import Any, Mapping, Sequence
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from keyboards.menus import btn, kb, neutral, primary, success, danger
+from utils import i18n
 from utils.helpers import format_rupiah
 
 
-def home(categories: Sequence[Mapping[str, Any]], synced: bool = True) -> InlineKeyboardMarkup:
+def home(
+    categories: Sequence[Mapping[str, Any]],
+    synced: bool = True,
+    lang: str = i18n.DEFAULT_LANG,
+) -> InlineKeyboardMarkup:
     rows: "list[list[InlineKeyboardButton]]" = []
     for index, row in enumerate(categories):
         label = str(row.get("button_label") or row.get("name") or "Kategori")
@@ -25,16 +30,20 @@ def home(categories: Sequence[Mapping[str, Any]], synced: bool = True) -> Inline
         )
     rows.append(
         [
-            primary("🔎 Cari Produk", "skp:search"),
-            primary("🧾 Pesanan Saya", "skp:hist"),
+            primary(i18n.t(lang, "skp_search"), "skp:search"),
+            primary(i18n.t(lang, "skp_hist"), "skp:hist"),
         ]
     )
-    rows.append([neutral("🏠 Menu Utama", "m:home")])
+    rows.append([neutral(i18n.t(lang, "menu_home"), "m:home")])
     return kb(rows)
 
 
 def products(
-    rows_data: Sequence[Mapping[str, Any]], category_id: int, page: int, pages: int
+    rows_data: Sequence[Mapping[str, Any]],
+    category_id: int,
+    page: int,
+    pages: int,
+    lang: str = i18n.DEFAULT_LANG,
 ) -> InlineKeyboardMarkup:
     rows: "list[list[InlineKeyboardButton]]" = []
     for row in rows_data:
@@ -50,15 +59,19 @@ def products(
         rows.append(nav)
     rows.append(
         [
-            primary("⬅️ Kembali", "skp:home"),
-            neutral("🔎 Cari", "skp:search"),
+            primary(i18n.t(lang, "btn_back"), "skp:home"),
+            neutral(i18n.t(lang, "skp_search_short"), "skp:search"),
         ]
     )
     return kb(rows)
 
 
 def variants(
-    rows_data: Sequence[Mapping[str, Any]], product_id: int, page: int, pages: int
+    rows_data: Sequence[Mapping[str, Any]],
+    product_id: int,
+    page: int,
+    pages: int,
+    lang: str = i18n.DEFAULT_LANG,
 ) -> InlineKeyboardMarkup:
     rows: "list[list[InlineKeyboardButton]]" = []
     for row in rows_data:
@@ -78,7 +91,7 @@ def variants(
         nav.append(primary("➡️", f"skp:p:{product_id}:{page + 1}"))
     if nav:
         rows.append(nav)
-    rows.append([neutral("⬅️ Kembali", "skp:home")])
+    rows.append([neutral(i18n.t(lang, "btn_back"), "skp:home")])
     return kb(rows)
 
 
@@ -88,6 +101,7 @@ def variant_detail(
     can_check: bool = False,
     out_of_stock: bool = False,
     notify_label: str = "🔔 Beri Tahu Saya",
+    lang: str = i18n.DEFAULT_LANG,
 ) -> InlineKeyboardMarkup:
     """Tombol varian. Stok habis = tombol notifikasi, bukan tombol pesan."""
 
@@ -99,7 +113,7 @@ def variant_detail(
     rows: "list[list[InlineKeyboardButton]]" = [[first]]
     if can_check:
         rows.append([primary("🔍 Cek ID", f"skp:chk:{variant_id}")])
-    rows.append([neutral("⬅️ Kembali", f"skp:p:{product_id}:0")])
+    rows.append([neutral(i18n.t(lang, "btn_back"), f"skp:p:{product_id}:0")])
     return kb(rows)
 
 

@@ -1678,8 +1678,14 @@ Atur di **Menu Admin → Pengaturan Bot**:
 - Setiap perubahan dicatat di `balance_logs` (nominal, catatan, admin, waktu)
   dan pengguna menerima pesan saldo baru.
 - Pengguna melihat saldo dan 5 mutasi terakhir lewat **💰 Saldo Saya**.
-- Saldo **belum** dipotong otomatis untuk pembelian; pembayaran tetap memakai
-  alur invoice yang sudah ada.
+- **Saldo bisa dipakai membayar invoice.** Saat membuka metode pembayaran,
+  tombol **💰 Bayar dengan Saldo** muncul bila saldo cukup. Nominal dipotong
+  dalam satu transaksi database bersama penandaan lunas, jadi saldo tidak bisa
+  terpotong dua kali; bila stok/API gagal, pesanan tetap tercatat lunas dan
+  admin diberi tahu.
+- Saldo yang dipakai dicatat sebagai mutasi negatif di `balance_logs`.
+- Bahasa layar layanan, katalog, pesanan, dan pesan pembayaran ikut bahasa
+  pengguna (Inggris, Melayu, Cina). Nama layanan/produk dari API tetap asli.
 
 ### 26.3 Notifikasi stok katalog
 
@@ -1709,3 +1715,8 @@ Atur di **Menu Admin → Pengaturan Bot**:
 3. Buka produk berstok 0 → tekan 🔔 → naikkan stok varian di server
    (`UPDATE skp_variants SET stock = 5 …`) → tunggu job → pesan masuk.
 4. Isi URL Mini App lalu tekan tombolnya di menu utama di HP.
+5. Isi saldo pengguna ≥ total invoice → buka pembayaran → tekan
+   **💰 Bayar dengan Saldo** → saldo berkurang dan status pesanan berubah.
+   Tekan sekali lagi → ditolak ("sudah dibayar").
+6. Salin `data/bot.db` lama (sebelum fitur ini) ke folder `data/`, jalankan
+   bot → migrasi menambah kolom `balance`/`lang` dan tabel baru tanpa error.

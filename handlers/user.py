@@ -1062,6 +1062,17 @@ async def search_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
 
 # ------------------------------------------------------------------- helpers
+async def _lang_for(db: Database, telegram_id: int) -> str:
+    """Bahasa pengguna dari database (bawaan: Indonesia)."""
+
+    value = await db.scalar(
+        "SELECT lang FROM users WHERE telegram_id = ?",
+        (int(telegram_id),),
+        default="id",
+    )
+    return i18n.normalize(value)
+
+
 async def _get_category_name(db: Database, category_id: int) -> str:
     row = await db.fetchone("SELECT name FROM categories WHERE id = ?", (category_id,))
     return str(row["name"]) if row else "Kategori"
@@ -1072,14 +1083,11 @@ async def _show_categories(
 ) -> None:
     await helpers.typing(update)
     db = get_db(context)
+    lang = await _lang_for(db, int(update.effective_user.id))
     rows = await catalog.list_categories(db)
     if not rows:
         query = update.callback_query
-        text = (
-            "📂 <b>Kategori Layanan</b>\n\n"
-            "Belum ada layanan aktif. Admin perlu menambahkan sumber layanan dan "
-            "melakukan sinkronisasi terlebih dahulu."
-        )
+        text = i18n.t(lang, "svc_cat_title") + "\n\n" + i18n.t(lang, "svc_no_active")
         if query:
             await helpers.render(query, text, menus.back_menu())
         else:
@@ -1089,15 +1097,16 @@ async def _show_categories(
         return
 
     page_rows, safe_page, pages, total = paginate(rows, page, PER_PAGE)
-    text = (
-        "📂 <b>Kategori Layanan</b>\n\n"
-        f"Tersedia <b>{total}</b> kategori. Pilih kategori untuk melihat layanan.\n\n"
-        f"{_page_line(safe_page, pages)}\n\n"
-        "💡 Harga yang tampil adalah harga jual final (per 1.000).\n\n"
-        "💡 Tombol platform ada di <b>Menu Layanan</b>; layar ini memuat "
-        "semua kategori."
+    text = "\n\n".join(
+        [
+            i18n.t(lang, "svc_cat_title"),
+            i18n.t(lang, "svc_cat_count", total=total),
+            _page_line(safe_page, pages),
+            i18n.t(lang, "svc_price_hint"),
+            i18n.t(lang, "svc_platform_hint"),
+        ]
     )
-    kb = menus.categories(page_rows, safe_page, pages)
+    kb = menus.categories(page_rows, safe_page, pages, lang)
     if update.callback_query:
         await helpers.render(update.callback_query, text, kb)
     else:
@@ -1114,6 +1123,7 @@ async def _show_services(
 ) -> None:
     await helpers.typing(update)
     db = get_db(context)
+    lang = await _lang_for(db, int(update.effective_user.id))
     settings = await db.get_settings()
     rows = await catalog.services_in_category(db, category_id)
     category_name = await _get_category_name(db, category_id)
@@ -1121,7 +1131,7 @@ async def _show_services(
     if not rows:
         text = (
             f"📁 <b>{esc(category_name)}</b>\n\n"
-            "Tidak ada layanan aktif pada kategori ini saat ini."
+            + i18n.t(lang, "svc_empty_cat")
         )
         if update.callback_query:
             await helpers.render(update.callback_query, text, menus.back_menu("📂 Kategori", "m:cats"))
@@ -1135,11 +1145,14 @@ async def _show_services(
 
     enriched = _enrich_prices(rows, settings)
     page_rows, safe_page, pages, total = paginate(enriched, page, PER_PAGE)
-    text = (
-        f"📁 <b>{esc(category_name)}</b>\n\n"
-        f"Menampilkan {len(page_rows)} dari {total} layanan.\n"
-        f"{_page_line(safe_page, pages)}\n"
-        "Pilih layanan untuk melihat detail harga & ketentuan."
+    text = "\n".join(
+        [
+            f"📁 <b>{esc(category_name)}</b>",
+            "",
+            i18n.t(lang, "svc_showing", shown=len(page_rows), total=total),
+            _page_line(safe_page, pages),
+            i18n.t(lang, "svc_pick"),
+        ]
     )
     # Simpan halaman terakhir supaya tombol Kembali dari detail layanan
     # mengarah ke halaman kategori yang sama, bukan halaman 1.
@@ -1147,7 +1160,7 @@ async def _show_services(
         "category_id": int(category_id),
         "page": int(safe_page),
     }
-    kb = menus.services(page_rows, category_id, safe_page, pages)
+    kb = menus.services(page_rows, category_id, safe_page, pages, lang)
     if update.callback_query:
         await helpers.render(update.callback_query, text, kb)
     else:
@@ -1166,20 +1179,22 @@ async def _show_platform_grid(
     """Layar Menu Suntik Sosmed: grid 3 kolom semua platform + Lainnya."""
 
     db = get_db(context)
+    lang = await _lang_for(db, int(update.effective_user.id))
     settings = await db.get_settings()
-    text = (
-        "🛍️ <b>Menu Suntik Sosmed</b>\n\n"
-        "Pilih platform. Followers, likes, views, komentar, dan layanan lain "
-        "ada di dalamnya.\n\n"
-        "Tekan <b>Lainnya</b> untuk membuka semua kategori."
+    text = "\n\n".join(
+        [
+            i18n.t(lang, "plat_title"),
+            i18n.t(lang, "plat_desc"),
+            i18n.t(lang, "plat_more"),
+        ]
     )
     query = update.callback_query
     photo = _menu_banner(settings)
     if query is not None:
-        await helpers.render(query, text, menus.platform_grid(), photo=photo)
+        await helpers.render(query, text, menus.platform_grid(lang), photo=photo)
     else:
         await update.effective_message.reply_text(
-            text, reply_markup=menus.platform_grid(), parse_mode=ParseMode.HTML
+            text, reply_markup=menus.platform_grid(lang), parse_mode=ParseMode.HTML
         )
 
 
@@ -1194,6 +1209,7 @@ async def _show_platform(
         return
 
     db = get_db(context)
+    lang = await _lang_for(db, int(update.effective_user.id))
     settings = await db.get_settings()
     label = platform["label"]
     emoji = platform["emoji"]
@@ -1201,23 +1217,24 @@ async def _show_platform(
     if not rows:
         await helpers.render(
             update.callback_query,
-            f"{emoji} <b>Layanan {esc(label)}</b>\n\n"
-            f"Belum ada layanan {esc(label)} aktif. "
-            "Coba lagi setelah admin melakukan sinkronisasi layanan.",
-            menus.back_menu("📂 Kategori", "m:cats"),
+            f"{emoji} <b>{esc(label)}</b>\n\n"
+            + i18n.t(lang, "plat_none", label=esc(label))
+            + "\n"
+            + i18n.t(lang, "plat_none_hint"),
+            menus.back_menu(i18n.t(lang, "btn_cat"), "m:cats"),
         )
         return
     total = sum(int(row["total"]) for row in rows)
     lines = [
-        f"{emoji} <b>Layanan {esc(label)}</b>",
+        f"{emoji} <b>{esc(label)}</b>",
         "",
-        f"Tersedia <b>{total}</b> layanan dalam {len(rows)} sub-kategori.",
-        "Pilih sub-kategori, atau buka semua layanan:",
+        i18n.t(lang, "plat_count", total=total, count=len(rows)),
+        i18n.t(lang, "plat_pick"),
     ]
     await helpers.render(
         update.callback_query,
         "\n".join(lines),
-        menus.platform_menu(rows, slug, label),
+        menus.platform_menu(rows, slug, label, lang),
         photo=_menu_banner(settings),
     )
 
@@ -1238,6 +1255,7 @@ async def _show_platform_category(
 
     await helpers.typing(update)
     db = get_db(context)
+    lang = await _lang_for(db, int(update.effective_user.id))
     settings = await db.get_settings()
     label = platform["label"]
     emoji = platform["emoji"]
@@ -1247,18 +1265,21 @@ async def _show_platform_category(
         await helpers.render(
             update.callback_query,
             f"{emoji} <b>{esc(category_name)}</b>\n\n"
-            f"Belum ada layanan {esc(label)} aktif di kategori ini.",
+            + i18n.t(lang, "plat_none", label=esc(label)),
             menus.back_menu(f"📁 {label}", f"m:{slug}"),
         )
         return
     enriched = _enrich_prices(rows, settings)
     page_rows, safe_page, pages, total = paginate(enriched, page, PER_PAGE)
-    text = (
-        f"{emoji} <b>{esc(category_name)}</b>\n\n"
-        f"Hanya layanan <b>{esc(label)}</b> yang tampil di sini.\n"
-        f"Menampilkan {len(page_rows)} dari {total} layanan.\n"
-        f"{_page_line(safe_page, pages)}\n"
-        "Pilih layanan untuk melihat detail harga & ketentuan."
+    text = "\n".join(
+        [
+            f"{emoji} <b>{esc(category_name)}</b>",
+            "",
+            i18n.t(lang, "svc_platform_only", label=esc(label)),
+            i18n.t(lang, "svc_showing", shown=len(page_rows), total=total),
+            _page_line(safe_page, pages),
+            i18n.t(lang, "svc_pick"),
+        ]
     )
     context.user_data["catalog_page"] = {
         "category_id": int(category_id),
@@ -1266,7 +1287,7 @@ async def _show_platform_category(
         "platform": str(slug),
     }
     kb = menus.platform_category(
-        page_rows, slug, label, int(category_id), safe_page, pages
+        page_rows, slug, label, int(category_id), safe_page, pages, lang
     )
     await helpers.render(
         update.callback_query, text, kb, photo=_menu_banner(settings)
@@ -1285,6 +1306,7 @@ async def _show_platform_services(
         return
 
     db = get_db(context)
+    lang = await _lang_for(db, int(update.effective_user.id))
     settings = await db.get_settings()
     label = platform["label"]
     emoji = platform["emoji"]
@@ -1292,18 +1314,21 @@ async def _show_platform_services(
     if not rows:
         await helpers.render(
             update.callback_query,
-            f"{emoji} <b>Layanan {esc(label)}</b>\n\n"
-            f"Belum ada layanan {esc(label)} aktif.",
-            menus.back_menu("📂 Kategori", "m:cats"),
+            f"{emoji} <b>{esc(label)}</b>\n\n"
+            + i18n.t(lang, "plat_none", label=esc(label)),
+            menus.back_menu(i18n.t(lang, "btn_cat"), "m:cats"),
         )
         return
     enriched = _enrich_prices(rows, settings)
     page_rows, safe_page, pages, total = paginate(enriched, page, PER_PAGE)
-    text = (
-        f"{emoji} <b>Semua Layanan {esc(label)}</b>\n\n"
-        f"Menampilkan {len(page_rows)} dari {total} layanan.\n"
-        f"{_page_line(safe_page, pages)}\n"
-        "Pilih layanan untuk melihat detail harga & ketentuan."
+    text = "\n".join(
+        [
+            i18n.t(lang, "svc_platform_all", emoji=emoji, label=esc(label)),
+            "",
+            i18n.t(lang, "svc_showing", shown=len(page_rows), total=total),
+            _page_line(safe_page, pages),
+            i18n.t(lang, "svc_pick"),
+        ]
     )
     context.user_data["catalog_page"] = {
         "platform_all": str(slug),
@@ -1312,29 +1337,34 @@ async def _show_platform_services(
     await helpers.render(
         update.callback_query,
         text,
-        menus.platform_services(page_rows, safe_page, pages, slug, label),
+        menus.platform_services(page_rows, safe_page, pages, slug, label, lang),
         photo=_menu_banner(settings),
     )
 
 
-def _service_detail_text(service: Mapping[str, Any], settings: Mapping[str, Any]) -> str:
+def _service_detail_text(
+    service: Mapping[str, Any],
+    settings: Mapping[str, Any],
+    lang: str = i18n.DEFAULT_LANG,
+) -> str:
     unit = pricing.service_unit_price(service, settings)
+    t = lambda key, **kw: i18n.t(lang, key, **kw)  # noqa: E731 - pemendek label
     lines = [
-        "🛍️ <b>Detail Layanan</b>",
+        t("svc_detail_title"),
         "",
-        f"Nama: <b>{esc(service['name'])}</b>",
-        f"ID Layanan: <code>{esc(service['provider_service_id'])}</code>",
-        f"Kategori: {esc(service.get('category_name') or '-')}",
-        f"Tipe: {esc(service.get('type') or '-')}",
-        f"Harga / 1.000: <b>{format_price(unit)}</b>",
-        f"Minimal Order: {int(service['min_order']):,}".replace(",", ".")
-        + f"\nMaksimal Order: {int(service['max_order']):,}".replace(",", "."),
-        f"Estimasi Pengerjaan: {esc(service.get('avg_time') or 'Tidak tersedia')}",
+        f"{t('lbl_name')}: <b>{esc(service['name'])}</b>",
+        f"{t('lbl_service_id')}: <code>{esc(service['provider_service_id'])}</code>",
+        f"{t('lbl_category')}: {esc(service.get('category_name') or '-')}",
+        f"{t('lbl_type')}: {esc(service.get('type') or '-')}",
+        f"{t('lbl_price')}: <b>{format_price(unit)}</b>",
+        f"{t('lbl_min_order')}: {int(service['min_order']):,}".replace(",", ".")
+        + f"\n{t('lbl_max_order')}: {int(service['max_order']):,}".replace(",", "."),
+        f"{t('lbl_eta')}: {esc(service.get('avg_time') or t('lbl_na'))}",
     ]
     description = str(service.get("description") or "").strip()
     if description:
         lines.append("")
-        lines.append(f"Deskripsi:\n{helpers.clip_html(description, 500)}")
+        lines.append(f"{t('lbl_desc')}:\n{helpers.clip_html(description, 500)}")
     return "\n".join(lines)
 
 
@@ -1345,39 +1375,49 @@ async def _show_favorites(
 
     await helpers.typing(update)
     db = get_db(context)
+    lang = await _lang_for(db, int(update.effective_user.id))
     settings = await db.get_settings()
     rows = await catalog.favorite_services(
         db, int(update.effective_user.id)
     )
     if rows:
         rows = _enrich_prices(rows, settings)
-        text = (
-            "⭐ <b>Favorit Layanan</b>\n\n"
-            f"<b>{len(rows)}</b> layanan tersimpan. Pilih untuk membuka detail.\n\n"
-            "💡 Hapus favorit dari halaman detail layanan."
+        text = "\n\n".join(
+            [
+                i18n.t(lang, "fav_title"),
+                i18n.t(lang, "fav_count", count=len(rows)),
+                i18n.t(lang, "fav_hint"),
+            ]
         )
     else:
         rows = []
-        text = (
-            "⭐ <b>Favorit Layanan</b>\n\n"
-            "Belum ada layanan favorit.\n\n"
-            "Buka detail layanan, lalu tekan <b>⭐ Simpan Favorit</b>."
+        text = "\n\n".join(
+            [
+                i18n.t(lang, "fav_title"),
+                i18n.t(lang, "fav_empty"),
+                i18n.t(lang, "fav_empty_hint"),
+            ]
         )
-    await helpers.render(update.callback_query, text, menus.favorites(rows))
+    await helpers.render(update.callback_query, text, menus.favorites(rows, lang))
 
 
 async def _show_service_detail(
     update: Update, context: ContextTypes.DEFAULT_TYPE, service_id: int
 ) -> None:
     db = get_db(context)
+    lang = await _lang_for(db, int(update.effective_user.id))
     settings = await db.get_settings()
     service = await catalog.get_service(db, service_id)
     if not service:
         await helpers.safe_answer(
-            update.callback_query, "Layanan tidak tersedia atau sedang dinonaktifkan.", True
+            update.callback_query,
+            "Layanan tidak tersedia atau sedang dinonaktifkan."
+            if lang == "id"
+            else i18n.t(lang, "svc_empty_cat"),
+            True,
         )
         return
-    text = _service_detail_text(service, settings)
+    text = _service_detail_text(service, settings, lang)
     saved = context.user_data.get("catalog_page") or {}
     page = max(0, _as_int(saved.get("page")))
     # Tombol Kembali mengikuti layar asal: satu platform tetap satu platform.
@@ -1401,6 +1441,7 @@ async def _show_service_detail(
         page,
         is_favorite,
         back_cb,
+        lang,
     )
     await helpers.render(update.callback_query, text, kb)
 
@@ -1412,15 +1453,18 @@ async def _show_search(
     page: int = 0,
 ) -> None:
     db = get_db(context)
+    lang = await _lang_for(db, int(update.effective_user.id))
     settings = await db.get_settings()
     rows = await catalog.search_services(db, query_text)
     if not rows:
-        text = (
-            "🔍 <b>Hasil Pencarian</b>\n\n"
-            f"Tidak ada layanan yang cocok dengan <b>{esc(query_text)}</b>.\n"
-            "Coba kata kunci lain, misalnya nama platform atau jenis layanan."
+        text = "\n\n".join(
+            [
+                i18n.t(lang, "search_title"),
+                i18n.t(lang, "search_none", query=esc(query_text)),
+                i18n.t(lang, "search_try"),
+            ]
         )
-        kb = menus.back_menu("🔍 Cari Lagi", "m:search")
+        kb = menus.back_menu(i18n.t(lang, "btn_search_again"), "m:search")
         if update.callback_query:
             await helpers.render(update.callback_query, text, kb)
         else:
@@ -1431,13 +1475,16 @@ async def _show_search(
 
     enriched = _enrich_prices(rows, settings)
     page_rows, safe_page, pages, total = paginate(enriched, page, PER_PAGE)
-    text = (
-        "🔍 <b>Hasil Pencarian</b>\n\n"
-        f"Kata kunci: <b>{esc(query_text)}</b>\n"
-        f"Ditemukan {total} layanan. Pilih untuk melihat detail.\n"
-        f"{_page_line(safe_page, pages)}"
+    text = "\n".join(
+        [
+            i18n.t(lang, "search_title"),
+            "",
+            f"{i18n.t(lang, 'search_kw')}: <b>{esc(query_text)}</b>",
+            i18n.t(lang, "search_found", total=total),
+            _page_line(safe_page, pages),
+        ]
     )
-    kb = menus.search_results(page_rows, safe_page, pages)
+    kb = menus.search_results(page_rows, safe_page, pages, lang)
     if update.callback_query:
         await helpers.render(update.callback_query, text, kb)
     else:
@@ -1472,31 +1519,38 @@ async def _start_purchase(
             update.callback_query, "Layanan tidak tersedia atau dinonaktifkan.", True
         )
         return
+    lang = await _lang_for(db, int(update.effective_user.id))
     unit = pricing.service_unit_price(service, settings)
     context.user_data["draft"] = {"service_id": int(service["id"])}
     context.user_data["state"] = "await_link"
-    text = (
-        "🛒 <b>Pembelian Layanan</b>\n\n"
-        f"Layanan: <b>{esc(service['name'])}</b>\n"
-        f"Harga / 1.000: {format_price(unit)}\n"
-        f"Minimal: {int(service['min_order']):,}".replace(",", ".")
-        + f" • Maksimal: {int(service['max_order']):,}".replace(",", ".")
-        + "\n\n"
-        "Langkah 1 dari 3\n"
-        "Kirim <b>link / username target</b>.\n"
-        "Contoh: <code>https://instagram.com/namakamu</code>"
+    text = "\n".join(
+        [
+            i18n.t(lang, "buy_title"),
+            "",
+            f"{i18n.t(lang, 'lbl_name')}: <b>{esc(service['name'])}</b>",
+            f"{i18n.t(lang, 'lbl_price')}: {format_price(unit)}",
+            f"{i18n.t(lang, 'lbl_min')}: {int(service['min_order']):,}".replace(",", ".")
+            + f" • {i18n.t(lang, 'lbl_max')}: {int(service['max_order']):,}".replace(
+                ",", "."
+            ),
+            "",
+            i18n.t(lang, "buy_step1"),
+            i18n.t(lang, "buy_send"),
+            "Contoh: <code>https://instagram.com/namakamu</code>",
+        ]
     )
     await helpers.render(update.callback_query, text, menus.cancel_draft())
 
 
 async def handle_link_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     db = get_db(context)
+    lang = await _lang_for(db, int(update.effective_user.id))
     draft = context.user_data.get("draft") or {}
     service = await catalog.get_service(db, int(draft.get("service_id") or 0))
     if not service:
         context.user_data.clear()
         await update.effective_message.reply_text(
-            "Sesi pembelian berakhir karena layanan tidak lagi tersedia.",
+            i18n.t(lang, "sess_end"),
             reply_markup=menus.main_menu(),
         )
         return
@@ -1504,9 +1558,8 @@ async def handle_link_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     target = validators.validate_target(update.effective_message.text)
     if not target:
         await update.effective_message.reply_text(
-            "❌ Link/username tidak valid.\n\n"
-            "Kirim link lengkap (http/https) atau username tanpa spasi.\n"
-            "Contoh: <code>https://instagram.com/namakamu</code>",
+            i18n.t(lang, "link_invalid")
+            + "\nContoh: <code>https://instagram.com/namakamu</code>",
             reply_markup=menus.cancel_draft(),
             parse_mode=ParseMode.HTML,
         )
@@ -1521,7 +1574,7 @@ async def handle_link_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     unit = pricing.service_unit_price(service, settings)
     total = pricing.order_total(unit, minimum)
     await update.effective_message.reply_text(
-        _quantity_text(service, draft, minimum, unit, total),
+        _quantity_text(service, draft, minimum, unit, total, lang),
         reply_markup=menus.quantity_pad(minimum),
         parse_mode=ParseMode.HTML,
     )
@@ -1545,32 +1598,39 @@ def _quantity_text(
     quantity: int,
     unit: int,
     total: int,
+    lang: str = i18n.DEFAULT_LANG,
 ) -> str:
-    return (
-        "🛒 <b>Atur Jumlah</b>\n\n"
-        f"Layanan: <b>{esc(service['name'])}</b>\n"
-        f"Target: {esc(draft.get('target') or '-')}\n"
-        f"Harga / 1.000: {format_price(unit)}\n"
-        f"Langkah tombol: {_quantity_step(service)}"
-        f" (min {int(service['min_order']):,}/maks {int(service['max_order']):,})".replace(
+    t = lambda key, **kw: i18n.t(lang, key, **kw)  # noqa: E731 - pemendek label
+    lines = [
+        t("qty_title"),
+        "",
+        f"{t('lbl_name')}: <b>{esc(service['name'])}</b>",
+        f"{t('lbl_target')}: {esc(draft.get('target') or '-')}",
+        f"{t('lbl_price')}: {format_price(unit)}",
+        f"{t('lbl_step')}: {_quantity_step(service)}"
+        f" (min {int(service['min_order']):,}/max {int(service['max_order']):,})".replace(
             ",", "."
+        ),
+        f"{t('lbl_qty')}: <b>{quantity:,}".replace(",", ".") + "</b>",
+        f"{t('lbl_total')}: <b>{format_rupiah(total)}</b>",
+        f"{t('lbl_min')}: {int(service['min_order']):,}".replace(",", ".")
+        + f" • {t('lbl_max')}: {int(service['max_order']):,}".replace(",", "."),
+        "",
+        t("qty_step"),
+        t("qty_press"),
+    ]
+    if pricing.below_minimum(total):
+        lines.extend(
+            [
+                "",
+                t("qty_min_warn"),
+                t(
+                    "qty_min_note",
+                    amount=format_rupiah(pricing.MIN_ORDER_TOTAL),
+                ),
+            ]
         )
-        + "\n"
-        f"Jumlah: <b>{quantity:,}".replace(",", ".")
-        + "</b>\n"
-        f"Total: <b>{format_rupiah(total)}</b>\n"
-        f"Minimal: {int(service['min_order']):,}".replace(",", ".")
-        + f" • Maksimal: {int(service['max_order']):,}".replace(",", ".")
-        + "\n\nLangkah 2 dari 3\n"
-        "Tekan tombol ➖ / ➕, atau kirim angka sendiri."
-        + (
-            "\n\n⚠️ <b>NOMINAL BELUM MEMENUHI BATAS</b>\n"
-            f"Minimal transaksi adalah {format_rupiah(pricing.MIN_ORDER_TOTAL)}.\n"
-            "Silakan tambah jumlah pembelian agar dapat melanjutkan."
-            if pricing.below_minimum(total)
-            else ""
-        )
-    )
+    return "\n".join(lines)
 
 
 def _summary_text(
@@ -1580,18 +1640,27 @@ def _summary_text(
     unit: int,
     total: int,
     settings: Mapping[str, Any],
+    lang: str = i18n.DEFAULT_LANG,
 ) -> str:
-    return (
-        "🧾 <b>Ringkasan Pembelian</b>\n\n"
-        f"Layanan: <b>{esc(service['name'])}</b>\n"
-        f"ID Layanan: <code>{esc(service['provider_service_id'])}</code>\n"
-        f"Target: {esc(draft['target'])}\n"
-        f"Jumlah: {quantity:,}".replace(",", ".")
-        + f"\nHarga / 1.000: {format_price(unit)}\n"
-        f"<b>Total Bayar: {format_rupiah(total)}</b>\n\n"
-        f"Batas pembayaran: {mutations.expire_minutes(settings)} menit "
-        "setelah pesanan dikonfirmasi (termasuk kode unik 3 digit).\n\n"
-        "Tekan <b>Konfirmasi Pesanan</b> untuk membuat invoice."
+    t = lambda key, **kw: i18n.t(lang, key, **kw)  # noqa: E731 - pemendek label
+    return "\n".join(
+        [
+            t("sum_title"),
+            "",
+            f"{t('lbl_name')}: <b>{esc(service['name'])}</b>",
+            f"{t('lbl_service_id')}: <code>{esc(service['provider_service_id'])}</code>",
+            f"{t('lbl_target')}: {esc(draft['target'])}",
+            f"{t('lbl_qty')}: {quantity:,}".replace(",", "."),
+            f"{t('lbl_price')}: {format_price(unit)}",
+            f"<b>{t('sum_pay')}: {format_rupiah(total)}</b>",
+            "",
+            t(
+                "sum_deadline",
+                minutes=mutations.expire_minutes(settings),
+            ),
+            "",
+            t("sum_confirm"),
+        ]
     )
 
 
@@ -1600,13 +1669,14 @@ async def _change_quantity(
 ) -> None:
     db = get_db(context)
     query = update.callback_query
+    lang = await _lang_for(db, int(update.effective_user.id))
     draft = context.user_data.get("draft") or {}
     service = await catalog.get_service(db, int(draft.get("service_id") or 0))
     if not service or not draft.get("target"):
         context.user_data.clear()
         await helpers.render(
             query,
-            "Sesi pembelian berakhir. Silakan mulai lagi dari menu.",
+            i18n.t(lang, "sess_end"),
             menus.back_menu(),
         )
         return
@@ -1630,41 +1700,45 @@ async def _change_quantity(
         if pricing.below_minimum(total):
             await helpers.safe_answer(
                 query,
-                "Minimal transaksi "
-                f"{format_rupiah(pricing.MIN_ORDER_TOTAL)}. Tambah jumlah dulu.",
+                i18n.t(
+                    lang,
+                    "min_short",
+                    amount=format_rupiah(pricing.MIN_ORDER_TOTAL),
+                ),
                 True,
             )
             context.user_data["state"] = "await_qty"
             await helpers.render(
                 query,
-                _quantity_text(service, draft, quantity, unit, total),
+                _quantity_text(service, draft, quantity, unit, total, lang),
                 menus.quantity_pad(quantity),
             )
             return
         context.user_data["state"] = "await_confirm"
         await helpers.render(
             query,
-            _summary_text(service, draft, quantity, unit, total, settings),
-            menus.confirm_order(int(service["id"])),
+            _summary_text(service, draft, quantity, unit, total, settings, lang),
+            menus.confirm_order(int(service["id"]), lang),
         )
         return
 
     context.user_data["state"] = "await_qty"
     await helpers.render(
         query,
-        _quantity_text(service, draft, quantity, unit, total),
+        _quantity_text(service, draft, quantity, unit, total, lang),
         menus.quantity_pad(quantity),
     )
 
 
 async def handle_qty_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     db = get_db(context)
+    lang = await _lang_for(db, int(update.effective_user.id))
     draft = context.user_data.get("draft") or {}
     service = await catalog.get_service(db, int(draft.get("service_id") or 0))
     if not service or not draft.get("target"):
         context.user_data.clear()
         await update.effective_message.reply_text(
-            "Sesi pembelian berakhir. Silakan mulai lagi dari menu.",
+            i18n.t(lang, "sess_end"),
             reply_markup=menus.main_menu(),
         )
         return
@@ -1686,15 +1760,15 @@ async def handle_qty_text(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     if pricing.below_minimum(total):
         context.user_data["state"] = "await_qty"
         await update.effective_message.reply_text(
-            _quantity_text(service, draft, int(quantity), unit, total),
+            _quantity_text(service, draft, int(quantity), unit, total, lang),
             reply_markup=menus.quantity_pad(int(quantity)),
             parse_mode=ParseMode.HTML,
         )
         return
     context.user_data["state"] = "await_confirm"
     await update.effective_message.reply_text(
-        _summary_text(service, draft, int(quantity), unit, total, settings),
-        reply_markup=menus.confirm_order(int(service["id"])),
+        _summary_text(service, draft, int(quantity), unit, total, settings, lang),
+        reply_markup=menus.confirm_order(int(service["id"]), lang),
         parse_mode=ParseMode.HTML,
     )
 
@@ -1742,19 +1816,25 @@ async def _show_payment_card(
     """Tampilkan daftar metode pembayaran aktif untuk satu invoice."""
 
     db = get_db(context)
+    uid = int(update.effective_user.id)
+    lang = await _lang_for(db, uid)
     methods = await _active_methods(db)
     code = int(order.get("unique_code") or 0)
     lines = [
-        "💳 <b>Pilih Metode Pembayaran</b>",
+        i18n.t(lang, "pay_choose_title"),
         "",
-        f"Invoice: <code>{esc(order['invoice'])}</code>",
-        f"Layanan: {esc(order.get('service_name') or '-')}",
-        f"Total Belanja: {format_rupiah(order.get('total_price'))}",
+        f"{i18n.t(lang, 'pay_invoice')}: <code>{esc(order['invoice'])}</code>",
+        f"{i18n.t(lang, 'lbl_name')}: {esc(order.get('service_name') or '-')}",
+        f"{i18n.t(lang, 'pay_total_shop')}: {format_rupiah(order.get('total_price'))}",
     ]
     if code:
-        lines.append(f"Kode Unik: <b>+{code}</b>")
-        lines.append(f"Nominal Bayar: <b>{format_rupiah(_pay_amount(order))}</b>")
-    lines.append(f"Batas Bayar: {fmt_dt(order.get('payment_deadline'))}")
+        lines.append(f"{i18n.t(lang, 'pay_code')}: <b>+{code}</b>")
+        lines.append(
+            f"{i18n.t(lang, 'pay_amount')}: <b>{format_rupiah(_pay_amount(order))}</b>"
+        )
+    lines.append(
+        f"{i18n.t(lang, 'pay_deadline')}: {fmt_dt(order.get('payment_deadline'))}"
+    )
     countdown = helpers.countdown_text(order.get("payment_deadline"))
     if countdown:
         lines.append(countdown)
@@ -1762,26 +1842,33 @@ async def _show_payment_card(
     automatic = [row for row in methods if _is_automatic(row)]
     automatic.sort(key=lambda row: 0 if str(row.get("kind")) == "zannpay" else 1)
     manual = [row for row in methods if not _is_automatic(row)]
+    balance = await wallet.balance(db, uid)
+    amount = _pay_amount(order)
+    saldo = amount if balance >= amount else 0
+    if saldo:
+        lines.append("")
+        lines.append(i18n.t(lang, "pay_saldo_note"))
     if automatic:
-        lines.append("💳 <b>Pembayaran Otomatis</b>")
-        lines.append("QRIS atau kanal lain. Detail pembayaran dikirim di chat ini dan dicek sistem.")
+        lines.append("")
+        lines.append(i18n.t(lang, "pay_auto_title"))
+        lines.append(i18n.t(lang, "pay_auto_note"))
     if manual:
         if automatic:
             lines.append("")
-        lines.append("🧾 <b>Pembayaran Manual</b>")
-        lines.append("Transfer bank atau QRIS. Admin memeriksa bukti pembayaran.")
+        lines.append(i18n.t(lang, "pay_manual_title"))
+        lines.append(i18n.t(lang, "pay_manual_note"))
     if automatic or manual:
         lines.append("")
-        lines.append("Pilih salah satu tombol di bawah.")
+        lines.append(i18n.t(lang, "pay_pick"))
         if manual:
-            lines.append("Setelah membayar manual, kirim foto bukti pembayaran ke bot ini.")
-    else:
-        lines.append(
-            "Belum ada metode pembayaran aktif. Tekan <b>📞 Hubungi Admin</b> "
-            "agar admin mengirim detail pembayaran langsung."
-        )
+            lines.append(i18n.t(lang, "pay_manual_after"))
+    elif not saldo:
+        lines.append("")
+        lines.append(i18n.t(lang, "pay_none"))
     text = "\n".join(lines)
-    kb = menus.payment_options(int(order["id"]), bool(automatic), bool(manual))
+    kb = menus.payment_options(
+        int(order["id"]), bool(automatic), bool(manual), lang, saldo
+    )
     if update.callback_query:
         message = await helpers.render(update.callback_query, text, kb)
         schedule_countdown(
@@ -2199,6 +2286,7 @@ async def _confirm_order(
     update: Update, context: ContextTypes.DEFAULT_TYPE, service_id: int
 ) -> None:
     db = get_db(context)
+    lang = await _lang_for(db, int(update.effective_user.id))
     query = update.callback_query
     # Draft diklaim lebih dulu agar dua ketukan "Konfirmasi Pesanan" yang
     # berjalan bersamaan tidak membuat dua invoice sekaligus.
@@ -2248,13 +2336,16 @@ async def _confirm_order(
         context.user_data["state"] = "await_qty"
         await helpers.safe_answer(
             query,
-            "Minimal transaksi "
-            f"{format_rupiah(pricing.MIN_ORDER_TOTAL)}. Tambah jumlah dulu.",
+            i18n.t(
+                lang,
+                "min_short",
+                amount=format_rupiah(pricing.MIN_ORDER_TOTAL),
+            ),
             True,
         )
         await helpers.render(
             query,
-            _quantity_text(service, draft, int(quantity), unit, total),
+            _quantity_text(service, draft, int(quantity), unit, total, lang),
             menus.quantity_pad(int(quantity)),
         )
         return
@@ -2642,20 +2733,26 @@ async def _show_history(
         "SELECT * FROM orders WHERE user_telegram_id = ? ORDER BY created_at DESC",
         (uid,),
     )
+    lang = await _lang_for(db, uid)
     if not rows:
         text = (
-            "🧾 <b>Riwayat Transaksi</b>\n\n"
-            "Belum ada transaksi. Yuk mulai pesanan pertamamu melalui menu Beli Layanan."
+            i18n.t(lang, "history_title")
+            + "\n\n"
+            + i18n.t(lang, "hist_empty")
         )
         kb = menus.back_menu()
     else:
         page_rows, safe_page, pages, total = paginate(rows, page, HISTORY_PER_PAGE)
         spent = sum(int(r["total_price"]) for r in rows if r["payment_status"] == "paid")
-        text = (
-            "🧾 <b>Riwayat Transaksi</b>\n\n"
-            f"Total transaksi: <b>{total}</b>\n"
-            f"Total pembayaran terverifikasi: <b>{format_rupiah(spent)}</b>\n\n"
-            "Pilih invoice untuk melihat detail lengkap."
+        text = "\n".join(
+            [
+                i18n.t(lang, "history_title"),
+                "",
+                i18n.t(lang, "hist_count", total=total),
+                i18n.t(lang, "hist_paid", amount=format_rupiah(spent)),
+                "",
+                i18n.t(lang, "hist_pick"),
+            ]
         )
         kb = menus.history(
             [_order_line(r) for r in page_rows], safe_page, pages
@@ -2664,54 +2761,55 @@ async def _show_history(
 
 
 def order_detail_text(
-    order: Mapping[str, Any], has_proof: bool = False, proof_count: int = 0
+    order: Mapping[str, Any],
+    has_proof: bool = False,
+    proof_count: int = 0,
+    lang: str = i18n.DEFAULT_LANG,
 ) -> str:
+    t = lambda key, **kw: i18n.t(lang, key, **kw)  # noqa: E731 - pemendek label
     status_lines = [
-        f"Invoice: <code>{esc(order['invoice'])}</code>",
-        f"Layanan: {esc(order['service_name'])}",
-        f"Status: <b>{order_label(order['order_status'])}</b>",
+        f"{t('pay_invoice')}: <code>{esc(order['invoice'])}</code>",
+        f"{t('lbl_name')}: {esc(order['service_name'])}",
+        f"Status: <b>{i18n.label(lang, order_label(order['order_status']))}</b>",
     ]
     info = str(order.get("provider_message") or "").strip()
     if info:
-        status_lines.append(f"Info: {helpers.clip_html(info, 200)}")
+        status_lines.append(f"ℹ️ {helpers.clip_html(info, 200)}")
 
     lines = [
-        "🔄 <b>Status Pesanan</b>",
+        t("ord_title"),
         "",
         "<blockquote>" + "\n".join(status_lines) + "</blockquote>",
         "",
-        "Progress:",
-        order_progress(order["payment_status"], order["order_status"]),
+        f"{t('lbl_progress')}:",
+        i18n.label(
+            lang, order_progress(order["payment_status"], order["order_status"])
+        ),
         "",
-        f"ID Layanan: <code>{esc(order['provider_service_id'])}</code>",
-        f"Target: {esc(order['target'])}",
-        f"Jumlah: {int(order['quantity']):,}".replace(",", "."),
-        f"Harga / 1.000: {format_price(order['unit_price'])}",
-        f"Total Pembayaran: <b>{format_rupiah(order['total_price'])}</b>",
+        f"{t('lbl_service_id')}: <code>{esc(order['provider_service_id'])}</code>",
+        f"{t('lbl_target')}: {esc(order['target'])}",
+        f"{t('lbl_qty')}: {int(order['quantity']):,}".replace(",", "."),
+        f"{t('lbl_price')}: {format_price(order['unit_price'])}",
+        f"{t('sum_pay')}: <b>{format_rupiah(order['total_price'])}</b>",
+        f"{t('lbl_date')}: {fmt_dt(order['created_at'])}",
+        f"{t('lbl_pay_status')}: <b>{i18n.label(lang, payment_label(order['payment_status']))}</b>",
     ]
-    lines.extend(
-        [
-        f"Tanggal Transaksi: {fmt_dt(order['created_at'])}",
-        f"Status Pembayaran: <b>{payment_label(order['payment_status'])}</b>",
-        ]
-    )
     if order.get("payment_deadline") and order["payment_status"] == "pending_payment":
-        lines.append(f"Batas Bayar: {fmt_dt(order['payment_deadline'])}")
+        lines.append(f"{t('pay_deadline')}: {fmt_dt(order['payment_deadline'])}")
     if order.get("paid_at"):
-        lines.append(f"Dibayar Pada: {fmt_dt(order['paid_at'])}")
+        lines.append(f"{t('lbl_paid_at')}: {fmt_dt(order['paid_at'])}")
     if order.get("provider_order_id"):
-        lines.append(f"ID Pesanan: <code>{esc(order['provider_order_id'])}</code>")
+        lines.append(f"ID: <code>{esc(order['provider_order_id'])}</code>")
     if order.get("provider_sn"):
         lines.append(f"SN: <code>{esc(order['provider_sn'])}</code>")
     if order.get("admin_note"):
-        lines.append(f"Catatan Admin: {helpers.clip_html(order['admin_note'], 200)}")
+        lines.append(f"ℹ️ {helpers.clip_html(order['admin_note'], 200)}")
     if has_proof:
         lines.append(
-            f"🖼️ Bukti transfer tersedia ({int(proof_count) or 1} pengiriman) — "
-            "tekan tombol di bawah."
+            f"🖼️ ({int(proof_count) or 1}) — " + t("btn_show_proof")
         )
     if order["payment_status"] in ("rejected", "resend_requested"):
-        lines.append("📤 Kamu bisa mengirim ulang bukti memakai invoice yang sama.")
+        lines.append(t("ord_resend"))
     return "\n".join(lines)
 
 
@@ -2720,6 +2818,7 @@ async def _show_order_detail(
 ) -> None:
     await helpers.typing(update)
     db = get_db(context)
+    lang = await _lang_for(db, int(update.effective_user.id))
     order = await db.fetchone(
         "SELECT * FROM orders WHERE id = ? AND user_telegram_id = ?",
         (order_id, int(update.effective_user.id)),
@@ -2748,7 +2847,7 @@ async def _show_order_detail(
     ) > 0
     await helpers.render(
         update.callback_query,
-        order_detail_text(order, has_proof, proof_count),
+        order_detail_text(order, has_proof, proof_count, lang),
         menus.order_detail_user(
             int(order["id"]), can_refresh, can_pay, has_proof, has_receipt
         ),
@@ -3235,6 +3334,22 @@ async def cb_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await _cancel_order_user(update, context, int(parts[1]))
         return
 
+    if action == "paysaldo" and len(parts) >= 2 and parts[1].isdigit():
+        db = get_db(context)
+        order_id = int(parts[1])
+        lang = await _lang_for(db, int(update.effective_user.id))
+        await helpers.safe_answer(query, "⏳ Memproses saldo…") 
+        try:
+            ok, message = await order_service.pay_with_balance(
+                context.bot, db, order_id, int(update.effective_user.id)
+            )
+        except Exception:  # noqa: BLE001 - tampilkan pesan gagal yang jelas
+            logger.exception("Bayar dengan saldo gagal untuk %s", order_id)
+            ok, message = False, i18n.t(lang, "saldo_not_enough", balance="-", total="-")
+        await helpers.safe_answer(query, message, show_alert=not ok)
+        await _show_order_detail(update, context, order_id)
+        return
+
     if action == "pk" and len(parts) >= 2 and parts[1].isdigit():
         method = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
         await _check_auto_payment(update, context, int(parts[1]), method)
@@ -3315,7 +3430,12 @@ async def cb_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             ) > 0
             await helpers.render(
                 query,
-                order_detail_text(order, has_proof, proof_count),
+                order_detail_text(
+                    order,
+                    has_proof,
+                    proof_count,
+                    await _lang_for(db, int(update.effective_user.id)),
+                ),
                 menus.order_detail_user(
                     int(order["id"]),
                     can_refresh,

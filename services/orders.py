@@ -29,6 +29,7 @@ from services import (
     recovery,
 )
 from services.smm_api import ProviderError, get_adapter
+from utils import i18n
 from utils.helpers import (
     LOCAL_TZ,
     esc,
@@ -742,6 +743,148 @@ async def approve_payment(bot: Bot, db: Database, order_id: int, admin_id: int) 
             "Buka Menu Admin → Daftar Pesanan untuk mencoba kirim ulang.",
         )
     return True, message
+
+
+async def pay_with_balance(
+    bot: Bot, db: Database, order_id: int, telegram_id: int
+) -> "tuple[bool, str]":
+    """Bayar invoice memakai saldo. Saldo dipotong dalam transaksi yang sama
+    dengan penandaan lunas, jadi saldo tidak bisa terpotong dua kali."""
+
+    now = utc_iso()
+    invoice = ""
+    total = 0
+    lang = "id"
+    async with db.transaction() as conn:
+        cursor = await conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,))
+        row = await cursor.fetchone()
+        await cursor.close()
+        if row is None:
+            return False, "Pesanan tidak ditemukan."
+        order = dict(row)
+        if int(order["user_telegram_id"]) != int(telegram_id):
+            return False, "Pesanan ini bukan milikmu."
+        if order["payment_status"] == "paid":
+            return False, "Pesanan ini sudah dibayar."
+        if order["payment_status"] not in (
+            "pending_payment",
+            "rejected",
+            "resend_requested",
+            "awaiting_verification",
+        ):
+            return False, (
+                "Status pembayaran: "
+                f"{payment_label(order['payment_status'])}. Saldo tidak bisa dipakai."
+            )
+        deadline = str(order.get("payment_deadline") or "")
+        if deadline and deadline < now:
+            return False, "Waktu pembayaran sudah lewat. Buat pesanan baru."
+
+        invoice = str(order["invoice"])
+        total = int(order.get("pay_amount") or order.get("total_price") or 0)
+        if total <= 0:
+            return False, "Nominal pesanan tidak valid."
+
+        cursor = await conn.execute(
+            "SELECT COALESCE(balance, 0), COALESCE(lang, 'id') FROM users "
+            "WHERE telegram_id = ?",
+            (int(telegram_id),),
+        )
+        account = await cursor.fetchone()
+        await cursor.close()
+        if account is None:
+            return False, "Pengguna tidak ditemukan."
+        balance = int(account[0] or 0)
+        lang = i18n.normalize(account[1])
+        if balance < total:
+            return False, i18n.t(
+                lang,
+                "saldo_not_enough",
+                balance=format_rupiah(balance),
+                total=format_rupiah(total),
+            )
+
+        cursor = await conn.execute(
+            "UPDATE users SET balance = balance - ? "
+            "WHERE telegram_id = ? AND balance >= ?",
+            (total, int(telegram_id), total),
+        )
+        if cursor.rowcount != 1:
+            await cursor.close()
+            return False, "Saldo berubah saat diproses. Coba lagi."
+        await cursor.close()
+        await conn.execute(
+            "INSERT INTO balance_logs(telegram_id, amount, note, admin_id, created_at) "
+            "VALUES (?, ?, ?, NULL, ?)",
+            (int(telegram_id), -total, f"Bayar invoice {invoice}", now),
+        )
+
+        cursor = await conn.execute(
+            "UPDATE orders SET payment_status = 'paid', order_status = 'queued', "
+            "paid_at = ?, updated_at = ?, admin_note = NULL "
+            "WHERE id = ? AND payment_status IN "
+            "('pending_payment','rejected','resend_requested','awaiting_verification')",
+            (now, now, order_id),
+        )
+        if cursor.rowcount != 1:
+            await cursor.close()
+            raise RuntimeError("Status pesanan berubah saat diproses.")
+        await cursor.close()
+
+        await conn.execute(
+            "UPDATE payments SET status = 'verified', reviewed_at = ?, reviewed_by = ? "
+            "WHERE order_id = ? AND status = 'waiting'",
+            (now, int(telegram_id), order_id),
+        )
+        await conn.execute(
+            "INSERT INTO audit_log(actor_id, action, detail, created_at) "
+            "VALUES(?, ?, ?, ?)",
+            (int(telegram_id), "payment_saldo", f"{invoice} total={total}", now),
+        )
+        await history.record(
+            conn,
+            "smm",
+            order,
+            "paid",
+            "queued",
+            actor_id=int(telegram_id),
+            note="Dibayar dengan saldo",
+        )
+
+    new_balance = balance - total
+    try:
+        await notify.notify_user(
+            bot,
+            int(telegram_id),
+            i18n.t(
+                lang,
+                "saldo_paid",
+                invoice=esc(invoice),
+                total=format_rupiah(total),
+                balance=format_rupiah(new_balance),
+            ),
+        )
+    except Exception:  # noqa: BLE001 - notifikasi opsional
+        logger.warning("Gagal mengirim bukti bayar saldo.", exc_info=True)
+    await channel.notify(
+        bot,
+        db,
+        "payments",
+        "💰 <b>Pembayaran dengan Saldo</b>\n\n"
+        f"Invoice: <code>{esc(invoice)}</code>\n"
+        f"Total: <b>{format_rupiah(total)}</b>",
+        event_key=f"chan:paid:{invoice}",
+    )
+    await _issue_receipt_safe(bot, db, order_id)
+    ok, message = await submit_to_provider(bot, db, order_id)
+    if not ok:
+        await notify.notify_admins(
+            bot,
+            "⚠️ <b>Pembayaran saldo diterima, tetapi pengiriman gagal</b>\n\n"
+            f"Invoice: <code>{esc(invoice)}</code>\n"
+            f"Alasan: {esc(message)}",
+        )
+    return True, i18n.t(lang, "saldo_ok")
 
 
 async def reject_payment(

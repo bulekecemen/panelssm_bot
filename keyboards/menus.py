@@ -197,7 +197,7 @@ def platform_bar() -> "list[list[InlineKeyboardButton]]":
     return _grid(buttons, 2)
 
 
-def platform_grid() -> InlineKeyboardMarkup:
+def platform_grid(lang: str = i18n.DEFAULT_LANG) -> InlineKeyboardMarkup:
     """Grid 3 kolom semua platform, tombol Lainnya, dan Menu."""
 
     tick = int(time.time())
@@ -206,8 +206,16 @@ def platform_grid() -> InlineKeyboardMarkup:
         for index, (label, slug) in enumerate(PLATFORM_GRID)
     ]
     rows = _grid(buttons, 3)
-    rows.append([btn("Lainnya", "m:cats", style=rotating_style(len(buttons), tick))])
-    rows.append([btn("🏠 Menu", "m:home", style="primary")])
+    rows.append(
+        [
+            btn(
+                i18n.t(lang, "more"),
+                "m:cats",
+                style=rotating_style(len(buttons), tick),
+            )
+        ]
+    )
+    rows.append([btn(i18n.t(lang, "menu_home"), "m:home", style="primary")])
     return kb(rows)
 
 
@@ -299,6 +307,7 @@ def categories(
     categories_list: Sequence[Mapping[str, Any]],
     page: int,
     pages: int,
+    lang: str = i18n.DEFAULT_LANG,
 ) -> InlineKeyboardMarkup:
     tick = int(time.time())
     buttons = [
@@ -312,15 +321,15 @@ def categories(
     rows: list[list[InlineKeyboardButton]] = _grid(buttons, 2)
     nav: list[InlineKeyboardButton] = []
     if page > 0:
-        nav.append(primary("⬅️ Sebelumnya", f"cat:{page - 1}"))
+        nav.append(primary(i18n.t(lang, "btn_prev"), f"cat:{page - 1}"))
     if page < pages - 1:
-        nav.append(primary("Berikutnya ➡️", f"cat:{page + 1}"))
+        nav.append(primary(i18n.t(lang, "btn_next"), f"cat:{page + 1}"))
     if nav:
         rows.append(nav)
     rows.append(
         [
-            primary("🔍 Cari Layanan", "m:search"),
-            neutral("🏠 Menu", "m:home"),
+            primary(i18n.t(lang, "btn_search"), "m:search"),
+            neutral(i18n.t(lang, "btn_menu"), "m:home"),
         ]
     )
     return kb(rows)
@@ -331,6 +340,7 @@ def services(
     category_id: int,
     page: int,
     pages: int,
+    lang: str = i18n.DEFAULT_LANG,
 ) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
     for row in services_list:
@@ -345,8 +355,8 @@ def services(
         rows.append(nav)
     rows.append(
         [
-            primary("📂 Kategori", "m:cats"),
-            neutral("🏠 Menu", "m:home"),
+            primary(i18n.t(lang, "btn_cat"), "m:cats"),
+            neutral(i18n.t(lang, "btn_menu"), "m:home"),
         ]
     )
     return kb(rows)
@@ -358,6 +368,7 @@ def service_detail(
     page: int = 0,
     is_favorite: bool = False,
     back_cb: "str | None" = None,
+    lang: str = i18n.DEFAULT_LANG,
 ) -> InlineKeyboardMarkup:
     """Tombol detail layanan; ``page`` = halaman kategori terakhir yang dibuka.
 
@@ -366,25 +377,27 @@ def service_detail(
     """
 
     if is_favorite:
-        favorite = neutral("💔 Hapus Favorit", f"fav:t:{service_id}")
+        favorite = neutral(i18n.t(lang, "btn_del_fav"), f"fav:t:{service_id}")
     else:
-        favorite = primary("⭐ Simpan Favorit", f"fav:t:{service_id}")
+        favorite = primary(i18n.t(lang, "btn_save_fav"), f"fav:t:{service_id}")
     return kb(
         [
-            [success("🛒 Beli Sekarang", f"buy:{service_id}")],
+            [success(i18n.t(lang, "btn_buy"), f"buy:{service_id}")],
             [favorite],
             [
                 primary(
-                    "⬅️ Kembali",
+                    i18n.t(lang, "btn_back"),
                     back_cb or f"s:{category_id}:{max(0, int(page))}",
                 ),
-                neutral("📂 Kategori", "m:cats"),
+                neutral(i18n.t(lang, "btn_cat"), "m:cats"),
             ],
         ]
     )
 
 
-def favorites(services_list: Sequence[Mapping[str, Any]]) -> InlineKeyboardMarkup:
+def favorites(
+    services_list: Sequence[Mapping[str, Any]], lang: str = i18n.DEFAULT_LANG
+) -> InlineKeyboardMarkup:
     """Daftar favorit; satu baris per layanan."""
 
     rows: list[list[InlineKeyboardButton]] = []
@@ -394,8 +407,8 @@ def favorites(services_list: Sequence[Mapping[str, Any]]) -> InlineKeyboardMarku
         rows.append([primary(label[:60], f"d:{row['id']}")])
     rows.append(
         [
-            primary("🛒 Menu Layanan", "m:buy"),
-            neutral("🏠 Menu", "m:home"),
+            primary(i18n.t(lang, "buy"), "m:buy"),
+            neutral(i18n.t(lang, "btn_menu"), "m:home"),
         ]
     )
     return kb(rows)
@@ -463,31 +476,46 @@ def delete_chat_confirm() -> InlineKeyboardMarkup:
     )
 
 
-def confirm_order(service_id: int) -> InlineKeyboardMarkup:
+def confirm_order(
+    service_id: int, lang: str = i18n.DEFAULT_LANG
+) -> InlineKeyboardMarkup:
     return kb(
         [
-            [success("✅ Konfirmasi Pesanan", f"co:{service_id}")],
-            [danger("❌ Batalkan", "m:home")],
+            [success(i18n.t(lang, "btn_confirm"), f"co:{service_id}")],
+            [danger(i18n.t(lang, "btn_cancel"), "m:home")],
         ]
     )
 
 
 def payment_options(
-    order_id: int, has_automatic: bool, has_manual: bool
+    order_id: int,
+    has_automatic: bool,
+    has_manual: bool,
+    lang: str = i18n.DEFAULT_LANG,
+    saldo: int = 0,
 ) -> InlineKeyboardMarkup:
-    """Dua pilihan pembayaran: otomatis (QRIS) lebih dulu, manual di bawahnya."""
+    """Pilihan pembayaran: saldo, otomatis (QRIS), lalu manual."""
 
     rows: list[list[InlineKeyboardButton]] = []
+    if saldo > 0:
+        rows.append(
+            [
+                success(
+                    i18n.t(lang, "pay_saldo_btn", amount=format_price(saldo)),
+                    f"paysaldo:{order_id}",
+                )
+            ]
+        )
     if has_automatic:
-        rows.append([success("💳 PEMBAYARAN OTOMATIS", f"pmo:{order_id}:a")])
+        rows.append([success(i18n.t(lang, "btn_pay_auto"), f"pmo:{order_id}:a")])
     if has_manual:
-        rows.append([primary("🧾 PEMBAYARAN MANUAL", f"pmo:{order_id}:m")])
+        rows.append([primary(i18n.t(lang, "btn_pay_manual"), f"pmo:{order_id}:m")])
     if not rows:
-        rows.append([neutral("📞 Hubungi Admin", "m:contact")])
+        rows.append([neutral(i18n.t(lang, "contact"), "m:contact")])
     rows.append(
         [
-            primary("🔎 Cek Pesanan", f"od:{order_id}"),
-            neutral("🏠 Menu", "m:home"),
+            primary(i18n.t(lang, "btn_check_order"), f"od:{order_id}"),
+            neutral(i18n.t(lang, "btn_menu"), "m:home"),
         ]
     )
     return kb(rows)
@@ -675,7 +703,12 @@ def history(orders_list: Sequence[Mapping[str, Any]], page: int, pages: int) -> 
     return kb(rows)
 
 
-def search_results(results: Sequence[Mapping[str, Any]], page: int, pages: int) -> InlineKeyboardMarkup:
+def search_results(
+    results: Sequence[Mapping[str, Any]],
+    page: int,
+    pages: int,
+    lang: str = i18n.DEFAULT_LANG,
+) -> InlineKeyboardMarkup:
     rows = [
         [primary(f"{row['name']} — {format_price(row['sell_price'])}/1K", f"d:{row['id']}")]
         for row in results
@@ -687,7 +720,12 @@ def search_results(results: Sequence[Mapping[str, Any]], page: int, pages: int) 
         nav.append(primary("➡️", f"srch:{page + 1}"))
     if nav:
         rows.append(nav)
-    rows.append([primary("🔍 Cari Lagi", "m:search"), neutral("🏠 Menu", "m:home")])
+    rows.append(
+        [
+            primary(i18n.t(lang, "btn_search_again"), "m:search"),
+            neutral(i18n.t(lang, "btn_menu"), "m:home"),
+        ]
+    )
     return kb(rows)
 
 
@@ -714,7 +752,10 @@ def _platform_name(name: Any, label: str) -> str:
 
 
 def platform_menu(
-    categories_list: Sequence[Mapping[str, Any]], slug: str, label: str
+    categories_list: Sequence[Mapping[str, Any]],
+    slug: str,
+    label: str,
+    lang: str = i18n.DEFAULT_LANG,
 ) -> InlineKeyboardMarkup:
     """Sub-kategori satu platform + akses ke seluruh layanan platform itu."""
 
@@ -726,11 +767,13 @@ def platform_menu(
         for row in categories_list
     ]
     rows = _grid(buttons, 2)
-    rows.append([success(f"🗂️ Semua Layanan {label}", f"pf:{slug}:0")])
+    rows.append(
+        [success(i18n.t(lang, "btn_all_services", label=label), f"pf:{slug}:0")]
+    )
     rows.append(
         [
-            primary("⬅️ Platform", "m:buy"),
-            neutral("🏠 Menu", "m:home"),
+            primary(i18n.t(lang, "btn_platform"), "m:buy"),
+            neutral(i18n.t(lang, "btn_menu"), "m:home"),
         ]
     )
     return kb(rows)
@@ -743,6 +786,7 @@ def platform_category(
     category_id: int,
     page: int,
     pages: int,
+    lang: str = i18n.DEFAULT_LANG,
 ) -> InlineKeyboardMarkup:
     """Layanan satu sub-kategori, hanya untuk platform yang sedang dibuka."""
 
@@ -766,7 +810,7 @@ def platform_category(
     rows.append(
         [
             primary(f"📁 {label}", PLATFORM_HOME.get(slug, "m:cats")),
-            neutral("🏠 Menu", "m:home"),
+            neutral(i18n.t(lang, "btn_menu"), "m:home"),
         ]
     )
     return kb(rows)
@@ -778,6 +822,7 @@ def platform_services(
     pages: int,
     slug: str,
     label: str,
+    lang: str = i18n.DEFAULT_LANG,
 ) -> InlineKeyboardMarkup:
     rows = [
         [
@@ -799,7 +844,7 @@ def platform_services(
     rows.append(
         [
             primary(f"📂 {label}", PLATFORM_HOME.get(slug, "m:cats")),
-            neutral("🏠 Menu", "m:home"),
+            neutral(i18n.t(lang, "btn_menu"), "m:home"),
         ]
     )
     return kb(rows)

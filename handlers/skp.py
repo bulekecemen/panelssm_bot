@@ -95,32 +95,40 @@ async def _show_summary(update_or_query, context: ContextTypes.DEFAULT_TYPE) -> 
         await update_or_query.reply_text(text, reply_markup=kb, parse_mode=ParseMode.HTML)
 
 
+async def _lang(query, context: ContextTypes.DEFAULT_TYPE) -> str:
+    return i18n.normalize(
+        await _db(context).scalar(
+            "SELECT lang FROM users WHERE telegram_id = ?",
+            (int(query.from_user.id),),
+            default="id",
+        )
+    )
+
+
 async def _show_home(query, context: ContextTypes.DEFAULT_TYPE) -> None:
     db = _db(context)
+    lang = await _lang(query, context)
     if not await skp.is_configured(db):
         await helpers.render(
             query,
-            "🛍️ <b>Katalog Produk</b>\n\n"
-            "Katalog SekaliPay belum aktif. Admin harus mengisi API key reseller "
-            "di Menu Admin → SekaliPay Reseller.",
-            skp_kb.back("🏠 Menu Utama", "m:home"),
+            i18n.t(lang, "skp_home_title")
+            + "\n\n"
+            + i18n.t(lang, "skp_inactive"),
+            skp_kb.back(i18n.t(lang, "menu_home"), "m:home"),
         )
         return
     rows = await skp.sale_categories(db)
     if not rows:
         await helpers.render(
             query,
-            "🛍️ <b>Katalog Produk</b>\n\n"
-            "Belum ada produk. Admin perlu menekan <b>Sinkronkan Katalog</b> di "
-            "Menu Admin → SekaliPay Reseller.",
-            skp_kb.back("🏠 Menu Utama", "m:home"),
+            i18n.t(lang, "skp_home_title") + "\n\n" + i18n.t(lang, "skp_empty"),
+            skp_kb.back(i18n.t(lang, "menu_home"), "m:home"),
         )
         return
     await helpers.render(
         query,
-        "🛍️ <b>PENELSSMSTORE</b>\n"
-        "Silakan pilih kategori produk:",
-        skp_kb.home(rows),
+        i18n.t(lang, "skp_home_title") + "\n" + i18n.t(lang, "skp_pick_cat"),
+        skp_kb.home(rows, lang=lang),
     )
 
 
@@ -130,16 +138,19 @@ async def _show_category(query, context: ContextTypes.DEFAULT_TYPE, category_id:
     if not category:
         await _show_home(query, context)
         return
+    lang = await _lang(query, context)
     rows_data, total = await skp.sale_products(
         db, category_key=str(category["api_id"]), page=max(0, page), per_page=PER_PAGE
     )
     pages = max(1, math.ceil(total / PER_PAGE))
     text = (
         f"{category.get('emoji') or '📦'} <b>{esc(str(category['name']).upper())}</b>\n\n"
-        f"Pilih produk ({total} produk):"
+        + i18n.t(lang, "skp_pick_product", total=total)
     )
     await helpers.render(
-        query, text, skp_kb.products(rows_data, int(category_id), max(0, page), pages)
+        query,
+        text,
+        skp_kb.products(rows_data, int(category_id), max(0, page), pages, lang),
     )
 
 
@@ -149,6 +160,7 @@ async def _show_product(query, context: ContextTypes.DEFAULT_TYPE, product_id: i
     if not row:
         await _show_home(query, context)
         return
+    lang = await _lang(query, context)
     variants = await skp.sale_variants(db, int(product_id))
     settings = await db.get_settings()
     data: "list[dict[str, Any]]" = []
@@ -163,13 +175,15 @@ async def _show_product(query, context: ContextTypes.DEFAULT_TYPE, product_id: i
     start = max(0, page) * 10
     text = (
         f"🛒 <b>{esc(row['name'])}</b>\n"
-        f"Kategori: {esc(row.get('category_name') or '-')}\n\n"
-        "Pilih nominal/varian:"
+        f"{i18n.t(lang, 'lbl_category')}: {esc(row.get('category_name') or '-')}\n\n"
+        + i18n.t(lang, "skp_pick_variant")
     )
     await helpers.render(
         query,
         text,
-        skp_kb.variants(data[start : start + 10], int(product_id), max(0, page), pages),
+        skp_kb.variants(
+            data[start : start + 10], int(product_id), max(0, page), pages, lang
+        ),
     )
 
 
@@ -180,33 +194,27 @@ async def _show_variant(query, context: ContextTypes.DEFAULT_TYPE, variant_id: i
         await _show_home(query, context)
         return
     settings = await db.get_settings()
+    lang = await _lang(query, context)
     price = skp.sell_price(row.get("price"), row, settings)
     fields = skp.normalize_fields(row.get("required_fields"))
     lines = [
         f"💎 <b>{esc(row.get('product_name'))}</b>",
-        f"Layanan: {esc(row.get('name'))}",
-        f"Harga: <b>{format_rupiah(price)}</b>",
-        f"Proses: {esc((row.get('order_process') or 'otomatis').upper())}",
+        f"{i18n.t(lang, 'lbl_name')}: {esc(row.get('name'))}",
+        f"{i18n.t(lang, 'lbl_price')}: <b>{format_rupiah(price)}</b>",
+        f"{i18n.t(lang, 'lbl_process')}: {esc((row.get('order_process') or 'otomatis').upper())}",
     ]
-    lang = i18n.normalize(
-        await db.scalar(
-            "SELECT lang FROM users WHERE telegram_id = ?",
-            (int(query.from_user.id),),
-            default="id",
-        )
-    )
     stock = int(row.get("stock") or -1)
     if stock >= 0:
-        lines.append(f"Stok: {stock}")
+        lines.append(f"{i18n.t(lang, 'lbl_stock')}: {stock}")
     lines.append("")
     if stock == 0:
         lines.append(i18n.t(lang, "stock_out"))
         lines.append("")
-    lines.append("Data yang dibutuhkan:")
+    lines.append(i18n.t(lang, "lbl_fields"))
     for field in fields:
         lines.append(f"• {esc(field['label'])}")
     if skp.validation_available(row):
-        lines.append("\n🔍 Produk ini mendukung Cek ID.")
+        lines.append("\n" + i18n.t(lang, "skp_check_note"))
     await helpers.render(
         query,
         "\n".join(lines),
@@ -216,6 +224,7 @@ async def _show_variant(query, context: ContextTypes.DEFAULT_TYPE, variant_id: i
             skp.validation_available(row),
             out_of_stock=stock == 0,
             notify_label=i18n.t(lang, "stock_btn"),
+            lang=lang,
         ),
     )
 
