@@ -57,6 +57,43 @@ def _check(response: httpx.Response) -> Any:
     return data.get("result")
 
 
+async def edit(
+    bot: Any,
+    chat_id: int,
+    message_id: int,
+    html: str,
+    reply_markup: Any = None,
+    media: Any = None,
+) -> Any:
+    """Ganti rich message yang sudah ada di tempat (tanpa unggah file).
+
+    Dipakai agar layar menu berganti tanpa kirim pesan baru lalu hapus yang
+    lama. Banner harus berupa ``file_id`` atau URL; file lokal tidak bisa
+    diedit, jadi pemanggil memakai jalur kirim baru.
+    """
+
+    rich = _rich_message(html, media)
+    markup = _markup(reply_markup)
+    payload: "dict[str, Any]" = {
+        "chat_id": int(chat_id),
+        "message_id": int(message_id),
+        "rich_message": rich,
+    }
+    if markup is not None:
+        payload["reply_markup"] = markup
+    url = _API_URL.format(token=str(bot.token), method="editMessageText")
+
+    try:
+        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+            response = await client.post(url, json=payload)
+    except RichMessageError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - jaringan/Telegram gagal
+        raise RichMessageError(f"Tidak bisa menghubungi Telegram: {exc}") from exc
+
+    return _check(response)
+
+
 async def send(
     bot: Any,
     chat_id: int,

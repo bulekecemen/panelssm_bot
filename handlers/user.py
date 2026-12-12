@@ -319,6 +319,35 @@ async def _drop_screen(message: Any) -> None:
         logger.debug("Gagal menghapus layar lama.", exc_info=True)
 
 
+async def _edit_rich(
+    bot: Any,
+    old: Any,
+    html_text: str,
+    kb: Any,
+    media: "list[dict[str, Any]] | None" = None,
+) -> bool:
+    """Ganti rich message lama di tempat. False = perlu kirim layar baru."""
+
+    chat = getattr(old, "chat", None)
+    chat_id = getattr(chat, "id", None)
+    message_id = getattr(old, "message_id", None)
+    if not chat_id or not message_id:
+        return False
+    try:
+        await rich_service.edit(
+            bot,
+            int(chat_id),
+            int(message_id),
+            html_text,
+            kb,
+            media=media,
+        )
+    except Exception as exc:  # noqa: BLE001 - edit opsional, jangan gagalkan menu
+        logger.info("Edit tabel menu gagal (%s); kirim layar baru.", exc)
+        return False
+    return True
+
+
 async def _send_rich(
     bot: Any,
     chat_id: int,
@@ -835,6 +864,16 @@ async def show_main(
         old = update.callback_query.message
         chat = getattr(old, "chat", None) or update.effective_chat
         chat_id = getattr(chat, "id", None)
+        # Layar lama diedit di tempat (seperti menu Nokos) agar chat tidak
+        # berkedip. Banner file lokal tidak bisa diedit, jadi lewati jalur ini.
+        if (
+            banner_photo is None
+            and old is not None
+            and await _edit_rich(
+                context.bot, old, rich_html, kb, media=banner_media or None
+            )
+        ):
+            return
         if chat_id and await _send_rich(
             context.bot,
             int(chat_id),
@@ -2758,6 +2797,16 @@ async def cb_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     action = query.data.split(":", 1)[1] if ":" in query.data else ""
+
+    # Animasi loading untuk semua menu. Menu utama sudah memutarnya sendiri.
+    if action != "home":
+        try:
+            settings = await db.get_settings()
+            await animations.loading(
+                context.bot, int(update.effective_user.id), settings
+            )
+        except Exception:  # noqa: BLE001 - animasi tidak boleh memblokir menu
+            logger.debug("Animasi loading menu gagal.", exc_info=True)
 
     # Syarat bergabung diperiksa ulang di setiap tombol. Pengguna yang keluar
     # dari channel langsung kehilangan akses dan harus membukanya lagi.

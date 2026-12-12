@@ -12,7 +12,7 @@ from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
 from keyboards import skp_kb
-from services import notify, skp, skp_pay
+from services import animations, notify, skp, skp_pay
 from utils import helpers
 from utils.helpers import esc, format_rupiah
 
@@ -498,6 +498,14 @@ async def cb_skp(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     parts = str(query.data or "").split(":")
     action = parts[1] if len(parts) > 1 else "home"
     args = parts[2:]
+    # Animasi loading saat berpindah layar, sama seperti menu utama.
+    try:
+        settings = await _db(context).get_settings()
+        await animations.loading(
+            context.bot, int(update.effective_user.id), settings
+        )
+    except Exception:  # noqa: BLE001 - animasi tidak boleh memblokir menu
+        logger.debug("Animasi loading Shopee gagal.", exc_info=True)
     try:
         if action == "home":
             await helpers.safe_answer(query)

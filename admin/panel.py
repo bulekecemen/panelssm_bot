@@ -262,6 +262,23 @@ async def _finish_secret_input(
         parse_mode=ParseMode.HTML,
         reply_markup=kb or admin_kb.back_admin(),
     )
+    await _saved_animation(update, context)
+
+
+async def _saved_animation(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """Animasi sukses setelah admin menyimpan sesuatu (tidak wajib berhasil)."""
+
+    try:
+        settings = await get_db(context).get_settings()
+        await animations_service.success(
+            context.bot,
+            int(update.effective_user.id) if update.effective_user else None,
+            settings,
+        )
+    except Exception:  # noqa: BLE001 - animasi tidak boleh menggagalkan simpan
+        logger.debug("Animasi simpan admin gagal.", exc_info=True)
 
 
 # -------------------------------------------------------------------- masuk
@@ -1809,6 +1826,15 @@ async def cb_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     context.user_data.pop("admin_input", None)
     context.user_data.pop("state", None)
 
+    # Animasi loading untuk semua layar admin, sama seperti menu pengguna.
+    try:
+        settings = await get_db(context).get_settings()
+        await animations_service.loading(
+            context.bot, int(update.effective_user.id), settings
+        )
+    except Exception:  # noqa: BLE001 - animasi tidak boleh memblokir panel
+        logger.debug("Animasi loading admin gagal.", exc_info=True)
+
     parts = query.data.split(":")
     section = parts[1] if len(parts) > 1 else "home"
     args = parts[2:]
@@ -2833,6 +2859,8 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         context.user_data.pop("state", None)
         await _reply(update, f"✅ {message}", kb or admin_kb.back_admin())
         await db.audit(uid, kind or "admin_input", message[:200])
+        await _saved_animation(update, context)
+
 
     async def fail(message: str, kb=None) -> None:
         await _reply(update, f"❌ {message}", kb or admin_kb.back_admin())

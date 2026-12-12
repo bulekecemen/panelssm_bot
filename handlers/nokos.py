@@ -1348,6 +1348,12 @@ async def cb_nokos(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = await upsert_user(db, update.effective_user)
     settings = await db.get_settings()
 
+    # Animasi loading saat berpindah layar, sama seperti menu utama.
+    try:
+        await animations.loading(context.bot, int(update.effective_user.id), settings)
+    except Exception:  # noqa: BLE001 - animasi tidak boleh memblokir menu
+        logger.debug("Animasi loading nokos gagal.", exc_info=True)
+
     if _is_blocked(user):
         await _render(
             update,
