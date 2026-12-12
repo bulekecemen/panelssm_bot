@@ -289,9 +289,10 @@ def _menu_rich_html(
             f"<tr><td>{label}</td><td>{value}</td></tr>" for label, value in rows
         )
         parts.append(
+            "<details><summary>📊 Tap untuk melihat Info Member</summary>"
             "<table bordered striped>"
             "<tr><th>Info</th><th>Detail</th></tr>"
-            f"{cells}</table>"
+            f"{cells}</table></details>"
         )
     if info:
         body = "".join(
