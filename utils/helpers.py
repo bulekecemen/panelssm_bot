@@ -9,6 +9,7 @@ import math
 import re
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from functools import wraps
 from typing import Any, Iterable, Sequence
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -524,27 +525,62 @@ async def render(
         return await _render_locked(query, text, kb, parse_mode, photo)
 
 
-async def _try_edit_screen(
-    message,
+# Pesan utama aktif per chat: satu tampilan menu per sesi pengguna.
+_ACTIVE_MESSAGES: "dict[int, int]" = {}
+# Penanda aman untuk "isi pesan sudah sama" (Telegram: message is not modified).
+_UNCHANGED = object()
+
+
+def active_message_id(chat_id: int) -> "int | None":
+    """ID pesan menu yang sedang aktif di satu chat, bila sudah diketahui."""
+
+    return _ACTIVE_MESSAGES.get(int(chat_id))
+
+
+def remember_message(chat_id: int, message_id: Any) -> None:
+    """Catat satu pesan sebagai pesan menu aktif untuk chat ini."""
+
+    if message_id:
+        _ACTIVE_MESSAGES[int(chat_id)] = int(message_id)
+
+
+def forget_active_message(chat_id: int) -> None:
+    """Lupakan pesan aktif (mis. pesan sudah dihapus pengguna)."""
+
+    _ACTIVE_MESSAGES.pop(int(chat_id), None)
+
+
+def _not_modified(exc: Exception) -> bool:
+    return "not modified" in str(exc).lower()
+
+
+def _no_text(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return "no text" in text or "there is no text" in text
+
+
+async def _edit_screen_at(
+    bot,
+    chat_id: int,
+    message_id: int,
     text: str,
     kb: "InlineKeyboardMarkup | None",
     parse_mode: str,
     photo: Any,
-) -> bool:
-    """Ganti isi pesan lama di tempat. ``False`` = perlu kirim layar baru.
+) -> Any:
+    """Edit satu pesan memakai metode sesuai jenis pesannya.
 
-    Pesan teks diedit dengan ``edit_text``; layar bergambar (banner/QRIS)
-    diedit dengan ``edit_media``. Bila jenis pesan tidak cocok atau Telegram
-    menolak, pemanggil kembali ke cara lama (kirim baru lalu hapus lama).
+    Teks memakai ``edit_message_text``; pesan bergambar memakai
+    ``edit_message_caption`` (bila muat) atau ``edit_message_media``.
+    Kembalikan pesan hasil edit, ``_UNCHANGED`` bila isinya memang sudah sama,
+    atau ``None`` bila pesan tidak bisa diedit.
     """
 
-    if message is None:
-        return False
-    try:
-        if photo is not None:
-            if not getattr(message, "photo", None):
-                return False
-            await message.edit_media(
+    if photo is not None:
+        try:
+            return await bot.edit_message_media(
+                chat_id=chat_id,
+                message_id=message_id,
                 media=InputMediaPhoto(
                     media=photo,
                     caption=clip_html_text(text, MAX_CAPTION),
@@ -552,26 +588,91 @@ async def _try_edit_screen(
                 ),
                 reply_markup=kb,
             )
-            return True
-        if getattr(message, "text", None) is not None:
-            await message.edit_text(
-                text,
-                reply_markup=kb,
-                parse_mode=parse_mode,
-                disable_web_page_preview=True,
-            )
-            return True
-        # Pesan bergambar yang layar berikutnya berupa teks: gambar tidak bisa
-        # dihilangkan lewat edit, jadi pakai jalur kirim baru + hapus lama.
-        return False
+        except BadRequest as exc:
+            if _not_modified(exc):
+                return _UNCHANGED
+            logger.debug("Media layar tidak bisa diedit (%s).", exc)
+            return None
+        except Exception:  # noqa: BLE001 - edit gagal tidak boleh memblokir menu
+            logger.debug("Edit media layar gagal.", exc_info=True)
+            return None
+
+    try:
+        return await bot.edit_message_text(
+            chat_id=chat_id,
+            message_id=message_id,
+            text=text,
+            reply_markup=kb,
+            parse_mode=parse_mode,
+            disable_web_page_preview=True,
+        )
     except BadRequest as exc:
-        if "not modified" in str(exc).lower():
-            return True
-        logger.info("Layar lama tidak bisa diedit (%s); kirim layar baru.", exc)
-        return False
+        if _not_modified(exc):
+            return _UNCHANGED
+        if not _no_text(exc):
+            logger.info("Layar lama tidak bisa diedit (%s).", exc)
+            return None
     except Exception:  # noqa: BLE001 - edit gagal tidak boleh memblokir menu
-        logger.info("Edit layar gagal; kirim layar baru.", exc_info=True)
-        return False
+        logger.info("Edit layar gagal.", exc_info=True)
+        return None
+
+    # Pesan lama bergambar (banner/QRIS) dan layar berikutnya berupa teks:
+    # ganti caption di pesan yang sama selama teksnya muat sebagai caption.
+    if len(text) > MAX_CAPTION:
+        return None
+    try:
+        return await bot.edit_message_caption(
+            chat_id=chat_id,
+            message_id=message_id,
+            caption=text,
+            reply_markup=kb,
+            parse_mode=parse_mode,
+        )
+    except BadRequest as exc:
+        if _not_modified(exc):
+            return _UNCHANGED
+        logger.info("Caption layar lama tidak bisa diedit (%s).", exc)
+        return None
+    except Exception:  # noqa: BLE001 - edit gagal tidak boleh memblokir menu
+        logger.debug("Edit caption layar gagal.", exc_info=True)
+        return None
+
+
+async def _edit_active(
+    bot,
+    chat_id: int,
+    pressed_id: int,
+    text: str,
+    kb: "InlineKeyboardMarkup | None",
+    parse_mode: str,
+    photo: Any,
+) -> Any:
+    """Perbarui satu pesan utama aktif untuk chat ini.
+
+    Bila tombol berasal dari menu lama, tampilan yang diperbarui tetap pesan
+    utama (bukan pesan lama itu). Bila pesan utama sudah hilang atau tidak bisa
+    diedit, pemanggil kembali ke pesan yang ditekan lalu ke kirim baru.
+    """
+
+    target = _ACTIVE_MESSAGES.get(chat_id, pressed_id)
+    if target != pressed_id:
+        edited = await _edit_screen_at(
+            bot, chat_id, target, text, kb, parse_mode, photo
+        )
+        if edited is not None:
+            _ACTIVE_MESSAGES[chat_id] = int(target)
+            return edited
+        # Pesan utama sudah dihapus/kedaluwarsa: pakai pesan yang ditekan.
+        _ACTIVE_MESSAGES.pop(chat_id, None)
+
+    edited = await _edit_screen_at(
+        bot, chat_id, pressed_id, text, kb, parse_mode, photo
+    )
+    if edited is not None:
+        _ACTIVE_MESSAGES[chat_id] = int(pressed_id)
+        return edited
+    _ACTIVE_MESSAGES.pop(chat_id, None)
+    return None
 
 
 async def _render_locked(
@@ -586,10 +687,23 @@ async def _render_locked(
 
     message = getattr(query, "message", None)
     chat = getattr(message, "chat", None)
-    if chat is not None and await _try_edit_screen(
-        message, text, kb, parse_mode, photo
-    ):
-        return message
+    bot = getattr(query, "bot", None)
+    pressed_id = getattr(message, "message_id", None)
+
+    if bot is not None and pressed_id:
+        chat_id = int(
+            getattr(getattr(message, "chat", None), "id", None)
+            or getattr(getattr(query, "from_user", None), "id", 0)
+            or 0
+        )
+        if chat_id:
+            edited = await _edit_active(
+                bot, chat_id, int(pressed_id), text, kb, parse_mode, photo
+            )
+            if edited is _UNCHANGED:
+                return message
+            if edited is not None:
+                return edited
 
     # Pesan lama bisa tidak tersedia (lebih dari 48 jam / dihapus).
     if chat is None:
@@ -662,6 +776,9 @@ async def _render_locked(
 async def _record_screen(chat_id: int, text: str, message: Any) -> None:
     """Catat pesan layar bot ke riwayat chat (tanpa mengganggu pengiriman)."""
 
+    message_id = getattr(message, "message_id", None)
+    if message_id:
+        _ACTIVE_MESSAGES[int(chat_id)] = int(message_id)
     try:
         from services import chatlog
 
@@ -790,3 +907,61 @@ async def safe_answer(query, text: str = "", show_alert: bool = False) -> None:
         await query.answer(text=text, show_alert=show_alert)
     except Exception:  # noqa: BLE001 - callback lama bisa kedaluwarsa
         pass
+
+
+# Callback yang masih diproses: cegah tombol yang sama berjalan bersamaan.
+_INFLIGHT_CALLBACKS: "set[tuple[int, int, str]]" = set()
+# Satu proses callback per chat, supaya tekan beruntun tidak saling menimpa.
+_CALLBACK_LOCKS: "dict[int, asyncio.Lock]" = {}
+
+
+def callback_key(query) -> "tuple[int, int, str] | None":
+    """Kunci unik satu callback: (chat, pesan, data tombol)."""
+
+    message = getattr(query, "message", None)
+    user = getattr(query, "from_user", None)
+    chat_id = getattr(getattr(message, "chat", None), "id", None) or getattr(
+        user, "id", None
+    )
+    if not chat_id:
+        return None
+    message_id = int(getattr(message, "message_id", 0) or 0)
+    return (int(chat_id), message_id, str(getattr(query, "data", "") or ""))
+
+
+def callback_lock(chat_id: int) -> asyncio.Lock:
+    """Kunci proses callback untuk satu chat."""
+
+    lock = _CALLBACK_LOCKS.get(int(chat_id))
+    if lock is None:
+        lock = asyncio.Lock()
+        _CALLBACK_LOCKS[int(chat_id)] = lock
+    return lock
+
+
+def serialized_callback(handler):
+    """Bungkus router callback: satu proses per chat, buang tekanan ganda.
+
+    Callback yang sama yang masih berjalan tidak dijalankan ulang (hanya
+    dijawab), sehingga tombol yang ditekan berkali-kali dengan cepat tidak
+    membuat tampilan bertumpuk atau proses ganda.
+    """
+
+    @wraps(handler)
+    async def wrapper(update, context):
+        query = getattr(update, "callback_query", None)
+        key = callback_key(query) if query is not None else None
+        if key is None:
+            return await handler(update, context)
+        if key in _INFLIGHT_CALLBACKS:
+            logger.debug("Callback %s masih diproses; diabaikan.", key[2])
+            await safe_answer(query)
+            return None
+        _INFLIGHT_CALLBACKS.add(key)
+        try:
+            async with callback_lock(key[0]):
+                return await handler(update, context)
+        finally:
+            _INFLIGHT_CALLBACKS.discard(key)
+
+    return wrapper

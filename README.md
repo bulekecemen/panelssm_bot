@@ -1379,7 +1379,7 @@ status palsu.
 | Nokos | Negara & produk 3 kolom, 9 per halaman, tombol **Lainnya** dan **🏠 Menu** |
 | Warna tombol | Semua tombol (pengguna, admin, nokos, struk) berputar `primary` → `success` → `danger`, dihitung dari detik saat layar dibuat |
 | Label kategori | Spasi di dalam `[ ]` dibuang dan nama dipotong rapi, 2 tombol per baris agar tidak terlalu panjang |
-| Navigasi | Layar baru **mengedit pesan lama** (`edit_text`/`edit_media`); kirim + hapus hanya bila pesan lama tidak bisa diedit |
+| Navigasi | Layar baru **mengedit pesan utama yang sama** (`edit_message_text`, `edit_message_caption`, atau `edit_message_media`) untuk semua menu pengguna, nokos, Shopee, dan seluruh panel admin; kirim + hapus hanya bila pesan lama memang tidak bisa diedit |
 | Sambutan `/start` | Satu pesan loading ber-quote (`✉️ ᴮᵉᵉᵖ..! ᵒⁿᵉ ᵐᵉˢˢᵃᵍᵉˎˊ˗` + `𝐍𝐨𝐰 𝐥𝐨𝐚𝐝𝐢𝐧𝐠. . .` + bar `0%` → `100%`), lalu menu utama; status dihapus setelah menu terkirim |
 | Bar loading | Setiap pesan loading dibungkus `<blockquote>`; bar naik 0% → 20% → 60% → 80% → 90% → 100% tiap 0,35 detik (`helpers.loading`) dan berhenti saat menu siap atau pesan dihapus. Pesan tampil minimal 1,4 detik (`helpers.wait_loading`) supaya bar sempat terlihat |
 | Status memuat | Teks bertahap di pesan yang sama saat aksi lambat: `⏳ Memeriksa pesanan…` → `📝 Membuat invoice…` → `💳 Menyiapkan pembayaran…`, juga saat cek status dan cek pembayaran otomatis |
@@ -1390,7 +1390,27 @@ status palsu.
 | Struk | Tombol **🧾 Lihat Pesanan**, **📋 Salin ID** (`copy_text`), dan **🏠 Menu** di struk pembeli; layar menampilkan `🧾 Menyiapkan struk…` sebelum struk dikirim |
 | Broadcast | Admin → 📢 Broadcast Pesan untuk pengumuman maintenance/kendala |
 
-### 23.2 Batasan Telegram yang harus dipahami
+### 23.2 Sistem navigasi global (satu pesan aktif)
+
+- Setiap chat punya **satu pesan menu aktif**. `helpers.render` menyimpan
+  `chat_id` → `message_id` (`helpers.active_message_id`), jadi tombol dari
+  pesan menu lama tetap memperbarui tampilan yang sedang aktif, bukan membuat
+  menu kedua.
+- Jenis edit mengikuti jenis pesan: teks memakai `edit_message_text`, pesan
+  bergambar memakai `edit_message_caption` (bila teksnya muat) atau
+  `edit_message_media`. Pesan yang isinya sama (`message is not modified`)
+  dianggap berhasil dan tidak memicu kirim ulang atau error.
+- Bila pesan aktif sudah dihapus/kedaluwarsa, pencatatan dilepas dan layar
+  baru dikirim terkontrol (kirim lalu hapus pesan lama) supaya tidak ada menu
+  bertumpuk. Pengguna lain tidak tersentuh.
+- Semua router callback (`adm:`, `nks:`, `skp:`, `m:`, katalog, pesanan)
+  dibungkus `helpers.serialized_callback`: satu proses callback per chat dan
+  callback yang masih berjalan tidak dijalankan dua kali. Setiap callback
+  tetap dijawab lewat `answerCallbackQuery` (`helpers.safe_answer`).
+- Menu utama (`show_main`) memakai jalur yang sama: rich message diedit di
+  tempat pada pesan aktif, dan teks biasa lewat `helpers.render`.
+
+### 23.3 Batasan Telegram yang harus dipahami
 
 - Telegram tidak bisa mengubah warna tombol pada pesan yang sudah terkirim
   kapan saja. Warna baru muncul saat layar dibuat ulang (setiap tombol ditekan).

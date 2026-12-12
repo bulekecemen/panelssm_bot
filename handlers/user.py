@@ -337,11 +337,14 @@ async def _edit_rich(
     message_id = getattr(old, "message_id", None)
     if not chat_id or not message_id:
         return False
+    # Selalu perbarui satu pesan utama: tombol dari menu lama pun mengubah
+    # tampilan yang sedang aktif, bukan meninggalkan menu ganda.
+    target = helpers.active_message_id(int(chat_id)) or int(message_id)
     try:
         await rich_service.edit(
             bot,
             int(chat_id),
-            int(message_id),
+            int(target),
             html_text,
             kb,
             media=media,
@@ -349,6 +352,7 @@ async def _edit_rich(
     except Exception as exc:  # noqa: BLE001 - edit opsional, jangan gagalkan menu
         logger.info("Edit tabel menu gagal (%s); kirim layar baru.", exc)
         return False
+    helpers.remember_message(int(chat_id), int(target))
     return True
 
 
@@ -887,6 +891,8 @@ async def show_main(
             photo=banner_photo,
             plain_html=rich_plain,
         ):
+            if chat_id:
+                helpers.forget_active_message(int(chat_id))
             await _drop_screen(old)
             return
         await helpers.render(update.callback_query, text, kb, photo=banner)

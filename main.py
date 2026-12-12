@@ -39,6 +39,7 @@ from database import open_database
 from handlers import common, nokos as nokos_handlers, skp as skp_handlers, user as user_handlers
 from services import chatlog, receipts as receipts_service
 from services.jobs import setup_jobs
+from utils import helpers
 from utils.logger import setup_logging
 
 logger = logging.getLogger(__name__)
@@ -154,26 +155,35 @@ def register_handlers(application: Application) -> None:
     application.add_handler(CommandHandler("id", common.id_command))
     application.add_handler(CommandHandler("webhooklog", common.webhooklog_command))
     application.add_handler(CommandHandler("cancel", common.cancel))
+    # Setiap router callback dibungkus kunci proses per chat: tombol yang
+    # ditekan beruntun tidak dijalankan bersamaan atau dua kali.
     application.add_handler(
-        CallbackQueryHandler(cb_admin, pattern=r"^adm:")
-    )
-    application.add_handler(
-        CallbackQueryHandler(nokos_handlers.cb_nokos, pattern=r"^nks:")
-    )
-    application.add_handler(
-        CallbackQueryHandler(skp_handlers.cb_skp, pattern=r"^skp:")
-    )
-    application.add_handler(
-        CallbackQueryHandler(user_handlers.cb_menu, pattern=r"^m:")
+        CallbackQueryHandler(helpers.serialized_callback(cb_admin), pattern=r"^adm:")
     )
     application.add_handler(
         CallbackQueryHandler(
-            user_handlers.cb_catalog, pattern=r"^(cat|ig|pf|pc|c|s|d|buy|srch|fav):"
+            helpers.serialized_callback(nokos_handlers.cb_nokos), pattern=r"^nks:"
         )
     )
     application.add_handler(
         CallbackQueryHandler(
-            user_handlers.cb_order,
+            helpers.serialized_callback(skp_handlers.cb_skp), pattern=r"^skp:"
+        )
+    )
+    application.add_handler(
+        CallbackQueryHandler(
+            helpers.serialized_callback(user_handlers.cb_menu), pattern=r"^m:"
+        )
+    )
+    application.add_handler(
+        CallbackQueryHandler(
+            helpers.serialized_callback(user_handlers.cb_catalog),
+            pattern=r"^(cat|ig|pf|pc|c|s|d|buy|srch|fav):",
+        )
+    )
+    application.add_handler(
+        CallbackQueryHandler(
+            helpers.serialized_callback(user_handlers.cb_order),
             pattern=r"^(co|pm|pmo|pmc|pkc|payproof|ck|od|h|pay|paydone|paycancel|pk):",
         )
     )
