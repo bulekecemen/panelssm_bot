@@ -1,76 +1,14 @@
-"""Menu Info Bot: tabel dua kolom dari data database.
+"""Menu Info Bot: baris data dari database.
 
-Tabel dibungkus ``<pre>`` oleh pemanggil agar tampil monospace. Garis memakai
-karakter ASCII supaya tetap sejajar di semua font Telegram. Semua nilai
-berasal dari database; tidak ada angka contoh yang ditanam di kode.
+Setiap baris tampil satu per satu ("Label: nilai"), bukan tabel berkolom.
+Telegram di sebagian HP memakai font proporsional, jadi spasi untuk
+menyejajarkan kolom tidak pernah rapi. Semua nilai berasal dari database;
+tidak ada angka contoh yang ditanam di kode.
 """
 
 from __future__ import annotations
 
-import unicodedata
-from typing import Any, Mapping, Sequence
-
-LEFT_HEADER = "INFORMASI"
-RIGHT_HEADER = "DETAIL"
-MAX_LEFT = 16
-MAX_RIGHT = 22
-
-
-def display_width(text: str) -> int:
-    """Lebar tampilan monospace: karakter lebar (CJK/emoji) dihitung 2."""
-
-    width = 0
-    for char in str(text):
-        width += 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
-    return width
-
-
-def clip_width(text: Any, limit: int) -> str:
-    """Potong teks menurut lebar tampilan, bukan jumlah karakter."""
-
-    out: "list[str]" = []
-    used = 0
-    for char in str(text):
-        width = 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
-        if used + width > limit:
-            break
-        out.append(char)
-        used += width
-    return "".join(out)
-
-
-def _pad(text: Any, limit: int) -> str:
-    value = clip_width(text, limit)
-    return value + " " * max(0, limit - display_width(value))
-
-
-def build_table(
-    rows: Sequence["tuple[Any, Any]"],
-    left_header: str = LEFT_HEADER,
-    right_header: str = RIGHT_HEADER,
-) -> str:
-    """Tabel dua kolom dengan garis ASCII siap dimasukkan ke ``<pre>``."""
-
-    pairs = [(str(label), str(value)) for label, value in rows]
-    left_width = min(
-        MAX_LEFT,
-        max([display_width(left_header)] + [display_width(k) for k, _ in pairs]),
-    )
-    right_width = min(
-        MAX_RIGHT,
-        max([display_width(right_header)] + [display_width(v) for _, v in pairs]),
-    )
-
-    border = f"+-{'-' * left_width}-+-{'-' * right_width}-+"
-
-    def row(left: Any, right: Any) -> str:
-        return f"| {_pad(left, left_width)} | {_pad(right, right_width)} |"
-
-    lines = [border, row(left_header, right_header), border]
-    for label, value in pairs:
-        lines.append(row(label, value))
-    lines.append(border)
-    return "\n".join(lines)
+from typing import Any, Mapping
 
 
 async def snapshot(
@@ -82,7 +20,7 @@ async def snapshot(
     commit: str = "",
     online: bool = True,
 ) -> "list[tuple[str, str]]":
-    """Baris tabel dari database. Angka kosong tampil sebagai ``0``/``-``."""
+    """Baris info bot dari database. Angka kosong tampil sebagai ``0``/``-``."""
 
     row = await db.fetchone(
         "SELECT "

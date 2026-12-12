@@ -1413,9 +1413,12 @@ ANIM_CELEBRATION_STICKER=
 
 ### 25.3 Menu Info Bot
 
-- Tombol **ℹ️ Info Bot** di menu utama (`m:info`) menampilkan tabel dua kolom
-  dalam `<pre>`: Owner, Versi, Commit, Status bot, Total pengguna, Total pesanan,
+- Tombol **ℹ️ Info Bot** di menu utama (`m:info`) menampilkan satu baris per
+  data: Owner, Versi, Commit, Status bot, Total pengguna, Total pesanan,
   Pesanan lunas, Total transaksi, Channel toko, Status akses.
+- Tiap baris berbentuk `• Label: nilai` dan **tidak** memakai `<pre>` atau
+  spasi penyejajar. Font Telegram di sebagian HP tidak monospace, jadi tabel
+  berkolom selalu rusak di sana.
 - Baris **Versi** memakai `APP_VERSION` (variabel tab Startup). Baris **Commit**
   adalah hash git singkat yang dibaca dari folder `.git`; `tidak diketahui`
   berarti kode diunggah manual tanpa `.git` (isi `GIT_COMMIT` untuk mengatasinya).

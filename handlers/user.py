@@ -351,10 +351,13 @@ async def _show_bot_info(
             await helpers.render(query, text, kb)
         return
 
-    table = html.escape(info.build_table(rows))
+    details = "\n".join(
+        f"• <b>{html.escape(str(label))}</b>: {html.escape(str(value))}"
+        for label, value in rows
+    )
     text = (
         "📊 <b>INFORMASI BOT</b>\n\n"
-        f"<pre>{table}</pre>\n\n"
+        f"{details}\n\n"
         "ℹ️ Untuk membuka seluruh fitur, tekan tombol <b>DAPATKAN AKSES</b>."
     )
     kb = menus.info_menu(
