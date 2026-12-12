@@ -1414,8 +1414,17 @@ ANIM_CELEBRATION_STICKER=
 ### 25.3 Menu Info Bot
 
 - Tombol **ℹ️ Info Bot** di menu utama (`m:info`) menampilkan satu baris per
-  data: Owner, Versi, Commit, Status bot, Total pengguna, Total pesanan,
-  Pesanan lunas, Total transaksi, Channel toko, Status akses.
+  data: Owner Tag, Member Username, Versi, Commit, Status bot, Pesanan saya,
+  Transaksi saya, Total pengguna, Total pesanan, Pesanan lunas, Total
+  transaksi, Channel toko, Status akses.
+- **Owner Tag** diambil dari akun Telegram ID admin pertama di `ADMIN_IDS`:
+  `@username`, atau nama akun bila username kosong. Hasilnya disimpan 5 menit.
+- **Member Username** diambil dari akun yang sedang membuka bot: `@username`,
+  atau nama depan bila username kosong.
+- **Pesanan saya** menghitung semua pesanan pengguna itu (pending sampai
+  gagal) dari `orders` + `nokos_orders` lewat `user_telegram_id`.
+- **Transaksi saya** menjumlahkan `total_price` pesanan pengguna itu yang
+  `payment_status = 'paid'` saja.
 - Tiap baris berbentuk `• Label: nilai` dan **tidak** memakai `<pre>` atau
   spasi penyejajar. Font Telegram di sebagian HP tidak monospace, jadi tabel
   berkolom selalu rusak di sana.

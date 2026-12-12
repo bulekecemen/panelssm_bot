@@ -338,8 +338,18 @@ async def _show_bot_info(
         settings = await db.get_settings()
         user = await upsert_user(db, update.effective_user)
         state = await _force_state(context, settings, int(user["telegram_id"]))
+        owner = await info.owner_tag(
+            context.bot, db, ADMIN_IDS[0] if ADMIN_IDS else 0
+        )
         rows = await info.snapshot(
-            db, user, settings, _access_label(state), APP_VERSION, GIT_COMMIT
+            db,
+            user,
+            settings,
+            _access_label(state),
+            APP_VERSION,
+            GIT_COMMIT,
+            owner=owner,
+            member=info.member_tag(update.effective_user),
         )
     except Exception:  # noqa: BLE001 - tampilkan pesan gagal, bukan layar kosong
         logger.exception("Gagal memuat menu Info Bot.")
