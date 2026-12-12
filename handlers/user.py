@@ -39,6 +39,7 @@ from services import (
     pricing,
     receipts,
     rich as rich_service,
+    start_loading,
 )
 from services.orders import is_final_status, order_label, order_progress, payment_label
 from utils import helpers, validators
@@ -217,9 +218,6 @@ def _main_text(
     lines.append(info or "Selamat datang! Silakan pilih menu di bawah ini 👇")
     return "\n".join(lines)
 
-
-# Status loading ber-quote yang tampil setelah /start, sebelum menu utama.
-START_LOADING_TEXT = helpers.LOADING_TEXT
 
 RICH_BANNER_TAG = '<img src="tg://photo?id=banner"/>'
 
@@ -818,12 +816,30 @@ async def show_main(
     context: ContextTypes.DEFAULT_TYPE,
     placeholder: Any = None,
 ) -> None:
-    """Tampilkan menu utama.
+    """Tampilkan menu utama setelah loading inisialisasi server.
 
-    ``placeholder`` = pesan loading ber-quote dari /start. Pesan itu dihapus
-    setelah menu akhir terkirim, jadi chat tidak dipenuhi status.
-    Bila data gagal dimuat, pengguna mendapat tombol **Coba Lagi**.
+    ``placeholder`` = objek :class:`services.start_loading.Boot` dari /start.
+    Untuk tombol **MENU UTAMA**, loading dimulai pada pesan menu yang sedang
+    aktif. Menu baru tampil setelah progres mencapai 100%; bila data gagal
+    dimuat, pengguna melihat status gagal yang jujur + tombol **Coba Lagi**.
     """
+
+    boot = placeholder if isinstance(placeholder, start_loading.Boot) else None
+    query = update.callback_query
+    # Loading server HANYA untuk /start dan tombol MENU UTAMA (`m:home`).
+    if boot is None and query is not None and str(query.data) == "m:home":
+        message = getattr(query, "message", None)
+        chat = getattr(message, "chat", None) or update.effective_chat
+        chat_id = getattr(chat, "id", None)
+        pressed_id = getattr(message, "message_id", None)
+        target = helpers.active_message_id(int(chat_id)) if chat_id else None
+        if chat_id and (target or pressed_id):
+            boot = await start_loading.begin(
+                context.bot,
+                int(chat_id),
+                int(target or pressed_id),
+                int(update.effective_user.id),
+            )
 
     try:
         db = get_db(context)
@@ -843,7 +859,16 @@ async def show_main(
         )
     except Exception:  # noqa: BLE001 - tampilkan tombol Coba Lagi, bukan diam
         logger.exception("Gagal memuat menu utama.")
-        await _main_failed(update, placeholder)
+        if boot is not None:
+            await boot.fail(
+                "Data server atau database tidak dapat dimuat.", menus.retry()
+            )
+        else:
+            await _main_failed(update, placeholder)
+        return
+
+    if boot is not None and not await boot.finish():
+        await boot.fail("Inisialisasi server gagal diselesaikan.", menus.retry())
         return
 
     kb = menus.main_menu(is_admin(tg_user.id if tg_user else None))
@@ -898,28 +923,17 @@ async def show_main(
         await helpers.render(update.callback_query, text, kb, photo=banner)
         return
 
-    if placeholder is not None:
-        # Biarkan bar loading tampil sebentar, lalu hentikan sebelum dihapus.
-        await helpers.wait_loading(placeholder)
-        await helpers.stop_loading(placeholder)
-        # Status tetap satu pesan sampai menu siap, seperti bot contoh.
-        chat = update.effective_chat or getattr(placeholder, "chat", None)
-        chat_id = getattr(chat, "id", None)
-        if chat_id and await _send_rich(
-            context.bot,
-            int(chat_id),
-            rich_html,
-            kb,
-            media=banner_media,
-            photo=banner_photo,
-            plain_html=rich_plain,
+    if boot is not None:
+        # Pesan loading yang sama berubah menjadi menu utama (tanpa pesan baru).
+        ref = helpers.ScreenRef(context.bot, boot.chat_id, boot.message_id)
+        if banner_photo is None and await _edit_rich(
+            context.bot, ref, rich_html, kb, media=banner_media or None
         ):
-            await _drop_screen(placeholder)
             return
-        try:
-            await placeholder.delete()
-        except Exception:  # noqa: BLE001 - pesan boleh sudah hilang
-            logger.debug("Gagal menghapus pesan loading.", exc_info=True)
+        await helpers.render_to(
+            context.bot, boot.chat_id, boot.message_id, text, kb, photo=banner
+        )
+        return
 
     message = update.effective_message
     chat = update.effective_chat or getattr(message, "chat", None)
@@ -963,8 +977,9 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             "🚫 Akun kamu diblokir. Hubungi admin untuk informasi lebih lanjut."
         )
         return
-    # Pesan loading ber-quote tampil dulu, lalu diganti menu utama (satu pesan).
-    placeholder = await helpers.loading(update, START_LOADING_TEXT)
+    # Loading inisialisasi server tampil dulu di satu pesan; pesan yang sama
+    # berubah menjadi menu utama setelah progres mencapai 100%.
+    boot = await start_loading.begin_by_reply(update, int(update.effective_user.id))
     # Animasi sambutan dikirim di latar belakang agar menu tidak tertunda.
     try:
         settings = await db.get_settings()
@@ -989,7 +1004,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
     except Exception:  # noqa: BLE001 - antrean struk tidak boleh menggagalkan /start
         logger.debug("Gagal menjadwalkan pengiriman struk antrean.", exc_info=True)
-    await show_main(update, context, placeholder=placeholder)
+    await show_main(update, context, placeholder=boot)
 
 
 async def guide_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

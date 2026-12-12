@@ -10,6 +10,7 @@ import re
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from functools import wraps
+from types import SimpleNamespace
 from typing import Any, Iterable, Sequence
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -787,6 +788,47 @@ async def _record_screen(chat_id: int, text: str, message: Any) -> None:
         )
     except Exception:  # noqa: BLE001 - pencatatan bersifat opsional
         logger.debug("Gagal mencatat layar bot ke riwayat chat.", exc_info=True)
+
+
+class ScreenRef:
+    """Pesan ringan agar :func:`render` bisa mengedit pesan tertentu.
+
+    Dipakai saat layar tidak berasal dari callback Telegram (mis. animasi
+    loading /start yang hanya menyimpan ``chat_id`` dan ``message_id``).
+    """
+
+    def __init__(self, bot, chat_id: int, message_id: int) -> None:
+        self.bot = bot
+        self.chat = SimpleNamespace(id=int(chat_id))
+        self.message_id = int(message_id)
+        self.text = None
+        self.caption = None
+        self.photo = None
+
+    async def delete(self) -> None:
+        try:
+            await self.bot.delete_message(
+                chat_id=self.chat.id, message_id=self.message_id
+            )
+        except Exception:  # noqa: BLE001 - pesan boleh sudah hilang
+            logger.debug("Pesan layar lama tidak bisa dihapus.", exc_info=True)
+
+
+async def render_to(
+    bot,
+    chat_id: int,
+    message_id: int,
+    text: str,
+    kb: "InlineKeyboardMarkup | None" = None,
+    photo: Any = None,
+) -> Any:
+    """Edit satu pesan tertentu menjadi layar baru (bukan callback)."""
+
+    ref = ScreenRef(bot, int(chat_id), int(message_id))
+    proxy = SimpleNamespace(
+        bot=bot, message=ref, from_user=SimpleNamespace(id=int(chat_id))
+    )
+    return await render(proxy, text, kb, ParseMode.HTML, photo)
 
 
 async def stage(query: Any, text: str) -> None:

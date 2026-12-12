@@ -44,6 +44,7 @@ from services import (  # noqa: E402
     pricing,
     receipts,
     smm_api,
+    start_loading,
     jobs as jobs_service,
     tokoshopp_flow as tokoshopp_flow_service,
     tokoshopp_pay as tokoshopp_service,
@@ -3763,32 +3764,38 @@ async def run() -> None:
             "animasi loading dipakai di /start saat media sambutan kosong",
         )
 
-        # /start memakai satu status singkat di satu pesan, dengan Coba Lagi.
+        # /start dan MENU UTAMA memakai loading inisialisasi server.
         main_src = _handler_source(ROOT / "handlers" / "user.py", "show_main")
         failed_src = _handler_source(ROOT / "handlers" / "user.py", "_main_failed")
-        user_src = (ROOT / "handlers" / "user.py").read_text(encoding="utf-8")
+        boot_src = Path(start_loading.__file__).read_text(encoding="utf-8")
         check(
-            "START_LOADING_TEXT" in start_src
-            and "START_LOADING_TEXT = helpers.LOADING_TEXT" in user_src
-            and "helpers.loading(update, START_LOADING_TEXT)" in start_src
-            and "<blockquote>" in helpers.LOADING_TEXT
-            and "𝐍𝐨𝐰 𝐥𝐨𝐚𝐝𝐢𝐧𝐠. . ." in helpers.LOADING_TEXT
-            and "Memuat katalog" not in main_src
-            and "placeholder" in main_src,
-            "sambutan /start memakai satu status loading ber-quote di pesan yang sama",
+            "start_loading" in start_src
+            and "begin_by_reply" in start_src
+            and "start_loading.begin(" in main_src
+            and "boot.finish()" in main_src
+            and "boot.fail(" in main_src,
+            "start & menu utama memakai loading inisialisasi server",
         )
+        percents = [percent for percent, _stage, _delay in start_loading.STAGES]
+        total_seconds = sum(delay for _percent, _stage, delay in start_loading.STAGES)
         check(
-            helpers.LOADING_BARS[0][0] == 0
-            and helpers.LOADING_BARS[-1][0] == 100
-            and "■■■□□60%" in helpers.loading_text(2)
-            and helpers.loading_text(99).endswith("■■■■■100%</blockquote>"),
-            "bar loading ber-quote naik 0% sampai 100%",
+            percents == list(range(0, 101, 10))
+            and 8.0 <= total_seconds <= 11.5
+            and len(start_loading.QUOTES) >= 50
+            and "asyncio.sleep" in boot_src
+            and "edit_message_text" in boot_src
+            and "asyncio.Lock" in boot_src,
+            "loading 10 tahap 0-100, 8-12 detik, quote 50+, satu pesan",
         )
+        start_loading.reset_memory()
+        picks = [start_loading.pick_quote(77001) for _ in range(40)]
         check(
-            helpers.LOADING_MIN_SECONDS >= 1.0
-            and "wait_loading" in main_src
-            and "wait_loading" in helpers.finish_loading.__code__.co_names,
-            "pesan loading tampil minimal 1 detik sebelum diganti menu",
+            all(first != second for first, second in zip(picks, picks[1:]))
+            and "■■■■□□□□□□" in start_loading.frame(4, "x")
+            and "40%" in start_loading.frame(4, "x")
+            and "■■■■■■■■■■" in start_loading.frame(10, "x")
+            and "<blockquote>" in start_loading.frame(10, "x"),
+            "quote acak tidak berulang berurutan & bar 0-100 dalam blockquote",
         )
         check(
             "_main_failed" in main_src

@@ -1380,7 +1380,7 @@ status palsu.
 | Warna tombol | Semua tombol (pengguna, admin, nokos, struk) berputar `primary` → `success` → `danger`, dihitung dari detik saat layar dibuat |
 | Label kategori | Spasi di dalam `[ ]` dibuang dan nama dipotong rapi, 2 tombol per baris agar tidak terlalu panjang |
 | Navigasi | Layar baru **mengedit pesan utama yang sama** (`edit_message_text`, `edit_message_caption`, atau `edit_message_media`) untuk semua menu pengguna, nokos, Shopee, dan seluruh panel admin; kirim + hapus hanya bila pesan lama memang tidak bisa diedit |
-| Sambutan `/start` | Satu pesan loading ber-quote (`✉️ ᴮᵉᵉᵖ..! ᵒⁿᵉ ᵐᵉˢˢᵃᵍᵉˎˊ˗` + `𝐍𝐨𝐰 𝐥𝐨𝐚𝐝𝐢𝐧𝐠. . .` + bar `0%` → `100%`), lalu menu utama; status dihapus setelah menu terkirim |
+| Sambutan `/start` | Loading inisialisasi server 10 tahap (`services/start_loading.py`): bar `0%` → `100%` selama 9–11 detik, quote acak dalam `<blockquote>`, lalu **pesan yang sama** berubah menjadi menu utama |
 | Bar loading | Setiap pesan loading dibungkus `<blockquote>`; bar naik 0% → 20% → 60% → 80% → 90% → 100% tiap 0,35 detik (`helpers.loading`) dan berhenti saat menu siap atau pesan dihapus. Pesan tampil minimal 1,4 detik (`helpers.wait_loading`) supaya bar sempat terlihat |
 | Status memuat | Teks bertahap di pesan yang sama saat aksi lambat: `⏳ Memeriksa pesanan…` → `📝 Membuat invoice…` → `💳 Menyiapkan pembayaran…`, juga saat cek status dan cek pembayaran otomatis |
 | Favorit | Tombol **⭐ Simpan Favorit** / **💔 Hapus Favorit** di detail layanan dan daftar **⭐ Favorit** di menu utama (disimpan per akun Telegram) |
@@ -1390,7 +1390,28 @@ status palsu.
 | Struk | Tombol **🧾 Lihat Pesanan**, **📋 Salin ID** (`copy_text`), dan **🏠 Menu** di struk pembeli; layar menampilkan `🧾 Menyiapkan struk…` sebelum struk dikirim |
 | Broadcast | Admin → 📢 Broadcast Pesan untuk pengumuman maintenance/kendala |
 
-### 23.2 Sistem navigasi global (satu pesan aktif)
+### 23.2 Loading START & MENU UTAMA (inisialisasi server)
+
+- Modul: `services/start_loading.py`. Hanya dipakai oleh perintah `/start`
+  (`begin_by_reply`) dan tombol **MENU UTAMA** `m:home` (`begin`); submenu lain,
+  katalog, pesanan, pembayaran, riwayat, admin, dan pagination tidak memakainya.
+- 10 tahap: 0% Menghubungkan ke server → 10% Memeriksa koneksi → 20%
+  Menginisialisasi sistem → 30% Memuat konfigurasi → 40% Memeriksa database →
+  50% Menyiapkan layanan → 60% Memuat komponen menu → 70% Menyiapkan
+  antarmuka → 80% Memverifikasi sistem → 90% Menyelesaikan inisialisasi →
+  100% Server siap, membuka menu utama.
+- Jeda tiap tahap 0,9–1,2 detik (`asyncio.sleep`), total ±10 detik (target
+  8–12 detik). Menu hanya dibuka setelah progres 100%; bila data/database gagal,
+  pesan menampilkan `❌ SERVER BELUM SIAP` + tombol **Coba Lagi**, bukan klaim
+  "server siap".
+- Satu `asyncio.Lock` per pengguna: tekan beruntun tidak menjalankan dua
+  animasi. Quote acak dari 60 koleksi (Indonesia + Inggris), sama selama satu
+  sesi loading, dan tidak diulang dua kali berurutan untuk pengguna yang sama.
+- Semua pembaruan memakai `edit_message_text` pada pesan yang sama; rate limit
+  (`RetryAfter`) ditunggu, `message is not modified` dianggap berhasil, dan task
+  animasi selalu berhenti setelah selesai, gagal, atau dibatalkan.
+
+### 23.3 Sistem navigasi global (satu pesan aktif)
 
 - Setiap chat punya **satu pesan menu aktif**. `helpers.render` menyimpan
   `chat_id` → `message_id` (`helpers.active_message_id`), jadi tombol dari
@@ -1410,7 +1431,7 @@ status palsu.
 - Menu utama (`show_main`) memakai jalur yang sama: rich message diedit di
   tempat pada pesan aktif, dan teks biasa lewat `helpers.render`.
 
-### 23.3 Batasan Telegram yang harus dipahami
+### 23.4 Batasan Telegram yang harus dipahami
 
 - Telegram tidak bisa mengubah warna tombol pada pesan yang sudah terkirim
   kapan saja. Warna baru muncul saat layar dibuat ulang (setiap tombol ditekan).
