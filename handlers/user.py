@@ -191,8 +191,8 @@ def _main_text(
     ).strip()
     lines = [
         f"<b>{esc(name)}</b>",
-        f"👤 AUTO ORDER {esc(name)}",
-        esc(tagline),
+        f"<tg-spoiler>👤 AUTO ORDER {esc(name)}</tg-spoiler>",
+        f"<tg-spoiler>{esc(tagline)}</tg-spoiler>",
         "",
     ]
     if user is not None:
@@ -270,8 +270,8 @@ def _menu_rich_html(
     parts = [
         banner_tag,
         f"<p><b>{esc(name)}</b></p>",
-        f"<p>👤 AUTO ORDER {esc(name)}</p>",
-        f"<p>{esc(tagline)}</p>",
+        f"<p><tg-spoiler>👤 AUTO ORDER {esc(name)}</tg-spoiler></p>",
+        f"<p><tg-spoiler>{esc(tagline)}</tg-spoiler></p>",
     ]
     if user is not None:
         username = str(user.get("username") or "").strip()
