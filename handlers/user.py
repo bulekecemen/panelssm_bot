@@ -1151,7 +1151,7 @@ async def _show_platform(
     settings = await db.get_settings()
     label = platform["label"]
     emoji = platform["emoji"]
-    rows = await catalog.platform_categories(db, platform["keyword"])
+    rows = await catalog.platform_categories(db, slug)
     if not rows:
         await helpers.render(
             update.callback_query,
@@ -1195,9 +1195,7 @@ async def _show_platform_category(
     settings = await db.get_settings()
     label = platform["label"]
     emoji = platform["emoji"]
-    rows = await catalog.platform_category_services(
-        db, category_id, platform["keyword"]
-    )
+    rows = await catalog.platform_category_services(db, category_id, slug)
     category_name = await _get_category_name(db, category_id)
     if not rows:
         await helpers.render(
@@ -1244,7 +1242,7 @@ async def _show_platform_services(
     settings = await db.get_settings()
     label = platform["label"]
     emoji = platform["emoji"]
-    rows = await catalog.platform_services(db, platform["keyword"])
+    rows = await catalog.platform_services(db, slug)
     if not rows:
         await helpers.render(
             update.callback_query,

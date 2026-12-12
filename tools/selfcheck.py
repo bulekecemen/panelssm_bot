@@ -1232,6 +1232,38 @@ async def run() -> None:
             any(row["provider_service_id"] == "IG-TEST-1" for row in ig_services),
             "layanan Instagram ikut tampil di daftar gabungan",
         )
+        await db.execute(
+            "INSERT INTO categories(provider_id, name, created_at) VALUES(?, ?, ?)",
+            (ig_provider, "Likes Campur", stamp),
+        )
+        mixed_category = await db.scalar(
+            "SELECT id FROM categories WHERE name = 'Likes Campur'"
+        )
+        for service_id, service_name in (
+            ("MIX-IG", "Instagram Likes Campur"),
+            ("MIX-TT", "TikTok Likes Campur"),
+            ("MIX-FB", "Facebook Likes Campur"),
+        ):
+            await db.execute(
+                "INSERT INTO services(provider_id, category_id, provider_service_id, "
+                "name, provider_rate, updated_at) VALUES(?, ?, ?, ?, ?, ?)",
+                (ig_provider, mixed_category, service_id, service_name, "1000", stamp),
+            )
+        mixed_rows = await catalog.platform_category_services(db, mixed_category, "tt")
+        check(
+            [row["name"] for row in mixed_rows] == ["TikTok Likes Campur"],
+            "kategori campuran hanya menampilkan layanan platform yang dipilih",
+        )
+        yt_categories = await catalog.platform_categories(db, "yt")
+        check(
+            not any(row["name"] == "Likes Campur" for row in yt_categories),
+            "kategori campuran tidak muncul di platform lain",
+        )
+        yt_services = await catalog.platform_services(db, "yt")
+        check(
+            not any(row["provider_service_id"].startswith("MIX-") for row in yt_services),
+            "semua layanan platform lain tidak ikut di daftar YouTube",
+        )
 
         # ------------------------------------------------ router tombol keyboard
         print("\n[12] Setiap callback_data keyboard punya handler")

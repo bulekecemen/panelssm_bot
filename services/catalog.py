@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Mapping, Sequence
 
 from database import Database
 from services.smm_api import ProviderError, get_adapter
@@ -209,37 +209,98 @@ PLATFORMS: "dict[str, dict[str, str]]" = {
 }
 INSTAGRAM_KEYWORD = PLATFORMS["ig"]["keyword"]
 
+# Keyword platform; yang lebih panjang diperiksa lebih dulu.
+_PLATFORM_KEYWORDS = sorted(
+    ((meta["keyword"], slug) for slug, meta in PLATFORMS.items()),
+    key=lambda pair: len(pair[0]),
+    reverse=True,
+)
 
-async def platform_categories(db: Database, keyword: str) -> "list[dict[str, Any]]":
-    """Sub-kategori yang menyebut platform tertentu (Followes, Likes, Views, …)."""
 
-    like = f"%{keyword}%"
-    return await db.fetchall(
+def platform_of(*texts: Any) -> "str | None":
+    """Slug platform yang disebut pada teks pertama yang memuatnya."""
+
+    for text in texts:
+        low = str(text or "").lower()
+        for keyword, slug in _PLATFORM_KEYWORDS:
+            if keyword in low:
+                return slug
+    return None
+
+
+def service_platform(
+    service: Mapping[str, Any], category_name: Any = None
+) -> "str | None":
+    """Platform satu layanan, atau ``None`` bila tidak bisa dipastikan.
+
+    Nama layanan menang atas nama kategori. Jadi layanan TikTok yang ikut di
+    kategori "Followers" tidak pernah tampil di menu Instagram.
+    """
+
+    return platform_of(service.get("name"), category_name)
+
+
+def _platform_rows(
+    rows: "Sequence[Mapping[str, Any]]", slug: str
+) -> "list[dict[str, Any]]":
+    key = str(slug).lower()
+    return [row for row in rows if service_platform(row, row.get("category_name")) == key]
+
+
+def _platform_like(slug: str) -> "str | None":
+    meta = PLATFORMS.get(str(slug).lower())
+    if meta is None:
+        return None
+    return f"%{meta['keyword']}%"
+
+
+async def platform_categories(db: Database, slug: str) -> "list[dict[str, Any]]":
+    """Sub-kategori yang benar-benar berisi layanan platform ``slug`` saja."""
+
+    like = _platform_like(slug)
+    if like is None:
+        return []
+    key = str(slug).lower()
+    rows = await db.fetchall(
         """
-        SELECT c.id, c.name, COUNT(s.id) AS total
-        FROM categories c
-        JOIN services  s ON s.category_id = c.id AND s.is_active = 1
-        JOIN providers p ON p.id = c.provider_id AND p.is_active = 1
-        WHERE c.is_active = 1
+        SELECT s.category_id AS id, c.name AS name, s.name AS service_name
+        FROM services s
+        JOIN categories c ON c.id = s.category_id
+        JOIN providers  p ON p.id = s.provider_id
+        WHERE s.is_active = 1 AND c.is_active = 1 AND p.is_active = 1
           AND (LOWER(c.name) LIKE ? OR LOWER(s.name) LIKE ?)
-        GROUP BY c.id
-        ORDER BY c.name COLLATE NOCASE ASC
         """,
         (like, like),
     )
+    totals: "dict[int, dict[str, Any]]" = {}
+    for row in rows:
+        # Kategori yang namanya milik platform lain (mis. "Facebook - Live
+        # Stream") tidak ditampilkan di menu platform ini.
+        if platform_of(row["name"]) not in (None, key):
+            continue
+        if platform_of(row["service_name"], row["name"]) != key:
+            continue
+        category_id = int(row["id"])
+        entry = totals.setdefault(
+            category_id, {"id": category_id, "name": row["name"], "total": 0}
+        )
+        entry["total"] += 1
+    return sorted(totals.values(), key=lambda item: str(item["name"]).lower())
 
 
 async def platform_category_services(
-    db: Database, category_id: int, keyword: str
+    db: Database, category_id: int, slug: str
 ) -> "list[dict[str, Any]]":
     """Layanan satu sub-kategori untuk satu platform saja.
 
     Kategori bisa berisi layanan beberapa platform (mis. "Followers"). Filter
-    nama platform membuat daftar hanya memuat layanan platform yang dipilih.
+    platform membuat daftar hanya memuat layanan platform yang dipilih.
     """
 
-    like = f"%{keyword}%"
-    return await db.fetchall(
+    like = _platform_like(slug)
+    if like is None:
+        return []
+    rows = await db.fetchall(
         SERVICE_SELECT
         + """
         WHERE s.is_active = 1 AND c.is_active = 1 AND p.is_active = 1
@@ -249,13 +310,16 @@ async def platform_category_services(
         """,
         (int(category_id), like, like),
     )
+    return _platform_rows(rows, slug)
 
 
-async def platform_services(db: Database, keyword: str) -> "list[dict[str, Any]]":
+async def platform_services(db: Database, slug: str) -> "list[dict[str, Any]]":
     """Seluruh layanan satu platform lintas kategori."""
 
-    like = f"%{keyword}%"
-    return await db.fetchall(
+    like = _platform_like(slug)
+    if like is None:
+        return []
+    rows = await db.fetchall(
         SERVICE_SELECT
         + """
         WHERE s.is_active = 1 AND c.is_active = 1 AND p.is_active = 1
@@ -264,18 +328,19 @@ async def platform_services(db: Database, keyword: str) -> "list[dict[str, Any]]
         """,
         (like, like),
     )
+    return _platform_rows(rows, slug)
 
 
 async def instagram_categories(db: Database) -> "list[dict[str, Any]]":
     """Sub-kategori Instagram (Followes, Likes, Views, …) dari data API."""
 
-    return await platform_categories(db, INSTAGRAM_KEYWORD)
+    return await platform_categories(db, "ig")
 
 
 async def instagram_services(db: Database) -> "list[dict[str, Any]]":
     """Seluruh layanan Instagram lintas kategori, diambil dari katalog API."""
 
-    return await platform_services(db, INSTAGRAM_KEYWORD)
+    return await platform_services(db, "ig")
 
 
 async def favorite_services(
