@@ -258,11 +258,17 @@ def _menu_rich_html(
             "<tr><th>Info</th><th>Detail</th></tr>"
             f"{cells}</table>"
         )
-    parts.append(
-        f"<p>{esc(info)}</p>"
-        if info
-        else "<p>Selamat datang! Silakan pilih menu di bawah ini 👇</p>"
-    )
+    if info:
+        body = "".join(
+            f"<p>{esc(part.strip())}</p>"
+            for part in re.split(r"\n\s*\n", info)
+            if part.strip()
+        )
+        parts.append(
+            f"<details><summary>📄 Tentang {esc(name)}</summary>{body}</details>"
+        )
+    else:
+        parts.append("<p>Selamat datang! Silakan pilih menu di bawah ini 👇</p>")
     return "".join(parts)
 
 
