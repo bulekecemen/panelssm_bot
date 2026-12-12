@@ -1,0 +1,1116 @@
+"""Mesin katalog & pesanan SekaliPay Reseller untuk PENELSSMSTORE.
+
+Modul ini menghubungkan bot ke **Reseller API** (``/api/v1``), bukan gateway
+tagihan merchant. Alurnya:
+
+1. Katalog API disinkronkan ke tabel ``skp_categories``/``skp_products``/
+   ``skp_variants`` (upsert berdasarkan ID asli API).
+2. Pembeli memilih produk dan varian; harga jual = harga modal + markup.
+3. Pembeli membayar lewat QRIS otomatis (modul ``skp_pay``) atau transfer
+   manual. Pesanan diteruskan ke ``POST /v1/trx`` hanya setelah pembayaran
+   terverifikasi.
+4. Status dan hasil (lisensi, SN/H2H, SMM) diperbarui dari webhook atau
+   pemeriksaan status berkala.
+
+``ref_id`` dibuat sekali per pesanan dan tidak pernah diganti saat rekonsiliasi.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import logging
+import re
+import secrets
+from datetime import timedelta
+from typing import Any, Mapping
+
+from config import (
+    SEKALIPAY_RESELLER_API_KEY,
+    SEKALIPAY_RESELLER_BASE_URL,
+    SEKALIPAY_RESELLER_WEBHOOK_SECRET,
+)
+from database import Database
+from sekalipay.reseller import (
+    SekalipayResellerClient,
+    SekalipayResellerError,
+)
+from services import notify
+from utils import secretbox
+from utils.helpers import format_rupiah, now_utc, utc_iso
+
+logger = logging.getLogger(__name__)
+
+REF_PREFIX = "PENELSSMSTORE-SKP"
+NOTE_LIMIT = 50
+FINAL_STATUSES = {"completed", "failed", "canceled", "refunded", "partial"}
+PAID_TRX = {"paid", "completed", "success", "settlement"}
+FAILED_TRX = {"failed", "canceled", "cancelled", "expired", "refunded", "deny"}
+
+# Kelompok tombol bawaan. Kategori API dipetakan lewat kata kunci nama/slug.
+CATEGORY_GROUPS = (
+    ("🛍️ APK PREMIUM", "apk premium,apk,aplikasi,premium,netflix,spotify,canva", 1),
+    ("🎮 TOP UP GAME", "top up game,topup game,game,diamond,mlbb,free fire,pubg,genshin", 2),
+    ("🎟️ VOUCHER GAME", "voucher game,voucher,steam,google play", 3),
+    ("📶 PULSA & PAKET DATA", "pulsa,paket data,paket,data,kuota,internet", 4),
+    ("💳 E-WALLET", "e-wallet,ewallet,e wallet,dana,ovo,gopay,shopeepay,linkaja", 5),
+    ("🧾 PPOB", "ppob,pln,pdam,bpjs,tagihan,pascabayar", 6),
+    ("📈 SOCIAL MEDIA", "social media,smm,instagram,tiktok,facebook,youtube", 7),
+)
+
+
+# --------------------------------------------------------------------- util
+def clean_text(value: Any, limit: int = 200) -> str:
+    return re.sub(r"\s+", " ", str(value or "")).strip()[:limit]
+
+
+def _json_load(value: Any, default: Any) -> Any:
+    if isinstance(value, (dict, list)):
+        return value
+    try:
+        return json.loads(str(value)) if value else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _json_dump(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _int(value: Any, default: int = 0) -> int:
+    try:
+        return int(float(str(value).replace(".", "").replace(",", ".")))
+    except (TypeError, ValueError):
+        return default
+
+
+def default_emoji(name: str) -> "tuple[str, int]":
+    """Emoji & urutan bawaan dari nama/kategori API."""
+
+    text = str(name or "").lower()
+    for label, keywords, order in CATEGORY_GROUPS:
+        if any(word in text for word in keywords.split(",")):
+            return label.split(" ", 1)[0], order
+    return "📦", 50
+
+
+def group_label(name: str) -> "tuple[str, str, int]":
+    """Label tombol, emoji, dan urutan untuk sebuah kategori API."""
+
+    text = str(name or "").lower()
+    for label, keywords, order in CATEGORY_GROUPS:
+        if any(word in text for word in keywords.split(",")):
+            return label, label.split(" ", 1)[0], order
+    return f"📦 {name}".strip(), "📦", 50
+
+
+# ------------------------------------------------------------------ kredensial
+async def api_key(db: Database) -> str:
+    stored = await db.get_setting("skp_api_key", "")
+    return secretbox.unseal(stored) or SEKALIPAY_RESELLER_API_KEY
+
+
+async def webhook_secret(db: Database) -> str:
+    stored = await db.get_setting("skp_webhook_secret", "")
+    return secretbox.unseal(stored) or SEKALIPAY_RESELLER_WEBHOOK_SECRET
+
+
+async def callback_url(db: Database, settings: "Mapping[str, Any] | None" = None) -> str:
+    stored = str(await db.get_setting("skp_callback_url", "") or "").strip()
+    if stored:
+        return stored
+    current = dict(settings or await db.get_settings())
+    base = str(current.get("webhook_url") or "").strip()
+    return f"{base.rstrip('/')}/webhook/sekalipay/orders" if base else ""
+
+
+async def is_configured(db: Database) -> bool:
+    return bool(await api_key(db))
+
+
+async def build_client(db: Database) -> SekalipayResellerClient:
+    key = await api_key(db)
+    if not key:
+        raise SekalipayResellerError(
+            "API key SekaliPay Reseller belum diisi. Buka Menu Admin → SekaliPay Reseller.",
+            "NOT_CONFIGURED",
+        )
+    return SekalipayResellerClient(key, base_url=SEKALIPAY_RESELLER_BASE_URL)
+
+
+async def check_connection(db: Database) -> "tuple[bool, str]":
+    """Tes autentikasi + saldo reseller."""
+
+    try:
+        client = await build_client(db)
+        try:
+            balance = await asyncio.to_thread(client.balance)
+        finally:
+            client.close()
+    except SekalipayResellerError as exc:
+        return False, error_message(exc)
+    except Exception as exc:  # noqa: BLE001 - pesan aman ke admin
+        logger.exception("Tes koneksi SekaliPay Reseller gagal.")
+        return False, f"Gagal menghubungi SekaliPay: {exc}"
+    await db.set_setting("skp_status", utc_iso())
+    return True, f"Koneksi berhasil. Saldo reseller: {format_rupiah(balance)}"
+
+
+def error_message(exc: Exception) -> str:
+    """Pesan error yang aman dan bisa ditindaklanjuti admin."""
+
+    code = str(getattr(exc, "code", "") or "").upper()
+    hints = {
+        "INVALID_API_KEY": "API key ditolak. Periksa kembali API key reseller.",
+        "ACCOUNT_MUST_BE_RESELLER": "Akun SekaliPay harus berstatus reseller.",
+        "INVALID_IP": "IP publik server belum masuk whitelist SekaliPay.",
+        "THE_ACCOUNT_HAS_BEEN_SUSPENDED": "Akun SekaliPay ditangguhkan. Hubungi support.",
+        "BALANCE_IS_INSUFFICIENT": "Saldo reseller SekaliPay tidak cukup. Lakukan top up.",
+        "REF_ID_ALREADY_EXIST": "ref_id sudah dipakai. Sistem memakai transaksi lama.",
+        "PRODUCT_TEMPORARILY_UNAVAILABLE": "Produk sedang tidak tersedia. Coba lagi nanti.",
+        "OUT_OF_STOCK": "Stok produk habis.",
+        "REQUIRED_FIELD_MISSING": "Data tujuan pesanan belum lengkap.",
+        "SMM_ORDER_REQUIRES_JSON_NOTE": "Format note SMM tidak valid.",
+        "POSTPAID_INQUIRY_EXPIRED": "Tagihan kedaluwarsa. Lakukan inquiry ulang.",
+        "RATE_LIMIT_EXCEEDED": "Terlalu banyak request ke SekaliPay. Tunggu sebentar.",
+        "TRX_NOT_FOUND": "Transaksi tidak ditemukan di SekaliPay.",
+        "TRANSACTION_NOT_FOUND": "Transaksi tidak ditemukan di SekaliPay.",
+        "REQUEST_TIMEOUT": "Request timeout. Status akan direkonsiliasi dengan ref_id sama.",
+        "NOT_CONFIGURED": "API key SekaliPay Reseller belum diisi.",
+    }
+    if code in hints:
+        return hints[code]
+    text = str(getattr(exc, "message", "") or exc).strip()
+    return text[:300] or "Terjadi kesalahan pada SekaliPay."
+
+
+# --------------------------------------------------------------------- fields
+def normalize_fields(raw: Any) -> "list[dict[str, Any]]":
+    """Ubah ``required_fields`` API menjadi daftar field yang seragam."""
+
+    data = _json_load(raw, [])
+    if isinstance(data, dict):
+        if isinstance(data.get("fields"), list):
+            data = data["fields"]
+        else:
+            data = [
+                {"name": key, **(value if isinstance(value, dict) else {"label": value})}
+                for key, value in data.items()
+            ]
+    fields: "list[dict[str, Any]]" = []
+    if isinstance(data, list):
+        for entry in data:
+            if isinstance(entry, str):
+                key = clean_text(entry, 40)
+                if key:
+                    fields.append(
+                        {"key": key, "label": key.replace("_", " ").title(), "required": True}
+                    )
+                continue
+            if not isinstance(entry, dict):
+                continue
+            key = entry.get("name") or entry.get("key") or entry.get("field") or entry.get("id")
+            if not key:
+                continue
+            key = clean_text(key, 40)
+            label = clean_text(entry.get("label") or entry.get("title") or key, 60)
+            fields.append(
+                {
+                    "key": key,
+                    "label": label,
+                    "required": bool(entry.get("required", True)),
+                    "type": clean_text(entry.get("type") or "text", 20),
+                    "hint": clean_text(entry.get("hint") or entry.get("description") or "", 120),
+                }
+            )
+    if not fields:
+        fields = [
+            {"key": "target", "label": "Tujuan / ID Pelanggan", "required": True, "type": "text", "hint": ""}
+        ]
+    return fields
+
+
+def field_kind(key: str) -> str:
+    text = key.lower()
+    if "zone" in text or "server" in text:
+        return "zone"
+    if "comment" in text:
+        return "comment"
+    if "provider_qty" in text or "denom" in text:
+        return "provider_qty"
+    return "target"
+
+
+def validation_info(raw: Any) -> "dict[str, Any]":
+    data = _json_load(raw, {})
+    return data if isinstance(data, dict) else {}
+
+
+def validation_available(variant: Mapping[str, Any]) -> bool:
+    return bool(validation_info(variant.get("validation")).get("available"))
+
+
+# --------------------------------------------------------------- katalog sync
+def _iter_catalog(payload: Any) -> "tuple[list[dict], list[dict], list[dict]]":
+    """Baca struktur kategori → produk → varian ATAU daftar item datar."""
+
+    if isinstance(payload, dict):
+        payload = payload.get("data") or payload.get("items") or []
+    if not isinstance(payload, list):
+        return [], [], []
+
+    categories: "dict[str, dict]" = {}
+    products: "dict[str, dict]" = {}
+    variants: "dict[str, dict]" = {}
+
+    def add_category(raw: Any) -> str:
+        if isinstance(raw, dict):
+            api_id = clean_text(raw.get("id") or raw.get("slug") or raw.get("name"), 60)
+            name = clean_text(raw.get("name") or raw.get("title") or api_id, 80)
+            icon = clean_text(raw.get("icon") or raw.get("emoji") or "", 120)
+        else:
+            api_id = clean_text(raw, 60)
+            name, icon = api_id, ""
+        if not api_id:
+            api_id, name = "0", "Lainnya"
+        if api_id not in categories:
+            label, emoji, order = group_label(name)
+            categories[api_id] = {
+                "api_id": api_id,
+                "name": name or "Lainnya",
+                "slug": clean_text(api_id, 60),
+                "button_label": label,
+                "emoji": icon if icon and len(icon) <= 4 else emoji,
+                "sort_order": order,
+            }
+        return api_id
+
+    def add_item(item: Mapping[str, Any], category_key: str, product: "Mapping[str, Any] | None") -> None:
+        variant_id = clean_text(
+            item.get("item_id") or item.get("variant_id") or item.get("id"), 60
+        )
+        if not variant_id:
+            return
+        nested = item.get("product") if isinstance(item.get("product"), dict) else {}
+        prod_id = clean_text(
+            (product or {}).get("id")
+            or item.get("product_id")
+            or nested.get("id")
+            or variant_id,
+            60,
+        )
+        prod_name = clean_text(
+            (product or {}).get("name")
+            or item.get("product_name")
+            or nested.get("name")
+            or item.get("name")
+            or "Produk",
+            120,
+        )
+        image = (product or {}).get("image") or item.get("image") or ""
+        if prod_id not in products:
+            products[prod_id] = {
+                "api_id": prod_id,
+                "category_key": category_key,
+                "name": prod_name,
+                "image": clean_text(image, 300),
+            }
+        price = _int(item.get("price") or item.get("sell_price") or 0)
+        if price <= 0:
+            return
+        status = clean_text(item.get("status") or "active", 20).lower()
+        stock = _int(item.get("stock"), -1)
+        variants[variant_id] = {
+            "api_id": variant_id,
+            "product_id": prod_id,
+            "name": clean_text(item.get("name") or item.get("variant_name") or "Default", 120),
+            "sku": clean_text(item.get("sku") or "", 60),
+            "price": price,
+            "stock": stock,
+            "status": status or "active",
+            "order_process": clean_text(
+                item.get("order_process") or (product or {}).get("order_process") or "", 20
+            ).lower(),
+            "h2h_provider": clean_text(item.get("h2h_provider") or "", 60),
+            "required_fields": _json_dump(
+                item.get("required_fields")
+                or (product or {}).get("required_fields")
+                or []
+            ),
+            "provider_meta": _json_dump(
+                item.get("provider_meta") or (product or {}).get("provider_meta") or {}
+            ),
+            "validation": _json_dump(
+                item.get("validation") or (product or {}).get("validation") or {}
+            ),
+        }
+
+    def walk(node: Any, category_key: str, product: "Mapping[str, Any] | None") -> None:
+        if not isinstance(node, dict):
+            return
+        children = node.get("products")
+        raw_category = node.get("category")
+        if isinstance(raw_category, (dict, str)) and raw_category:
+            category_key = add_category(raw_category)
+        if isinstance(children, list) and children:
+            own_category = category_key or add_category(
+                node if node.get("id") or node.get("name") else "0"
+            )
+            for child in children:
+                walk(child, own_category, None)
+            if product is not None:
+                add_item(node, own_category, product)
+            return
+        variants = node.get("variants")
+        if isinstance(variants, list) and variants:
+            for variant in variants:
+                if isinstance(variant, dict):
+                    add_item(variant, category_key, node)
+            return
+        if node.get("price") is not None or node.get("item_id"):
+            add_item(node, category_key, product)
+
+    for entry in payload:
+        if not isinstance(entry, dict):
+            continue
+        key = ""
+        if entry.get("products") or entry.get("icon"):
+            key = add_category(entry)
+        walk(entry, key, None)
+
+    unknown = [key for key in products if not products[key]["category_key"]]
+    if unknown:
+        fallback = add_category({"id": "0", "name": "Lainnya"})
+        for key in unknown:
+            products[key]["category_key"] = fallback
+
+    return list(categories.values()), list(products.values()), list(variants.values())
+
+
+async def sync_catalog(db: Database, full: bool = False) -> "dict[str, Any]":
+    """Sinkronkan katalog. ``full=True`` menonaktifkan item yang hilang."""
+
+    client = await build_client(db)
+    cursor = "" if full else str(await db.get_setting("skp_cursor", "") or "")
+    stamp = utc_iso()
+    try:
+        payload = await asyncio.to_thread(client.items, cursor)
+    finally:
+        client.close()
+
+    categories, products, variants = _iter_catalog(payload)
+    if not variants and not full:
+        return {
+            "categories": 0,
+            "products": 0,
+            "variants": 0,
+            "message": "Tidak ada perubahan katalog.",
+        }
+    now = utc_iso()
+    async with db.transaction() as conn:
+        if full:
+            await conn.execute("UPDATE skp_products SET is_active = 0")
+            await conn.execute("UPDATE skp_variants SET status = 'inactive'")
+        for row in categories:
+            await conn.execute(
+                "INSERT INTO skp_categories(api_id, name, slug, button_label, emoji, "
+                "keywords, sort_order, is_active, created_at, updated_at) "
+                "VALUES(?,?,?,?,?,?,?,1,?,?) "
+                "ON CONFLICT(api_id) DO UPDATE SET name = excluded.name, "
+                "slug = excluded.slug, emoji = CASE WHEN skp_categories.button_label "
+                "IS NULL THEN excluded.emoji ELSE skp_categories.emoji END, "
+                "button_label = COALESCE(skp_categories.button_label, excluded.button_label), "
+                "sort_order = skp_categories.sort_order, updated_at = excluded.updated_at",
+                (
+                    row["api_id"],
+                    row["name"],
+                    row["slug"],
+                    row["button_label"],
+                    row["emoji"],
+                    "",
+                    row["sort_order"],
+                    now,
+                    now,
+                ),
+            )
+        cat_map = {
+            str(row["api_id"]): int(row["id"])
+            for row in await (await conn.execute("SELECT id, api_id FROM skp_categories")).fetchall()
+        }
+        for row in products:
+            await conn.execute(
+                "INSERT INTO skp_products(api_id, category_key, name, image, is_active, updated_at) "
+                "VALUES(?,?,?,?,1,?) ON CONFLICT(api_id) DO UPDATE SET "
+                "category_key = excluded.category_key, name = excluded.name, "
+                "image = excluded.image, is_active = 1, updated_at = excluded.updated_at",
+                (row["api_id"], row["category_key"], row["name"], row["image"], now),
+            )
+        prod_map = {
+            str(row["api_id"]): int(row["id"])
+            for row in await (await conn.execute("SELECT id, api_id FROM skp_products")).fetchall()
+        }
+        for row in variants:
+            prod_pk = prod_map.get(str(row["product_id"]))
+            if not prod_pk:
+                continue
+            prod_row = await (
+                await conn.execute(
+                    "SELECT category_key FROM skp_products WHERE id = ?", (prod_pk,)
+                )
+            ).fetchone()
+            cat_key = str(prod_row["category_key"]) if prod_row else "0"
+            if cat_key not in cat_map:
+                continue
+            await conn.execute(
+                "INSERT INTO skp_variants(api_id, product_id, name, sku, price, stock, "
+                "status, order_process, h2h_provider, required_fields, provider_meta, "
+                "validation, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(api_id) DO UPDATE SET product_id = excluded.product_id, "
+                "name = excluded.name, sku = excluded.sku, price = excluded.price, "
+                "stock = excluded.stock, status = excluded.status, "
+                "order_process = excluded.order_process, "
+                "h2h_provider = excluded.h2h_provider, "
+                "required_fields = excluded.required_fields, "
+                "provider_meta = excluded.provider_meta, "
+                "validation = excluded.validation, updated_at = excluded.updated_at",
+                (
+                    row["api_id"],
+                    prod_pk,
+                    row["name"],
+                    row["sku"],
+                    row["price"],
+                    row["stock"],
+                    row["status"],
+                    row["order_process"],
+                    row["h2h_provider"],
+                    row["required_fields"],
+                    row["provider_meta"],
+                    row["validation"],
+                    now,
+                ),
+            )
+
+    await db.set_setting("skp_cursor", stamp)
+    await db.set_setting("skp_synced_at", now)
+    return {
+        "categories": len(categories),
+        "products": len(products),
+        "variants": len(variants),
+        "message": "Katalog tersinkronisasi.",
+    }
+
+
+async def catalog_summary(db: Database) -> "dict[str, Any]":
+    return {
+        "categories": int(await db.scalar("SELECT COUNT(*) FROM skp_categories WHERE is_active = 1")),
+        "products": int(await db.scalar("SELECT COUNT(*) FROM skp_products WHERE is_active = 1")),
+        "variants": int(
+            await db.scalar(
+                "SELECT COUNT(*) FROM skp_variants WHERE status = 'active'"
+            )
+        ),
+        "synced_at": str(await db.get_setting("skp_synced_at", "") or ""),
+    }
+
+
+async def sale_categories(db: Database) -> "list[dict[str, Any]]":
+    return await db.fetchall(
+        "SELECT c.*, COUNT(v.id) AS total FROM skp_categories c "
+        "JOIN skp_products p ON p.category_key = c.api_id AND p.is_active = 1 "
+        "JOIN skp_variants v ON v.product_id = p.id AND v.status = 'active' "
+        "WHERE c.is_active = 1 GROUP BY c.id HAVING total > 0 "
+        "ORDER BY c.sort_order ASC, c.name ASC"
+    )
+
+
+async def category(db: Database, category_id: int) -> "dict[str, Any] | None":
+    return await db.fetchone("SELECT * FROM skp_categories WHERE id = ?", (category_id,))
+
+
+async def sale_products(
+    db: Database,
+    category_key: str = "",
+    search: str = "",
+    page: int = 0,
+    per_page: int = 8,
+) -> "tuple[list[dict[str, Any]], int]":
+    where = ["p.is_active = 1", "v.status = 'active'", "c.is_active = 1"]
+    params: "list[Any]" = []
+    if category_key:
+        where.append("p.category_key = ?")
+        params.append(str(category_key))
+    if search:
+        where.append("(p.name LIKE ? OR v.name LIKE ?)")
+        params.extend([f"%{search}%", f"%{search}%"])
+    base = (
+        "FROM skp_products p JOIN skp_categories c ON c.api_id = p.category_key "
+        "JOIN skp_variants v ON v.product_id = p.id WHERE " + " AND ".join(where)
+    )
+    total = int(await db.scalar(f"SELECT COUNT(DISTINCT p.id) {base}", params))
+    rows = await db.fetchall(
+        f"SELECT p.*, c.name AS category_name, COUNT(v.id) AS variants, "
+        f"MIN(v.price) AS min_price {base} GROUP BY p.id "
+        "ORDER BY p.name ASC LIMIT ? OFFSET ?",
+        params + [int(per_page), int(page) * int(per_page)],
+    )
+    return rows, total
+
+
+async def product(db: Database, product_id: int) -> "dict[str, Any] | None":
+    return await db.fetchone(
+        "SELECT p.*, c.name AS category_name, c.markup_percent AS cat_markup_percent, "
+        "c.markup_fixed AS cat_markup_fixed, c.api_id AS category_key "
+        "FROM skp_products p JOIN skp_categories c ON c.api_id = p.category_key "
+        "WHERE p.id = ?",
+        (product_id,),
+    )
+
+
+async def sale_variants(db: Database, product_id: int) -> "list[dict[str, Any]]":
+    return await db.fetchall(
+        "SELECT * FROM skp_variants WHERE product_id = ? AND status = 'active' "
+        "ORDER BY price ASC, name ASC",
+        (product_id,),
+    )
+
+
+async def variant(db: Database, variant_id: int) -> "dict[str, Any] | None":
+    return await db.fetchone(
+        "SELECT v.*, p.name AS product_name, p.category_key, "
+        "c.name AS category_name, c.markup_percent AS cat_markup_percent, "
+        "c.markup_fixed AS cat_markup_fixed FROM skp_variants v "
+        "JOIN skp_products p ON p.id = v.product_id "
+        "JOIN skp_categories c ON c.api_id = p.category_key WHERE v.id = ?",
+        (variant_id,),
+    )
+
+
+def sell_price(cost: Any, row: Mapping[str, Any], settings: Mapping[str, Any]) -> int:
+    """Harga jual: markup kategori > markup global (persen lalu nominal)."""
+
+    percent_raw = row.get("cat_markup_percent") or settings.get("skp_markup_percent") or 0
+    fixed_raw = row.get("cat_markup_fixed") or settings.get("skp_markup_fixed") or 0
+    try:
+        percent = float(str(percent_raw).replace(",", "."))
+    except (TypeError, ValueError):
+        percent = 0.0
+    try:
+        fixed = float(str(fixed_raw).replace(",", "."))
+    except (TypeError, ValueError):
+        fixed = 0.0
+    return max(0, int(round(_int(cost) * (1 + percent / 100.0) + fixed)))
+
+
+# --------------------------------------------------------------------- orders
+def build_reference() -> str:
+    stamp = now_utc().strftime("%y%m%d%H%M%S")
+    return f"{REF_PREFIX}-{stamp}-{secrets.token_hex(2).upper()}"
+
+
+async def create_order(
+    db: Database,
+    telegram_id: int,
+    row: Mapping[str, Any],
+    values: "Mapping[str, str]",
+) -> "dict[str, Any]":
+    settings = await db.get_settings()
+    cost = _int(row.get("price"))
+    price = sell_price(cost, row, settings)
+    quantity = 1
+    fields = normalize_fields(row.get("required_fields"))
+    target = {field["key"]: clean_text(values.get(field["key"], ""), 200) for field in fields}
+    reference = build_reference()
+    invoice = reference.replace(f"{REF_PREFIX}-", "SKP-", 1)
+    now = utc_iso()
+    await db.execute(
+        "INSERT INTO skp_orders(invoice, user_telegram_id, item_id, variant_name, "
+        "product_name, category_name, quantity, cost_price, sell_price, profit, "
+        "target, note, order_process, required_fields, ref_id, status, "
+        "created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            invoice,
+            int(telegram_id),
+            str(row.get("api_id")),
+            str(row.get("name") or ""),
+            str(row.get("product_name") or ""),
+            str(row.get("category_name") or ""),
+            quantity,
+            cost,
+            price,
+            price - cost,
+            _json_dump(target),
+            "",
+            str(row.get("order_process") or ""),
+            _json_dump(fields),
+            reference,
+            "waiting_payment",
+            now,
+            now,
+        ),
+    )
+    return await db.fetchone("SELECT * FROM skp_orders WHERE ref_id = ?", (reference,)) or {}
+
+
+async def get_order(db: Database, order_id: int) -> "dict[str, Any] | None":
+    return await db.fetchone("SELECT * FROM skp_orders WHERE id = ?", (int(order_id),))
+
+
+async def user_orders(db: Database, telegram_id: int, limit: int = 10) -> "list[dict[str, Any]]":
+    return await db.fetchall(
+        "SELECT * FROM skp_orders WHERE user_telegram_id = ? "
+        "ORDER BY created_at DESC LIMIT ?",
+        (int(telegram_id), int(limit)),
+    )
+
+
+def payment_text(order: Mapping[str, Any], settings: Mapping[str, Any]) -> str:
+    from utils.helpers import esc
+
+    bank = clean_text(settings.get("bank_name") or "-", 40)
+    number = clean_text(settings.get("bank_account_number") or "-", 60)
+    holder = clean_text(settings.get("bank_account_holder") or "-", 60)
+    return (
+        "🧾 <b>INVOICE PESANAN</b>\n\n"
+        f"Invoice: <code>{esc(order.get('invoice'))}</code>\n"
+        f"Produk: {esc(order.get('product_name'))}\n"
+        f"Varian: {esc(order.get('variant_name'))}\n"
+        f"Total: <b>{format_rupiah(order.get('sell_price'))}</b>\n\n"
+        "💳 <b>Pembayaran</b>\n"
+        f"Bank: <b>{esc(bank)}</b>\n"
+        f"No. Rekening: <code>{esc(number)}</code>\n"
+        f"Atas Nama: {esc(holder)}\n\n"
+        f"Transfer tepat <b>{format_rupiah(order.get('sell_price'))}</b> "
+        "tanpa membulatkan nominal.\n"
+        "Setelah membayar, tekan tombol <b>Saya Sudah Bayar</b>."
+    )
+
+
+async def mark_claimed(db: Database, bot, order_id: int) -> "tuple[bool, str]":
+    order = await get_order(db, order_id)
+    if not order:
+        return False, "Pesanan tidak ditemukan."
+    if order["status"] != "waiting_payment":
+        return False, "Pesanan ini tidak menunggu pembayaran."
+    await db.execute(
+        "UPDATE skp_orders SET status = 'waiting_verification', updated_at = ? WHERE id = ?",
+        (utc_iso(), int(order_id)),
+    )
+    await notify.notify_admins(
+        bot,
+        f"💰 <b>Klaim pembayaran SKP</b>\nInvoice: <code>{order['invoice']}</code>\n"
+        f"Total: {format_rupiah(order['sell_price'])}\n"
+        "Periksa mutasi, lalu tandai lunas di Menu Admin → SekaliPay Reseller.",
+    )
+    return True, "Klaim pembayaran dikirim. Admin akan memverifikasi."
+
+
+async def cancel_order(db: Database, order_id: int, by_admin: bool = False) -> str:
+    order = await get_order(db, order_id)
+    if not order:
+        return "Pesanan tidak ditemukan."
+    if order["status"] in ("processing", "completed", "submitted"):
+        return "Pesanan sudah dikirim ke SekaliPay dan tidak dapat dibatalkan dari bot."
+    await db.execute(
+        "UPDATE skp_orders SET status = 'canceled', updated_at = ? WHERE id = ?",
+        (utc_iso(), int(order_id)),
+    )
+    return "Pesanan dibatalkan."
+
+
+def _cart(order: Mapping[str, Any]) -> "dict[str, Any]":
+    target = _json_load(order.get("target"), {})
+    if not isinstance(target, dict):
+        target = {}
+    fields = normalize_fields(order.get("required_fields"))
+    process = str(order.get("order_process") or "").lower()
+    zone_key = ""
+    provider_qty = ""
+    values: "list[str]" = []
+    for field in fields:
+        key = field["key"]
+        value = clean_text(target.get(key, ""), 200)
+        kind = field_kind(key)
+        if kind == "zone" and not zone_key:
+            zone_key = key
+        elif kind == "provider_qty":
+            provider_qty = value
+        else:
+            values.append(value)
+    main_value = values[0] if values else ""
+    cart: "dict[str, Any]" = {
+        "item_id": _int(order.get("item_id")) or order.get("item_id"),
+        "quantity": int(order.get("quantity") or 1),
+    }
+    if process == "smm":
+        cart["note"] = _json_dump(
+            {"target": main_value, "opt_smm": [], "comment_smm": values[1] if len(values) > 1 else ""}
+        )
+    elif provider_qty:
+        payload = {"target": main_value, "provider_qty": _int(provider_qty)}
+        if zone_key:
+            payload["zone_id"] = clean_text(target.get(zone_key, ""), 60)
+        cart["note"] = _json_dump(payload)
+    else:
+        note = "|".join(part for part in (main_value, clean_text(target.get(zone_key, ""), 60)) if part)
+        cart["note"] = note[:NOTE_LIMIT]
+        if zone_key:
+            cart["zone_id"] = clean_text(target.get(zone_key, ""), 60)
+    return cart
+
+
+def _result_text(data: Mapping[str, Any]) -> "tuple[str, str]":
+    """Ambil hasil lisensi/H2H/SMM dan status dispatch dari data transaksi."""
+
+    lines: "list[str]" = []
+    dispatch = clean_text(data.get("dispatch_status") or "", 20)
+    items = data.get("items")
+    if not isinstance(items, list):
+        items = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if item.get("dispatch_status"):
+            dispatch = clean_text(item.get("dispatch_status"), 20)
+        license_value = item.get("product_license") or item.get("license")
+        if license_value:
+            if isinstance(license_value, (dict, list)):
+                license_value = _json_dump(license_value)
+            lines.append(f"Lisensi/Produk: {clean_text(license_value, 800)}")
+        note = item.get("seller_note")
+        if note:
+            lines.append(f"Catatan penjual: {clean_text(note, 400)}")
+        h2h = item.get("h2h_results") or {}
+        if isinstance(h2h, dict):
+            if h2h.get("sn"):
+                lines.append(f"SN: {clean_text(h2h.get('sn'), 200)}")
+            if h2h.get("dispatch_message"):
+                lines.append(f"Status provider: {clean_text(h2h.get('dispatch_message'), 200)}")
+            units = h2h.get("units")
+            if isinstance(units, list):
+                for unit in units:
+                    if isinstance(unit, dict) and unit.get("sn"):
+                        lines.append(
+                            f"Unit {unit.get('unit') or '-'}: {clean_text(unit.get('sn'), 120)}"
+                            f" ({clean_text(unit.get('dispatch_status') or '', 30)})"
+                        )
+        smm = item.get("smm_results") or {}
+        if isinstance(smm, dict):
+            parts = [
+                f"Status: {clean_text(smm.get('status'), 40)}" if smm.get("status") else "",
+                f"Awal: {smm.get('start_count')}" if smm.get("start_count") is not None else "",
+                f"Sisa: {smm.get('remains')}" if smm.get("remains") is not None else "",
+                f"Terkirim: {smm.get('delivered_count')}"
+                if smm.get("delivered_count") is not None
+                else "",
+            ]
+            text = " | ".join(part for part in parts if part)
+            if text:
+                lines.append(f"SMM: {text}")
+    return "\n".join(lines)[:2500], dispatch
+
+
+async def _deliver(bot, db: Database, order: Mapping[str, Any], message: str) -> None:
+    if not bot:
+        return
+    try:
+        await notify.send(
+            bot,
+            int(order["user_telegram_id"]),
+            message,
+            None,
+        )
+    except Exception:  # noqa: BLE001 - notifikasi gagal tidak membatalkan order
+        logger.exception("Gagal mengirim notifikasi SKP %s.", order.get("invoice"))
+    await db.execute(
+        "UPDATE skp_orders SET result_text = ?, updated_at = ? WHERE id = ?",
+        (message[:3000], utc_iso(), int(order["id"])),
+    )
+
+
+async def _apply_trx(
+    db: Database, bot, order: Mapping[str, Any], data: Mapping[str, Any], source: str
+) -> "dict[str, Any]":
+    status = clean_text(data.get("status") or "", 20).lower()
+    dispatch = clean_text(data.get("dispatch_status") or "", 20).lower()
+    result, extracted_dispatch = _result_text(data)
+    if not dispatch:
+        dispatch = extracted_dispatch.lower()
+    invoice = clean_text(data.get("invoice") or "", 80)
+    update_status = str(order.get("status"))
+    if status in PAID_TRX:
+        update_status = "completed" if status == "completed" or dispatch == "completed" else "processing"
+    if status in FAILED_TRX:
+        update_status = "canceled" if status in ("canceled", "cancelled") else "failed"
+    if dispatch in ("completed", "partial"):
+        update_status = "completed" if dispatch == "completed" else "partial"
+    if dispatch == "failed" and status not in PAID_TRX:
+        update_status = "failed"
+
+    await db.execute(
+        "UPDATE skp_orders SET status = ?, trx_status = ?, dispatch_status = ?, "
+        "sekalipay_invoice = COALESCE(NULLIF(?, ''), sekalipay_invoice), "
+        "result_text = CASE WHEN ? <> '' THEN ? ELSE result_text END, "
+        "seller_note = COALESCE(?, seller_note), updated_at = ? WHERE id = ?",
+        (
+            update_status,
+            status or str(order.get("trx_status") or ""),
+            dispatch,
+            invoice,
+            result,
+            result,
+            clean_text(data.get("seller_note") or "", 500) or None,
+            utc_iso(),
+            int(order["id"]),
+        ),
+    )
+    fresh = await get_order(db, int(order["id"]))
+    if not fresh:
+        return {}
+    notify_status = {
+        "processing": "⏳ <b>PESANAN DIPROSES</b>",
+        "completed": "✅ <b>PESANAN BERHASIL</b>",
+        "partial": "⚠️ <b>PESANAN SELESAI SEBAGIAN</b>",
+        "failed": "❌ <b>PESANAN GAGAL</b>",
+        "canceled": "🚫 <b>PESANAN DIBATALKAN</b>",
+        "refunded": "💸 <b>PESANAN DI-REFUND</b>",
+    }
+    if update_status in notify_status and (
+        update_status != str(order.get("status")) or result
+    ):
+        body = [
+            notify_status[update_status],
+            "",
+            f"Invoice: <code>{fresh['invoice']}</code>",
+            f"Produk: {fresh['product_name']} — {fresh['variant_name']}",
+            f"Status: {status or update_status}",
+        ]
+        if result:
+            body.extend(["", result])
+        body.append("")
+        body.append("Terima kasih telah berbelanja di PENELSSMSTORE.")
+        await _deliver(bot, db, fresh, "\n".join(body))
+    return fresh
+
+
+async def submit_order(bot, db: Database, order_id: int) -> "tuple[bool, str]":
+    """Kirim pesanan lunas ke ``POST /v1/trx`` memakai ref_id tetap."""
+
+    order = await get_order(db, order_id)
+    if not order:
+        return False, "Pesanan tidak ditemukan."
+    if order["status"] not in ("paid", "submitting", "submit_failed"):
+        return False, "Pesanan belum lunas atau sudah dikirim."
+    claimed = await db.execute(
+        "UPDATE skp_orders SET status = 'submitting', updated_at = ? "
+        "WHERE id = ? AND status IN ('paid', 'submit_failed', 'submitting')",
+        (utc_iso(), int(order_id)),
+    )
+    if not claimed:
+        return False, "Pesanan sedang diproses proses lain."
+    payload = {"ref_id": order["ref_id"], "carts": [_cart(order)]}
+    try:
+        client = await build_client(db)
+        try:
+            data = await asyncio.to_thread(client.create_transaction, payload)
+        finally:
+            client.close()
+    except SekalipayResellerError as exc:
+        code = str(exc.code or "").upper()
+        if code in ("REF_ID_ALREADY_EXIST", "REQUEST_TIMEOUT", "TRANSACTION_NOT_FOUND", "TRX_NOT_FOUND"):
+            ok, message = await refresh_order(bot, db, order_id, notify_user=False)
+            return ok, f"{error_message(exc)} {message}"
+        await db.execute(
+            "UPDATE skp_orders SET status = 'submit_failed', admin_note = ?, updated_at = ? WHERE id = ?",
+            (error_message(exc)[:400], utc_iso(), int(order_id)),
+        )
+        await notify.notify_admins(
+            bot,
+            f"⚠️ <b>Gagal kirim pesanan SKP</b>\nInvoice: <code>{order['invoice']}</code>\n"
+            f"Error: {error_message(exc)}",
+        )
+        return False, error_message(exc)
+    await db.execute(
+        "UPDATE skp_orders SET submitted_at = ?, order_process = COALESCE(NULLIF(?, ''), order_process), "
+        "updated_at = ? WHERE id = ?",
+        (utc_iso(), clean_text(data.get("order_process") or "", 20), utc_iso(), int(order_id)),
+    )
+    fresh = await _apply_trx(db, bot, order, data, "submit")
+    return True, f"Pesanan dikirim. Status SekaliPay: {fresh.get('trx_status') or '-'}."
+
+
+async def refresh_order(
+    bot, db: Database, order_id: int, notify_user: bool = True
+) -> "tuple[bool, str]":
+    order = await get_order(db, order_id)
+    if not order:
+        return False, "Pesanan tidak ditemukan."
+    try:
+        client = await build_client(db)
+        try:
+            data = await asyncio.to_thread(client.transaction, order["ref_id"])
+        finally:
+            client.close()
+    except SekalipayResellerError as exc:
+        return False, error_message(exc)
+    fresh = await _apply_trx(db, bot, order, data, "poll")
+    return True, f"Status terbaru: {fresh.get('status')} / {fresh.get('trx_status') or '-'}"
+
+
+async def poll_pending(bot, db: Database) -> int:
+    """Rekonsiliasi pesanan yang sudah dikirim tetapi belum final."""
+
+    cutoff = utc_iso(now_utc() - timedelta(seconds=25))
+    rows = await db.fetchall(
+        "SELECT id FROM skp_orders WHERE status IN ('processing', 'submitting', 'submit_failed') "
+        "AND updated_at <= ? ORDER BY updated_at ASC LIMIT 5",
+        (cutoff,),
+    )
+    changed = 0
+    for row in rows:
+        try:
+            ok, _ = await refresh_order(bot, db, int(row["id"]))
+            if ok:
+                changed += 1
+        except Exception:  # noqa: BLE001 - satu pesanan gagal, lanjut
+            logger.exception("Sinkronisasi SKP %s gagal.", row["id"])
+    return changed
+
+
+# -------------------------------------------------------------------- webhook
+def webhook_signature(secret: str, ref_id: str, invoice: str, status: str) -> str:
+    raw = f"{ref_id}:{invoice}:{status}:{secret}".encode()
+    return hashlib.sha256(raw).hexdigest()
+
+
+def webhook_status(data: Mapping[str, Any], event: str) -> str:
+    if event == "order.item.sent":
+        return "item.sent"
+    if event == "webhook.test":
+        return "test"
+    return clean_text(data.get("status") or "", 40)
+
+
+def verify_signature(
+    secret: str, signature: str, data: Mapping[str, Any], event: str
+) -> bool:
+    if not secret or not signature:
+        return False
+    expected = webhook_signature(
+        secret,
+        str(data.get("ref_id") or ""),
+        str(data.get("invoice") or ""),
+        webhook_status(data, event),
+    )
+    return hmac.compare_digest(expected, str(signature).strip().lower())
+
+
+async def ingest_webhook(
+    db: Database, bot, payload: Mapping[str, Any], signature: str
+) -> "tuple[int, str]":
+    """Simpan event idempoten lalu perbarui pesanan. Kembalikan (HTTP, pesan)."""
+
+    event = clean_text(payload.get("event") or "", 60)
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+    secret = await webhook_secret(db)
+    if not secret:
+        return 503, "Webhook secret belum diatur."
+    if not verify_signature(secret, signature, data, event):
+        return 401, "Signature tidak valid."
+    if event == "webhook.test":
+        await db.execute(
+            "INSERT OR IGNORE INTO skp_webhook_events(fingerprint, event, payload, created_at) "
+            "VALUES(?,?,?,?)",
+            ("test|" + utc_iso(), event, _json_dump(payload)[:4000], utc_iso()),
+        )
+        return 200, "Test webhook diterima."
+    ref_id = clean_text(data.get("ref_id") or "", 80)
+    invoice = clean_text(data.get("invoice") or "", 80)
+    status = webhook_status(data, event)
+    item_key = ""
+    items = data.get("items")
+    if isinstance(items, list) and items and isinstance(items[0], dict):
+        item_key = clean_text(items[0].get("variant_id") or items[0].get("item_id") or "", 40)
+    fingerprint = f"{event}|{ref_id}|{invoice}|{status}|{item_key}"
+    inserted = await db.execute(
+        "INSERT OR IGNORE INTO skp_webhook_events(fingerprint, event, ref_id, invoice, "
+        "payload, created_at) VALUES(?,?,?,?,?,?)",
+        (fingerprint, event, ref_id, invoice, _json_dump(payload)[:4000], utc_iso()),
+    )
+    if not inserted:
+        return 200, "Event duplikat."
+    order = await db.fetchone("SELECT * FROM skp_orders WHERE ref_id = ?", (ref_id,))
+    if order is None:
+        await db.execute(
+            "UPDATE skp_webhook_events SET error = ?, processed = 1, processed_at = ? "
+            "WHERE fingerprint = ?",
+            ("Pesanan tidak ditemukan", utc_iso(), fingerprint),
+        )
+        return 200, "Event dicatat (pesanan tidak dikenal)."
+    await _apply_trx(db, bot, order, data, "webhook")
+    await db.execute(
+        "UPDATE skp_webhook_events SET processed = 1, processed_at = ? WHERE fingerprint = ?",
+        (utc_iso(), fingerprint),
+    )
+    return 200, "Event diproses."
+
+
+__all__ = [
+    "check_connection",
+    "create_order",
+    "error_message",
+    "get_order",
+    "ingest_webhook",
+    "is_configured",
+    "mark_claimed",
+    "normalize_fields",
+    "payment_text",
+    "poll_pending",
+    "refresh_order",
+    "sale_categories",
+    "sale_products",
+    "sale_variants",
+    "sell_price",
+    "submit_order",
+    "sync_catalog",
+    "user_orders",
+    "validate_account",
+    "variant",
+    "validation_available",
+    "webhook_signature",
+    "cancel_order",
+]
+
+
+async def validate_account(
+    db: Database, item_id: Any, customer_id: str, zone_id: str = ""
+) -> "tuple[bool, str]":
+    try:
+        client = await build_client(db)
+        try:
+            data = await asyncio.to_thread(client.validate, item_id, customer_id, zone_id)
+        finally:
+            client.close()
+    except SekalipayResellerError as exc:
+        code = str(exc.code or "").upper()
+        if code == "VALIDATION_SERVICE_UNAVAILABLE":
+            return False, "Layanan cek ID sedang terganggu. Coba lagi nanti."
+        if code == "NOT_FOUND":
+            return False, "ID tidak ditemukan. Periksa kembali data akun."
+        if code == "ZONE_ID_REQUIRED":
+            return False, "Zone/Server ID wajib diisi."
+        if code == "VALIDATION_NOT_AVAILABLE":
+            return False, "Produk ini tidak mendukung cek ID."
+        return False, error_message(exc)
+    name = (
+        data.get("display_name")
+        or data.get("account_name")
+        or data.get("name")
+        or ""
+    )
+    region = data.get("region") or ""
+    text = f"Akun: <b>{name or 'ditemukan'}</b>"
+    if region:
+        text += f"\nRegion: {region}"
+    return True, text

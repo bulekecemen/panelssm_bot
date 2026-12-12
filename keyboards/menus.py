@@ -174,13 +174,14 @@ def main_menu(is_admin_user: bool = False) -> InlineKeyboardMarkup:
             primary("🔎 Cek Pesanan", "m:check"),
         ],
         [
+            success("🛍️ Katalog Produk", "skp:home"),
             primary("📱 Nokos", "nks:home"),
-            primary("⭐ Favorit", "m:fav"),
         ],
         [
+            primary("⭐ Favorit", "m:fav"),
             primary("🧾 Riwayat", "m:hist"),
-            primary("📖 Panduan", "m:guide"),
         ],
+        [primary("📖 Panduan", "m:guide")],
         [
             neutral("ℹ️ Info Bot", "m:info"),
             neutral("📞 Hubungi Admin", "m:contact"),
@@ -439,12 +440,12 @@ def payment_methods(
     automatic = [
         row
         for row in methods
-        if str(row.get("kind") or "") in ("tokoshopp", "zannpay")
+        if str(row.get("kind") or "") in ("tokoshopp", "zannpay", "sekalipay")
     ]
     manual = [
         row
         for row in methods
-        if str(row.get("kind") or "") not in ("tokoshopp", "zannpay")
+        if str(row.get("kind") or "") not in ("tokoshopp", "zannpay", "sekalipay")
     ]
     automatic.sort(key=lambda row: 0 if str(row.get("kind")) == "zannpay" else 1)
     rows: list[list[InlineKeyboardButton]] = [

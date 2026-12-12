@@ -229,6 +229,43 @@ ZANNPAY_TIMEZONE: str = _clean(os.getenv("ZANNPAY_TIMEZONE"), "Asia/Jakarta")
 # /webhook/pay/zannpay.
 ZANNPAY_CALLBACK_URL: str = _clean(os.getenv("ZANNPAY_CALLBACK_URL"))
 
+# SekaliPay (sekalipay.com) untuk QRIS/VA/e-wallet otomatis. API key dan
+# secret key juga bisa diisi dari Menu Admin → Payment Gateway → SekaliPay;
+# nilai di .env menjadi cadangan dan disimpan terenkripsi di database.
+SEKALIPAY_API_KEY: str = _clean(os.getenv("SEKALIPAY_API_KEY"))
+SEKALIPAY_SECRET_KEY: str = _clean(os.getenv("SEKALIPAY_SECRET_KEY"))
+SEKALIPAY_BASE_URL: str = _clean(
+    os.getenv("SEKALIPAY_BASE_URL"), "https://sekalipay.com"
+)
+# Kode metode aktif di akun merchant, mis. QRIS atau QRIS_SP.
+SEKALIPAY_PAYMENT_CODE: str = _clean(os.getenv("SEKALIPAY_PAYMENT_CODE"), "QRIS")
+# URL webhook. Kosong = URL Callback di dashboard SekaliPay yang dipakai.
+SEKALIPAY_CALLBACK_URL: str = _clean(os.getenv("SEKALIPAY_CALLBACK_URL"))
+# Secret khusus verifikasi webhook. Kosong = pakai secret key API di atas.
+SEKALIPAY_WEBHOOK_SECRET: str = _clean(os.getenv("SEKALIPAY_WEBHOOK_SECRET"))
+# URL kembali setelah pembeli membayar; harus domain yang terdaftar di
+# SekaliPay. Kosong = Return URL bawaan dashboard.
+SEKALIPAY_RETURN_URL: str = _clean(os.getenv("SEKALIPAY_RETURN_URL"))
+# Data pembeli wajib untuk API SekaliPay; bot tidak menyimpan email/telepon.
+SEKALIPAY_CUSTOMER_EMAIL: str = _clean(
+    os.getenv("SEKALIPAY_CUSTOMER_EMAIL"), "pelanggan@example.com"
+)
+SEKALIPAY_CUSTOMER_PHONE: str = _clean(
+    os.getenv("SEKALIPAY_CUSTOMER_PHONE"), "081200000000"
+)
+
+# SekaliPay **Reseller API** (katalog produk & order memakai saldo reseller).
+# Berbeda dari gateway merchant di atas: autentikasi memakai header X-APIKEY.
+# API key juga bisa diisi dari Menu Admin → SekaliPay Reseller (tersimpan
+# terenkripsi di database); nilai di .env menjadi cadangan.
+SEKALIPAY_RESELLER_API_KEY: str = _clean(os.getenv("SEKALIPAY_RESELLER_API_KEY"))
+SEKALIPAY_RESELLER_WEBHOOK_SECRET: str = _clean(
+    os.getenv("SEKALIPAY_RESELLER_WEBHOOK_SECRET")
+)
+SEKALIPAY_RESELLER_BASE_URL: str = _clean(
+    os.getenv("SEKALIPAY_RESELLER_BASE_URL"), "https://sekalipay.com/api"
+)
+
 # ----------------------------------------------------- transfer bank pribadi
 # Rekening tujuan transfer. Nilai ini menjadi bawaan; admin bisa mengubahnya
 # dari Menu Admin → Rekening Transfer tanpa restart bot.

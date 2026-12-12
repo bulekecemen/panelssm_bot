@@ -11,8 +11,11 @@ from config import ADMIN_IDS, BACKUP_INTERVAL_HOURS, BACKUP_SEND_TO_ADMIN
 from services import (
     chatlog,
     mutations,
+    skp as skp_service,
+    skp_pay as skp_pay_service,
     nokos as nokos_service,
     orders,
+    sekalipay_flow as sekalipay_service,
     tokoshopp_flow as tokoshopp_service,
     zannpay_flow as zannpay_service,
     receipts,
@@ -31,6 +34,51 @@ STUCK_INTERVAL = 120
 TOKOSHOPP_INTERVAL = 20
 # QRIS ZANNPAY berlaku 30 menit; cek tiap 20 detik agar lunas cepat diproses.
 ZANNPAY_INTERVAL = 20
+# Tagihan SekaliPay berlaku 30 menit; webhook tetap jalur utama.
+SEKALIPAY_INTERVAL = 20
+# Pesanan katalog SekaliPay Reseller: rekonsiliasi status & delta sync katalog.
+SKP_POLL_INTERVAL = 60
+SKP_CATALOG_INTERVAL = 6 * 3600
+# Tagihan QRIS otomatis pesanan katalog diperiksa tiap 20 detik.
+SKP_PAY_INTERVAL = 20
+
+
+async def skp_poll_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Rekonsiliasi pesanan SekaliPay Reseller yang belum final."""
+
+    db = context.application.bot_data["db"]
+    try:
+        changed = await skp_service.poll_pending(context.bot, db)
+        if changed:
+            logger.info("%s pesanan SKP diperbarui.", changed)
+    except Exception:  # noqa: BLE001 - job tidak boleh mematikan bot
+        logger.exception("Job sinkronisasi pesanan SKP gagal.")
+
+
+async def skp_pay_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Cek tagihan QRIS otomatis pesanan katalog SKP."""
+
+    db = context.application.bot_data["db"]
+    try:
+        settled = await skp_pay_service.poll_pending(context.bot, db)
+        if settled:
+            logger.info("%s pembayaran QRIS SKP terverifikasi.", settled)
+    except Exception:  # noqa: BLE001 - job tidak boleh mematikan bot
+        logger.exception("Job pembayaran QRIS SKP gagal.")
+
+
+async def skp_catalog_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Delta sync katalog SekaliPay setiap beberapa jam."""
+
+    db = context.application.bot_data["db"]
+    try:
+        if not await skp_service.is_configured(db):
+            return
+        result = await skp_service.sync_catalog(db)
+        if result.get("variants"):
+            logger.info("Katalog SKP tersinkronisasi: %s", result)
+    except Exception:  # noqa: BLE001
+        logger.exception("Job sinkronisasi katalog SKP gagal.")
 
 
 async def expire_invoices_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -101,6 +149,18 @@ async def zannpay_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
             logger.info("%s pembayaran QRIS ZANNPAY terverifikasi.", settled)
     except Exception:  # noqa: BLE001 - job tidak boleh mematikan bot
         logger.exception("Job sinkronisasi ZANNPAY gagal.")
+
+
+async def sekalipay_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Verifikasi otomatis tagihan SekaliPay yang masih menunggu pembayaran."""
+
+    db = context.application.bot_data["db"]
+    try:
+        settled = await sekalipay_service.poll_pending(context.bot, db)
+        if settled:
+            logger.info("%s pembayaran SekaliPay terverifikasi.", settled)
+    except Exception:  # noqa: BLE001 - job tidak boleh mematikan bot
+        logger.exception("Job sinkronisasi SekaliPay gagal.")
 
 
 async def nokos_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -277,6 +337,24 @@ def setup_jobs(application, sync_interval: int = 300) -> None:
         interval=ZANNPAY_INTERVAL,
         first=55,
         name="zannpay_sync",
+    )
+    job_queue.run_repeating(
+        sekalipay_sync_job,
+        interval=SEKALIPAY_INTERVAL,
+        first=65,
+        name="sekalipay_sync",
+    )
+    job_queue.run_repeating(
+        skp_poll_job, interval=SKP_POLL_INTERVAL, first=80, name="skp_poll"
+    )
+    job_queue.run_repeating(
+        skp_pay_job, interval=SKP_PAY_INTERVAL, first=40, name="skp_pay"
+    )
+    job_queue.run_repeating(
+        skp_catalog_job,
+        interval=SKP_CATALOG_INTERVAL,
+        first=300,
+        name="skp_catalog",
     )
     job_queue.run_repeating(
         receipt_retry_job, interval=120, first=100, name="receipt_retry"

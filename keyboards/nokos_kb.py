@@ -188,12 +188,12 @@ def payment_methods(
     automatic = [
         row
         for row in methods
-        if str(row.get("kind") or "") in ("tokoshopp", "zannpay")
+        if str(row.get("kind") or "") in ("tokoshopp", "zannpay", "sekalipay")
     ]
     manual = [
         row
         for row in methods
-        if str(row.get("kind") or "") not in ("tokoshopp", "zannpay")
+        if str(row.get("kind") or "") not in ("tokoshopp", "zannpay", "sekalipay")
     ]
     automatic.sort(key=lambda row: 0 if str(row.get("kind")) == "zannpay" else 1)
     rows: "list[list[InlineKeyboardButton]]" = [

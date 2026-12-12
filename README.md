@@ -606,6 +606,92 @@ Catatan:
 - Nominal yang diterima berbeda dari tagihan tidak dilunasi otomatis; admin
   diberi tahu sekali untuk memeriksa dashboard.
 
+### Pembayaran otomatis SekaliPay (opsional)
+
+Metode berjenis `sekalipay` membuat tagihan QRIS/VA/e-wallet lewat API
+SekaliPay untuk setiap invoice.
+
+1. Menu Admin → **⚙️ Pengaturan Payment Gateway** → **💳 SEKALIPAY**.
+2. Isi **API Key** dan **Secret Key** dari dashboard SekaliPay, lalu atur
+   **Kode Metode** (mis. `QRIS` atau `QRIS_SP`). Rahasia disimpan terenkripsi.
+3. Atur **Callback URL** ke `https://domain-anda/webhook/pay/sekalipay` dan
+   **Return URL** ke halaman di domain yang terdaftar di SekaliPay. Kedua URL
+   juga bisa diisi dari dashboard SekaliPay.
+4. Tekan **🧪 Tes Koneksi API**, lalu **➕ Aktifkan Metode Pembayaran**.
+5. Aktifkan webhook pembayaran: `PAY_WEBHOOK_ENABLED=1`, port 8445 dipetakan,
+   dan HTTPS (lihat bagian 12.2 panduan Pterodactyl).
+
+Catatan:
+
+- Bot membuat `merchant_ref_id` unik per percobaan dan menyimpannya di tabel
+  `sekalipay_orders`. Webhook mencocokkan pesanan dari nilai itu, bukan dari
+  nomor invoice SekaliPay.
+- Signature webhook: HMAC-SHA256 body mentah dengan secret key, dibandingkan
+  dengan header `X-Signature`. Secret key diambil dari menu SekaliPay, jadi
+  `PAY_WEBHOOK_SECRETS` tidak perlu diisi untuk gateway ini. Bila halaman
+  webhook menampilkan secret tersendiri, isi lewat tombol **🔐 Webhook Secret**
+  (atau `SEKALIPAY_WEBHOOK_SECRET`).
+- Nominal tagihan = total belanja. Biaya layanan mengikuti setelan dashboard
+  SekaliPay (`customer` atau `merchant`). Nominal webhook yang berbeda dari
+  tagihan tidak dilunasi otomatis; admin diberi tahu.
+- Job `sekalipay_sync` memeriksa status tiap 20 detik, jadi pembayaran tetap
+  terdeteksi bila webhook belum sampai.
+- Email dan telepon pembeli diwajibkan API SekaliPay. Bot tidak menyimpannya,
+  jadi nilainya diambil dari `SEKALIPAY_CUSTOMER_EMAIL` dan
+  `SEKALIPAY_CUSTOMER_PHONE` (bisa diisi di tab Startup).
+- Event webhook tercatat di tabel `pay_webhooks` dan bisa dilihat dengan
+  **/webhooklog**.
+
+### Katalog SekaliPay Reseller (opsional)
+
+Menu **🛍️ Katalog Produk** menjual produk dari **SekaliPay Reseller API**
+(`https://sekalipay.com/api`). Ini terpisah dari gateway merchant di atas:
+katalog dan order memakai saldo reseller, bukan tagihan QRIS merchant.
+
+Alur:
+
+1. Katalog disinkronkan dari `GET /v1/item?per_page=all` ke tabel
+   `skp_categories`, `skp_products`, dan `skp_variants` (upsert per ID API).
+2. Pembeli memilih kategori → produk → varian, lalu mengisi data sesuai
+   `required_fields` item. Tombol **Cek ID** muncul hanya bila
+   `validation.available` bernilai true.
+3. Bot membuat invoice lokal. Pembeli memilih metode: QRIS otomatis
+   (SEKALIPAY merchant, ZANNPAY, TOKOSHOPP) atau transfer bank manual.
+4. Saat QRIS lunas (webhook atau job 20 detik), bot menandai pesanan lunas dan
+   langsung memanggil `POST /v1/trx` memakai `ref_id` tetap
+   (`PENELSSMSTORE-SKP-...`). Untuk transfer manual, admin menekan
+   **✅ Tandai Lunas & Kirim** lebih dulu.
+5. Status dan hasil diperbarui dari webhook `POST /webhook/sekalipay/orders`
+   atau job rekonsiliasi tiap 60 detik. Lisensi/SN/SMM hanya dikirim ke
+   pemilik pesanan.
+
+Konfigurasi:
+
+1. Menu Admin → **⚙️ Pengaturan Payment Gateway** → **🛒 SEKALIPAY RESELLER**.
+2. Isi **API Key Reseller** dan **Webhook Secret** (disimpan terenkripsi).
+3. Isi **Callback URL** `https://domain-anda/webhook/sekalipay/orders`, tekan
+   **📤 Daftarkan Callback URL**, lalu **🧪 Kirim Test Webhook**.
+4. Tekan **🔄 Sinkronkan Katalog** dan atur **💲 Markup Harga**.
+5. Aktifkan `PAY_WEBHOOK_ENABLED=1` dan port webhook seperti bagian 12.2
+   panduan Pterodactyl.
+
+Catatan:
+
+- Signature webhook: `SHA256(ref_id:invoice:status:webhook_secret)` dari header
+  `X-Signature`, dibandingkan timing-safe. Event disimpan idempoten di
+  `skp_webhook_events`.
+- `ref_id` tidak pernah diganti saat timeout; status direkonsiliasi dengan
+  `GET /v1/trx/{ref_id}`.
+- Harga modal tidak pernah ditampilkan ke pembeli. Markup kategori mengalahkan
+  markup global; snapshot modal/harga jual disimpan di `skp_orders`.
+- Saldo reseller, channel top up, dan mutasi bisa dilihat di panel admin.
+- Tagihan QRIS SKP disimpan di `skp_gateway_orders` (bukan tabel gateway SMM)
+  agar job lama tidak memprosesnya. Pembeli bisa menekan **🔄 Cek Pembayaran**.
+- Webhook SekaliPay/ZANNPAY dikenali dari `ref_id` tagihan SKP; TOKOSHOPP
+  memakai polling karena tidak punya webhook.
+- Batasan: top up saldo, stock lock, inquiry pascabayar, dan leaderboard belum
+  punya menu bot. Endpoint tersebut bisa dipanggil dari dashboard SekaliPay.
+
 ### Webhook pembayaran generik
 
 Bot belum punya saldo/deposit pengguna, jadi webhook ini melunasi **pesanan

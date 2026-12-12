@@ -213,6 +213,9 @@ async def check(
         "joined": True,
         "missing": [],
         "errors": [],
+        "admin": is_admin(user_id),
+        "enabled": is_enabled(settings),
+        "has_channel": bool(channels(settings)),
     }
     if not required:
         return result

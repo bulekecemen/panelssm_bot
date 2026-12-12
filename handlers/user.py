@@ -33,6 +33,7 @@ from services import (
     mutations,
     notify,
     orders as order_service,
+    sekalipay_flow as sekalipay_service,
     tokoshopp_flow as tokoshopp_service,
     zannpay_flow as zannpay_service,
     pricing,
@@ -55,6 +56,7 @@ logger = logging.getLogger(__name__)
 
 # Gateway QRIS otomatis: jenis metode → modul alurnya.
 AUTO_FLOWS = {
+    "sekalipay": sekalipay_service,
     "tokoshopp": tokoshopp_service,
     "zannpay": zannpay_service,
 }
@@ -257,10 +259,14 @@ async def _menu_stats(db: Database, telegram_id: int) -> "tuple[int, int, int, i
 
 
 def _access_label(state: Mapping[str, Any]) -> str:
-    """Teks status akses untuk tabel Info Bot."""
+    """Teks status akses untuk Info Bot, termasuk alasan bila tidak wajib."""
 
     if not state.get("required"):
-        return "Tidak diwajibkan"
+        if state.get("admin"):
+            return "Tidak diwajibkan (akun admin)"
+        if not state.get("enabled"):
+            return "Tidak diwajibkan (syarat mati)"
+        return "Tidak diwajibkan (channel kosong)"
     return "✅ Terbuka" if state.get("joined") else "🔒 Belum aktif"
 
 

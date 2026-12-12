@@ -506,6 +506,17 @@ async def _ingest_zannpay(
             await _mark(db, log_id, PROCESSED_DUPLICATE)
             return 200, log_id, "Webhook sudah diproses."
 
+    # Pesanan katalog SKP memakai tabel gateway sendiri.
+    from services import skp_pay
+
+    skp_result = await skp_pay.settle_reference(
+        db, bot, "zannpay", trx_id, status, amount
+    )
+    if skp_result is not None:
+        ok, message = skp_result
+        await _mark(db, log_id, PROCESSED_OK if ok else PROCESSED_ERROR, None if ok else message)
+        return 200, log_id, message
+
     group = status_group(status)
     if group == "paid":
         ok, message = await zannpay_flow.settle_webhook(
@@ -523,6 +534,83 @@ async def _ingest_zannpay(
         return 200, log_id, f"Transaksi ditandai {status}."
     await _mark(db, log_id, PROCESSED_OK)
     return 200, log_id, "Status masih menunggu; pesanan belum diubah."
+
+
+async def _ingest_sekalipay(
+    db: Database, bot, payload: Mapping[str, Any], raw: str, signature: str
+) -> "tuple[int, int, str]":
+    """Webhook SekaliPay: ``X-Signature`` = HMAC-SHA256 body mentah.
+
+    Secret key diambil dari pengaturan gateway (menu SekaliPay), bukan dari
+    ``PAY_WEBHOOK_SECRETS``, supaya admin hanya mengisi satu nilai.
+    """
+
+    from services import sekalipay_flow, sekalipay_pay
+
+    settings = await db.get_settings()
+    secret = sekalipay_pay.webhook_secret(settings)
+    if not secret:
+        return 503, 0, "Secret key SekaliPay belum diatur."
+    inner = payload.get("data")
+    if isinstance(inner, Mapping):
+        # Format event lama membungkus field penting di dalam ``data``.
+        payload = inner
+
+    valid = signature_matches(secret, signature, raw.encode())
+    reference = str(
+        payload.get("merchant_ref_id") or payload.get("ref_id") or ""
+    ).strip()
+    status = str(payload.get("status") or "").strip().lower()
+    invoice = str(payload.get("invoice") or "").strip()
+    amount = _amount(payload.get("amount"))
+    parsed = {
+        "provider": "sekalipay",
+        "reference": reference.upper(),
+        "status": status,
+        "amount": amount,
+        "external_id": invoice,
+        "fingerprint": (
+            f"sekalipay:{reference}:{status}:{invoice}:{1 if valid else 0}"
+        ),
+        "payload": dict(payload),
+    }
+    log_id, duplicate = await record(
+        db,
+        parsed if reference else None,
+        raw,
+        valid,
+        error=None if valid else "Signature SekaliPay tidak valid.",
+    )
+    if not valid:
+        return 401, log_id, "Signature tidak valid."
+    if not reference:
+        await _mark(db, log_id, PROCESSED_ERROR, "merchant_ref_id kosong.")
+        return 400, log_id, "Field merchant_ref_id wajib diisi."
+    if duplicate:
+        log = await db.fetchone("SELECT * FROM pay_webhooks WHERE id = ?", (log_id,))
+        if log is not None and int(log["processed"]) in (
+            PROCESSED_OK,
+            PROCESSED_DUPLICATE,
+        ):
+            await _mark(db, log_id, PROCESSED_DUPLICATE)
+            return 200, log_id, "Webhook sudah diproses."
+
+    # Pesanan katalog SKP memakai tabel gateway sendiri.
+    from services import skp_pay
+
+    skp_result = await skp_pay.settle_reference(
+        db, bot, "sekalipay", reference, status, amount
+    )
+    if skp_result is not None:
+        ok, message = skp_result
+        await _mark(
+            db, log_id, PROCESSED_OK if ok else PROCESSED_ERROR, None if ok else message
+        )
+        return 200, log_id, message
+
+    ok, message = await sekalipay_flow.settle_webhook(bot, db, reference, payload)
+    await _mark(db, log_id, PROCESSED_OK if ok else PROCESSED_ERROR, None if ok else message)
+    return 200, log_id, message
 
 
 async def ingest(
@@ -548,6 +636,10 @@ async def ingest(
     if provider == "zannpay":
         body = payload if isinstance(payload, Mapping) else {}
         return await _ingest_zannpay(db, bot, body, raw)
+
+    if provider == "sekalipay":
+        body = payload if isinstance(payload, Mapping) else {}
+        return await _ingest_sekalipay(db, bot, body, raw, signature)
 
     if not secret:
         return 503, 0, "PAY_WEBHOOK_SECRET belum diatur."

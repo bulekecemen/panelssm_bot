@@ -12,6 +12,8 @@ import logging
 import time
 from typing import Any, Mapping
 
+from services import forcejoin
+
 logger = logging.getLogger(__name__)
 
 # Cache tag owner: satu panggilan Telegram per 5 menit, bukan tiap refresh.
@@ -125,7 +127,14 @@ async def snapshot(
     my_orders = int((row or {}).get("my_orders") or 0)
     my_revenue = int((row or {}).get("my_revenue") or 0)
 
-    channel_ref = str(settings.get("channel_id") or "").strip()
+    channel_ref = next(
+        (
+            str(item.get("chat_id") or "")
+            for item in forcejoin.channels(settings)
+            if item.get("key") == "store"
+        ),
+        "",
+    )
 
     from utils.helpers import format_rupiah  # impor lokal: hindari siklus
 

@@ -33,7 +33,7 @@ from config import (
 )
 from admin import admin_entry, cb_admin
 from database import open_database
-from handlers import common, nokos as nokos_handlers, user as user_handlers
+from handlers import common, nokos as nokos_handlers, skp as skp_handlers, user as user_handlers
 from services import chatlog, receipts as receipts_service
 from services.jobs import setup_jobs
 from utils.logger import setup_logging
@@ -138,6 +138,9 @@ def register_handlers(application: Application) -> None:
     )
     application.add_handler(
         CallbackQueryHandler(nokos_handlers.cb_nokos, pattern=r"^nks:")
+    )
+    application.add_handler(
+        CallbackQueryHandler(skp_handlers.cb_skp, pattern=r"^skp:")
     )
     application.add_handler(
         CallbackQueryHandler(user_handlers.cb_menu, pattern=r"^m:")

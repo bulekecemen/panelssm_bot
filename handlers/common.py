@@ -13,7 +13,7 @@ from telegram.ext import ApplicationHandlerStop, ContextTypes
 
 from admin import handle_admin_photo, handle_admin_text
 from config import INBOUND_RATE_LIMIT_PER_MINUTE, SESSION_PERSIST_ENABLED, is_admin
-from handlers import nokos as nokos_handlers, user as user_handlers
+from handlers import nokos as nokos_handlers, skp as skp_handlers, user as user_handlers
 from services import sessions as session_service
 from keyboards import admin_kb, menus, nokos_kb
 from services import chatlog
@@ -93,6 +93,9 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     )
 
     state = context.user_data.get("state")
+    if state in ("skp_form", "skp_search"):
+        if await skp_handlers.handle_text(update, context):
+            return
     if state == "await_search":
         await user_handlers.handle_search_text(update, context)
     elif state == "await_link":
@@ -158,6 +161,7 @@ async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "proof_order_id",
         "nokos_proof_order_id",
         "payment_method_id",
+        "skp_draft",
     ):
         context.user_data.pop(key, None)
     kb = admin_kb.back_admin() if user and is_admin(user.id) else menus.main_menu()

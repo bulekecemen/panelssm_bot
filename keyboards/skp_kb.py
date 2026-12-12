@@ -1,0 +1,191 @@
+"""Tombol inline untuk katalog SekaliPay Reseller (pengguna)."""
+
+from __future__ import annotations
+
+from typing import Any, Mapping, Sequence
+
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+
+from keyboards.menus import btn, kb, neutral, primary, success, danger
+from utils.helpers import format_rupiah
+
+
+def home(categories: Sequence[Mapping[str, Any]], synced: bool = True) -> InlineKeyboardMarkup:
+    rows: "list[list[InlineKeyboardButton]]" = []
+    for index, row in enumerate(categories):
+        label = str(row.get("button_label") or row.get("name") or "Kategori")
+        rows.append(
+            [
+                btn(
+                    f"{label} ({row.get('total') or 0})"[:64],
+                    f"skp:c:{row['id']}:0",
+                    style="primary" if index % 2 else "success",
+                )
+            ]
+        )
+    rows.append(
+        [
+            primary("🔎 Cari Produk", "skp:search"),
+            primary("🧾 Pesanan Saya", "skp:hist"),
+        ]
+    )
+    rows.append([neutral("🏠 Menu Utama", "m:home")])
+    return kb(rows)
+
+
+def products(
+    rows_data: Sequence[Mapping[str, Any]], category_id: int, page: int, pages: int
+) -> InlineKeyboardMarkup:
+    rows: "list[list[InlineKeyboardButton]]" = []
+    for row in rows_data:
+        price = format_rupiah(row.get("min_price") or 0)
+        label = f"{row['name']} — {price}"[:64]
+        rows.append([btn(label, f"skp:p:{row['id']}:0", style="primary")])
+    nav: "list[InlineKeyboardButton]" = []
+    if page > 0:
+        nav.append(primary("⬅️", f"skp:c:{category_id}:{page - 1}"))
+    if page < pages - 1:
+        nav.append(primary("➡️", f"skp:c:{category_id}:{page + 1}"))
+    if nav:
+        rows.append(nav)
+    rows.append(
+        [
+            primary("⬅️ Kembali", "skp:home"),
+            neutral("🔎 Cari", "skp:search"),
+        ]
+    )
+    return kb(rows)
+
+
+def variants(
+    rows_data: Sequence[Mapping[str, Any]], product_id: int, page: int, pages: int
+) -> InlineKeyboardMarkup:
+    rows: "list[list[InlineKeyboardButton]]" = []
+    for row in rows_data:
+        rows.append(
+            [
+                btn(
+                    f"{row['name']} — {format_rupiah(row.get('sell_price') or 0)}"[:64],
+                    f"skp:v:{row['id']}",
+                    style="primary",
+                )
+            ]
+        )
+    nav: "list[InlineKeyboardButton]" = []
+    if page > 0:
+        nav.append(primary("⬅️", f"skp:p:{product_id}:{page - 1}"))
+    if page < pages - 1:
+        nav.append(primary("➡️", f"skp:p:{product_id}:{page + 1}"))
+    if nav:
+        rows.append(nav)
+    rows.append([neutral("⬅️ Kembali", "skp:home")])
+    return kb(rows)
+
+
+def variant_detail(
+    variant_id: int, product_id: int, can_check: bool = False
+) -> InlineKeyboardMarkup:
+    rows: "list[list[InlineKeyboardButton]]" = [
+        [success("🛒 Pesan Sekarang", f"skp:buy:{variant_id}")]
+    ]
+    if can_check:
+        rows.append([primary("🔍 Cek ID", f"skp:chk:{variant_id}")])
+    rows.append([neutral("⬅️ Kembali", f"skp:p:{product_id}:0")])
+    return kb(rows)
+
+
+def form(can_check: bool = False, variant_id: int = 0) -> InlineKeyboardMarkup:
+    rows: "list[list[InlineKeyboardButton]]" = []
+    if can_check:
+        rows.append([primary("🔍 Cek ID", f"skp:chk:{variant_id}")])
+    rows.append(
+        [
+            success("✅ Lanjut", "skp:ok"),
+            danger("❌ Batal", "skp:home"),
+        ]
+    )
+    return kb(rows)
+
+
+def confirm() -> InlineKeyboardMarkup:
+    return kb(
+        [
+            [success("✅ Konfirmasi & Buat Invoice", "skp:mkok")],
+            [danger("❌ Batal", "skp:home")],
+        ]
+    )
+
+
+def payment(order_id: int) -> InlineKeyboardMarkup:
+    return kb(
+        [
+            [success("✅ Saya Sudah Bayar", f"skp:claim:{order_id}")],
+            [primary("🧾 Detail Pesanan", f"skp:od:{order_id}")],
+            [danger("❌ Batalkan", f"skp:cancel:{order_id}")],
+        ]
+    )
+
+
+def methods(
+    order_id: int, rows_data: Sequence[Mapping[str, Any]], order_label: str = ""
+) -> InlineKeyboardMarkup:
+    """Daftar metode pembayaran aktif untuk satu pesanan SKP."""
+
+    rows: "list[list[InlineKeyboardButton]]" = []
+    for row in rows_data:
+        label = str(row.get("label") or "Pembayaran")
+        icon = "⚡" if row.get("automatic") else "🧾"
+        rows.append(
+            [
+                btn(
+                    f"{icon} {label}"[:64],
+                    f"skp:pms:{order_id}:{row['id']}",
+                    style="success" if row.get("automatic") else "primary",
+                )
+            ]
+        )
+    rows.append([neutral("🧾 Detail Pesanan", f"skp:od:{order_id}")])
+    return kb(rows)
+
+
+def gateway(order_id: int) -> InlineKeyboardMarkup:
+    """Tombol untuk tagihan QRIS otomatis yang sedang menunggu."""
+
+    return kb(
+        [
+            [success("🔄 Cek Pembayaran", f"skp:cek:{order_id}")],
+            [primary("💳 Ganti Metode", f"skp:pm:{order_id}")],
+            [neutral("🧾 Detail Pesanan", f"skp:od:{order_id}")],
+        ]
+    )
+
+
+def order_detail(order_id: int) -> InlineKeyboardMarkup:
+    return kb(
+        [
+            [primary("🔄 Cek Status", f"skp:od:{order_id}")],
+            [primary("💳 Metode Pembayaran", f"skp:pm:{order_id}")],
+            [neutral("🧾 Pesanan Saya", "skp:hist")],
+            [neutral("🏠 Menu Utama", "m:home")],
+        ]
+    )
+
+
+def history(rows_data: Sequence[Mapping[str, Any]]) -> InlineKeyboardMarkup:
+    rows: "list[list[InlineKeyboardButton]]" = []
+    for row in rows_data:
+        rows.append(
+            [
+                btn(
+                    f"{row['invoice']} — {row['status']}"[:64],
+                    f"skp:od:{row['id']}",
+                    style="primary",
+                )
+            ]
+        )
+    rows.append([neutral("🛍️ Katalog", "skp:home"), neutral("🏠 Menu", "m:home")])
+    return kb(rows)
+
+
+def back(label: str = "⬅️ Kembali", data: str = "skp:home") -> InlineKeyboardMarkup:
+    return kb([[neutral(label, data)]])

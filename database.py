@@ -180,6 +180,176 @@ CREATE INDEX IF NOT EXISTS idx_zannpay_orders_status
 CREATE INDEX IF NOT EXISTS idx_zannpay_orders_gateway
     ON zannpay_orders(gateway_order_id);
 
+-- Tagihan otomatis SekaliPay. ``gateway_ref`` adalah merchant_ref_id yang
+-- dikirim bot; ``invoice`` adalah nomor tagihan dari SekaliPay. Satu pesanan
+-- hanya punya satu baris agar tidak ada dua tagihan aktif sekaligus.
+CREATE TABLE IF NOT EXISTS sekalipay_orders (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_kind     TEXT NOT NULL DEFAULT 'smm',
+    order_id       INTEGER NOT NULL,
+    gateway_ref    TEXT NOT NULL UNIQUE,
+    invoice        TEXT,
+    base_amount    INTEGER NOT NULL DEFAULT 0,
+    total_amount   INTEGER NOT NULL DEFAULT 0,
+    payment_link   TEXT,
+    qr_url         TEXT,
+    checkout_url   TEXT,
+    payment_code   TEXT,
+    payment_name   TEXT,
+    status         TEXT NOT NULL DEFAULT 'pending',
+    gateway_status TEXT NOT NULL DEFAULT 'pending',
+    method_id      INTEGER,
+    method_label   TEXT NOT NULL DEFAULT '',
+    expires_at     TEXT,
+    paid_at        TEXT,
+    created_at     TEXT NOT NULL,
+    updated_at     TEXT NOT NULL,
+    UNIQUE (order_kind, order_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_sekalipay_orders_status
+    ON sekalipay_orders(status);
+CREATE INDEX IF NOT EXISTS idx_sekalipay_orders_gateway
+    ON sekalipay_orders(gateway_ref);
+
+-- ------------------------------------------------------------------ SKP
+-- Katalog SekaliPay Reseller (API /v1/item). Kategori, produk, dan varian
+-- disimpan terpisah memakai ID asli API agar transaksi memakai ID yang benar.
+CREATE TABLE IF NOT EXISTS skp_categories (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    api_id         TEXT NOT NULL UNIQUE,
+    name           TEXT NOT NULL,
+    slug           TEXT,
+    button_label   TEXT,
+    emoji          TEXT NOT NULL DEFAULT '📦',
+    keywords       TEXT NOT NULL DEFAULT '',
+    sort_order     INTEGER NOT NULL DEFAULT 0,
+    is_active      INTEGER NOT NULL DEFAULT 1,
+    markup_percent TEXT,
+    markup_fixed   TEXT,
+    created_at     TEXT NOT NULL,
+    updated_at     TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS skp_products (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    api_id         TEXT NOT NULL UNIQUE,
+    category_key   TEXT NOT NULL DEFAULT '',
+    name           TEXT NOT NULL,
+    image          TEXT,
+    is_active      INTEGER NOT NULL DEFAULT 1,
+    updated_at     TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_skp_products_category
+    ON skp_products(category_key);
+
+CREATE TABLE IF NOT EXISTS skp_variants (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    api_id          TEXT NOT NULL UNIQUE,
+    product_id      INTEGER NOT NULL,
+    name            TEXT NOT NULL,
+    sku             TEXT,
+    price           INTEGER NOT NULL DEFAULT 0,
+    stock           INTEGER NOT NULL DEFAULT -1,
+    status          TEXT NOT NULL DEFAULT 'active',
+    order_process   TEXT NOT NULL DEFAULT '',
+    h2h_provider    TEXT,
+    required_fields TEXT NOT NULL DEFAULT '[]',
+    provider_meta   TEXT NOT NULL DEFAULT '{}',
+    validation      TEXT NOT NULL DEFAULT '{}',
+    updated_at      TEXT NOT NULL,
+    FOREIGN KEY (product_id) REFERENCES skp_products(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_skp_variants_product
+    ON skp_variants(product_id);
+
+-- Pesanan pembeli dari katalog SekaliPay. ``ref_id`` adalah ref_id reseller
+-- yang dikirim ke POST /v1/trx dan tidak pernah diganti saat rekonsiliasi.
+CREATE TABLE IF NOT EXISTS skp_orders (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    invoice           TEXT NOT NULL UNIQUE,
+    user_telegram_id  INTEGER NOT NULL,
+    item_id           TEXT NOT NULL,
+    variant_name      TEXT NOT NULL DEFAULT '',
+    product_name      TEXT NOT NULL DEFAULT '',
+    category_name     TEXT NOT NULL DEFAULT '',
+    quantity          INTEGER NOT NULL DEFAULT 1,
+    cost_price        INTEGER NOT NULL DEFAULT 0,
+    sell_price        INTEGER NOT NULL DEFAULT 0,
+    profit            INTEGER NOT NULL DEFAULT 0,
+    target            TEXT NOT NULL DEFAULT '{}',
+    note              TEXT NOT NULL DEFAULT '',
+    order_process     TEXT NOT NULL DEFAULT '',
+    required_fields   TEXT NOT NULL DEFAULT '[]',
+    ref_id            TEXT NOT NULL UNIQUE,
+    sekalipay_invoice TEXT,
+    status            TEXT NOT NULL DEFAULT 'waiting_payment',
+    trx_status        TEXT NOT NULL DEFAULT '',
+    dispatch_status   TEXT NOT NULL DEFAULT '',
+    result_text       TEXT NOT NULL DEFAULT '',
+    seller_note       TEXT,
+    admin_note        TEXT,
+    created_at        TEXT NOT NULL,
+    paid_at           TEXT,
+    submitted_at      TEXT,
+    updated_at        TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_skp_orders_user
+    ON skp_orders(user_telegram_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_skp_orders_status ON skp_orders(status);
+CREATE INDEX IF NOT EXISTS idx_skp_orders_ref ON skp_orders(ref_id);
+
+-- Event webhook reseller. ``fingerprint`` unik mencegah hasil dikirim dua kali.
+CREATE TABLE IF NOT EXISTS skp_webhook_events (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    fingerprint  TEXT NOT NULL UNIQUE,
+    event        TEXT NOT NULL DEFAULT '',
+    ref_id       TEXT,
+    invoice      TEXT,
+    processed    INTEGER NOT NULL DEFAULT 0,
+    error        TEXT,
+    payload      TEXT NOT NULL DEFAULT '',
+    created_at   TEXT NOT NULL,
+    processed_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_skp_webhook_ref ON skp_webhook_events(ref_id);
+
+-- Tagihan QRIS otomatis untuk pesanan katalog SKP (SekaliPay merchant,
+-- ZANNPAY, atau TOKOSHOPP). Satu pesanan hanya punya satu baris aktif.
+CREATE TABLE IF NOT EXISTS skp_gateway_orders (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id       INTEGER NOT NULL UNIQUE,
+    provider       TEXT NOT NULL,
+    reference      TEXT NOT NULL,
+    invoice        TEXT,
+    external_id    TEXT,
+    base_amount    INTEGER NOT NULL DEFAULT 0,
+    pay_amount     INTEGER NOT NULL DEFAULT 0,
+    payment_link   TEXT,
+    qr_content     TEXT,
+    qr_url         TEXT,
+    checkout_url   TEXT,
+    status         TEXT NOT NULL DEFAULT 'pending',
+    gateway_status TEXT NOT NULL DEFAULT 'pending',
+    method_id      INTEGER,
+    method_label   TEXT NOT NULL DEFAULT '',
+    expires_at     TEXT,
+    paid_at        TEXT,
+    created_at     TEXT NOT NULL,
+    updated_at     TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_skp_gateway_status
+    ON skp_gateway_orders(status);
+CREATE INDEX IF NOT EXISTS idx_skp_gateway_reference
+    ON skp_gateway_orders(reference);
+CREATE INDEX IF NOT EXISTS idx_skp_gateway_provider_ref
+    ON skp_gateway_orders(provider, reference);
+
 -- Log webhook pembayaran generik (gateway apa pun). ``fingerprint`` mencegah
 -- event yang sama diproses dua kali. Isi payload disimpan tanpa secret.
 CREATE TABLE IF NOT EXISTS pay_webhooks (
@@ -461,6 +631,9 @@ DEFAULT_SETTINGS = {
     "nokos_markup_percent": "35",
     "markup_percent": DEFAULT_MARKUP_PERCENT,
     "markup_fixed": DEFAULT_MARKUP_FIXED,
+    # Markup katalog SekaliPay Reseller (harga modal -> harga jual).
+    "skp_markup_percent": DEFAULT_MARKUP_PERCENT,
+    "skp_markup_fixed": DEFAULT_MARKUP_FIXED,
     "payment_timeout_minutes": PAYMENT_TIMEOUT_MINUTES,
     "status_sync_interval": STATUS_SYNC_INTERVAL,
     # Pesan sementara (konfirmasi/instruksi) dihapus otomatis setelah N detik.

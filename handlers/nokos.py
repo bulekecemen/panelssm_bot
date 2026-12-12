@@ -20,6 +20,7 @@ from services import (
     mutations,
     nokos as nokos_service,
     notify,
+    sekalipay_flow as sekalipay_service,
     tokoshopp_flow as tokoshopp_service,
     zannpay_flow as zannpay_service,
     receipts,
@@ -41,6 +42,7 @@ logger = logging.getLogger(__name__)
 
 # Gateway QRIS otomatis: jenis metode → modul alurnya.
 AUTO_FLOWS = {
+    "sekalipay": sekalipay_service,
     "tokoshopp": tokoshopp_service,
     "zannpay": zannpay_service,
 }
