@@ -218,6 +218,39 @@ def _main_text(
     return "\n".join(lines)
 
 
+RICH_BANNER_TAG = '<img src="tg://photo?id=banner"/>'
+
+
+def _rich_banner(
+    banner: Any,
+) -> "tuple[str, list[dict[str, Any]], Any]":
+    """Tag gambar, media, dan file unggahan untuk banner menu.
+
+    Banner dari admin bisa berupa file_id Telegram, URL ``http(s)``, atau file
+    lokal bawaan proyek. File lokal diunggah bersama rich message, jadi banner
+    tetap tampil dan tetap bisa diganti dari panel admin.
+    """
+
+    if banner is None:
+        return "", [], None
+    if isinstance(banner, Path):
+        if not banner.is_file():
+            return "", [], None
+        media = {
+            "id": "banner",
+            "media": {
+                "type": "photo",
+                "media": f"attach://{rich_service.PHOTO_FIELD}",
+            },
+        }
+        return RICH_BANNER_TAG, [media], banner
+    value = str(banner).strip()
+    if not value.startswith(("http://", "https://", "AgAC", "AgAD")):
+        return "", [], None
+    media = {"id": "banner", "media": {"type": "photo", "media": value}}
+    return RICH_BANNER_TAG, [media], None
+
+
 def _menu_rich_html(
     settings: Mapping[str, Any],
     user: "Mapping[str, Any] | None" = None,
@@ -225,6 +258,7 @@ def _menu_rich_html(
     total_paid: int = 0,
     bot_paid: int = 0,
     total_members: int = 0,
+    banner_tag: str = "",
 ) -> str:
     """HTML rich message menu utama: data member dalam tabel Info/Detail."""
 
@@ -234,6 +268,7 @@ def _menu_rich_html(
         settings.get("menu_tagline") or "⭐ Trusted & High Quality Product"
     ).strip()
     parts = [
+        banner_tag,
         f"<p><b>{esc(name)}</b></p>",
         f"<p>👤 AUTO ORDER {esc(name)}</p>",
         f"<p>{esc(tagline)}</p>",
@@ -272,33 +307,42 @@ def _menu_rich_html(
     return "".join(parts)
 
 
-async def _edit_rich(
-    bot: Any, message: Any, html_text: str, kb: Any
-) -> bool:
-    """Ganti isi pesan lama dengan tabel rich message. False = pakai cara lama."""
+async def _drop_screen(message: Any) -> None:
+    """Hapus layar lama setelah layar baru terkirim."""
 
-    chat = getattr(message, "chat", None)
-    chat_id = getattr(chat, "id", None)
-    message_id = getattr(message, "message_id", None)
-    if not chat_id or not message_id:
-        return False
+    if message is None:
+        return
     try:
-        await rich_service.edit(bot, int(chat_id), int(message_id), html_text, kb)
-        return True
-    except Exception as exc:  # noqa: BLE001 - tabel opsional, jangan gagalkan menu
-        logger.info("Edit tabel menu gagal (%s); pakai tampilan teks.", exc)
-        return False
+        await message.delete()
+    except Exception:  # noqa: BLE001 - pesan boleh sudah hilang
+        logger.debug("Gagal menghapus layar lama.", exc_info=True)
 
 
-async def _send_rich(bot: Any, chat_id: int, html_text: str, kb: Any) -> bool:
+async def _send_rich(
+    bot: Any,
+    chat_id: int,
+    html_text: str,
+    kb: Any,
+    media: "list[dict[str, Any]] | None" = None,
+    photo: Any = None,
+    plain_html: "str | None" = None,
+) -> bool:
     """Kirim menu utama sebagai rich message. False = pakai cara lama."""
 
     try:
-        await rich_service.send(bot, int(chat_id), html_text, kb)
+        await rich_service.send(
+            bot, int(chat_id), html_text, kb, media=media, photo=photo
+        )
         return True
     except Exception as exc:  # noqa: BLE001 - tabel opsional, jangan gagalkan menu
-        logger.warning("Kirim tabel menu gagal (%s); pakai tampilan teks.", exc)
-        return False
+        logger.warning("Kirim tabel menu gagal (%s).", exc)
+    if (media or photo) and plain_html:
+        try:
+            await rich_service.send(bot, int(chat_id), plain_html, kb)
+            return True
+        except Exception as exc:  # noqa: BLE001 - tanpa banner juga gagal
+            logger.warning("Kirim tabel menu tanpa banner gagal (%s).", exc)
+    return False
 
 
 def _menu_banner(settings: "Mapping[str, Any] | None" = None) -> "Any":
@@ -766,14 +810,40 @@ async def show_main(
 
     kb = menus.main_menu(is_admin(tg_user.id if tg_user else None))
     banner = _menu_banner(settings)
+    banner_tag, banner_media, banner_photo = _rich_banner(banner)
     rich_html = _menu_rich_html(
-        settings, user, total_orders, total_paid, bot_paid, total_members
+        settings,
+        user,
+        total_orders,
+        total_paid,
+        bot_paid,
+        total_members,
+        banner_tag=banner_tag,
+    )
+    rich_plain = (
+        _menu_rich_html(
+            settings, user, total_orders, total_paid, bot_paid, total_members
+        )
+        if banner_tag
+        else None
     )
 
     if update.callback_query:
         # Animasi "loading" hanya saat menu dibuka lewat tombol, bukan /start.
         await animations.loading(context.bot, tg_user.id if tg_user else None, settings)
-        if await _edit_rich(context.bot, update.callback_query.message, rich_html, kb):
+        old = update.callback_query.message
+        chat = getattr(old, "chat", None) or update.effective_chat
+        chat_id = getattr(chat, "id", None)
+        if chat_id and await _send_rich(
+            context.bot,
+            int(chat_id),
+            rich_html,
+            kb,
+            media=banner_media,
+            photo=banner_photo,
+            plain_html=rich_plain,
+        ):
+            await _drop_screen(old)
             return
         await helpers.render(update.callback_query, text, kb, photo=banner)
         return
@@ -786,7 +856,18 @@ async def show_main(
             )
         except Exception:  # noqa: BLE001 - edit gagal, lanjut kirim hasil
             logger.debug("Edit tahap loading gagal.", exc_info=True)
-        if await _edit_rich(context.bot, placeholder, rich_html, kb):
+        chat = update.effective_chat or getattr(placeholder, "chat", None)
+        chat_id = getattr(chat, "id", None)
+        if chat_id and await _send_rich(
+            context.bot,
+            int(chat_id),
+            rich_html,
+            kb,
+            media=banner_media,
+            photo=banner_photo,
+            plain_html=rich_plain,
+        ):
+            await _drop_screen(placeholder)
             return
         try:
             await placeholder.delete()
@@ -796,7 +877,15 @@ async def show_main(
     message = update.effective_message
     chat = update.effective_chat or getattr(message, "chat", None)
     chat_id = getattr(chat, "id", None)
-    if chat_id and await _send_rich(context.bot, int(chat_id), rich_html, kb):
+    if chat_id and await _send_rich(
+        context.bot,
+        int(chat_id),
+        rich_html,
+        kb,
+        media=banner_media,
+        photo=banner_photo,
+        plain_html=rich_plain,
+    ):
         return
     if banner is not None:
         try:

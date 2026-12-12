@@ -8,8 +8,11 @@ tampilan teks biasa.
 
 from __future__ import annotations
 
+import json
 import logging
-from typing import Any, Mapping
+import mimetypes
+from pathlib import Path
+from typing import Any
 
 import httpx
 
@@ -18,9 +21,12 @@ logger = logging.getLogger(__name__)
 _API_URL = "https://api.telegram.org/bot{token}/{method}"
 _TIMEOUT = 15.0
 
+# Nama field unggahan untuk banner lokal (dipanggil dari HTML: attach://...).
+PHOTO_FIELD = "banner_file"
+
 
 class RichMessageError(RuntimeError):
-    """Rich message gagal dikirim atau diedit."""
+    """Rich message gagal dikirim."""
 
 
 def _markup(reply_markup: Any) -> "Any | None":
@@ -30,22 +36,20 @@ def _markup(reply_markup: Any) -> "Any | None":
     return to_dict() if callable(to_dict) else reply_markup
 
 
-async def _call(token: str, method: str, payload: Mapping[str, Any]) -> Any:
-    try:
-        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
-            response = await client.post(
-                _API_URL.format(token=token, method=method), json=payload
-            )
-    except Exception as exc:  # noqa: BLE001 - jaringan/Telegram gagal
-        raise RichMessageError(f"Tidak bisa menghubungi Telegram: {exc}") from exc
+def _rich_message(html: str, media: Any) -> "dict[str, Any]":
+    rich: "dict[str, Any]" = {"html": html}
+    if media:
+        rich["media"] = list(media)
+    return rich
 
+
+def _check(response: httpx.Response) -> Any:
     try:
         data = response.json()
     except ValueError as exc:
         raise RichMessageError(
             f"Balasan Telegram bukan JSON (HTTP {response.status_code})."
         ) from exc
-
     if not data.get("ok"):
         raise RichMessageError(
             str(data.get("description") or f"HTTP {response.status_code}")
@@ -58,34 +62,44 @@ async def send(
     chat_id: int,
     html: str,
     reply_markup: Any = None,
+    media: Any = None,
+    photo: Any = None,
 ) -> Any:
-    """Kirim rich message berisi HTML (boleh tabel) ke satu chat."""
+    """Kirim rich message berisi HTML (boleh tabel) ke satu chat.
 
-    payload: "dict[str, Any]" = {
-        "chat_id": int(chat_id),
-        "rich_message": {"html": html},
-    }
+    ``media`` = daftar media untuk gambar di dalam HTML. ``photo`` = file lokal
+    yang diunggah sekaligus, referensinya memakai ``attach://<PHOTO_FIELD>``.
+    """
+
+    rich = _rich_message(html, media)
     markup = _markup(reply_markup)
-    if markup is not None:
-        payload["reply_markup"] = markup
-    return await _call(str(bot.token), "sendRichMessage", payload)
+    url = _API_URL.format(token=str(bot.token), method="sendRichMessage")
 
+    try:
+        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+            if photo is None:
+                payload: "dict[str, Any]" = {
+                    "chat_id": int(chat_id),
+                    "rich_message": rich,
+                }
+                if markup is not None:
+                    payload["reply_markup"] = markup
+                response = await client.post(url, json=payload)
+            else:
+                form = {
+                    "chat_id": str(int(chat_id)),
+                    "rich_message": json.dumps(rich),
+                }
+                if markup is not None:
+                    form["reply_markup"] = json.dumps(markup)
+                path = Path(photo)
+                mime = mimetypes.guess_type(path.name)[0] or "image/jpeg"
+                with path.open("rb") as handle:
+                    files = {PHOTO_FIELD: (path.name, handle, mime)}
+                    response = await client.post(url, data=form, files=files)
+    except RichMessageError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - jaringan/Telegram gagal
+        raise RichMessageError(f"Tidak bisa menghubungi Telegram: {exc}") from exc
 
-async def edit(
-    bot: Any,
-    chat_id: int,
-    message_id: int,
-    html: str,
-    reply_markup: Any = None,
-) -> Any:
-    """Ganti isi pesan lama menjadi rich message dengan HTML baru."""
-
-    payload: "dict[str, Any]" = {
-        "chat_id": int(chat_id),
-        "message_id": int(message_id),
-        "rich_message": {"html": html},
-    }
-    markup = _markup(reply_markup)
-    if markup is not None:
-        payload["reply_markup"] = markup
-    return await _call(str(bot.token), "editMessageText", payload)
+    return _check(response)
