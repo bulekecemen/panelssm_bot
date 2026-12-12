@@ -290,9 +290,9 @@ def _menu_rich_html(
         )
         parts.append(
             "<details><summary>📊 Tap untuk melihat Info Member</summary>"
-            "<table bordered striped>"
+            "<blockquote><table bordered striped>"
             "<tr><th>Info</th><th>Detail</th></tr>"
-            f"{cells}</table></details>"
+            f"{cells}</table></blockquote></details>"
         )
     if info:
         body = "".join(
@@ -301,7 +301,8 @@ def _menu_rich_html(
             if part.strip()
         )
         parts.append(
-            f"<details><summary>📄 Tentang {esc(name)}</summary>{body}</details>"
+            f"<details><summary>📄 Tentang {esc(name)}</summary>"
+            f"<blockquote>{body}</blockquote></details>"
         )
     else:
         parts.append("<p>Selamat datang! Silakan pilih menu di bawah ini 👇</p>")
