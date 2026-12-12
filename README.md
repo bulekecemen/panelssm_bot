@@ -48,7 +48,7 @@ Bot Telegram profesional untuk berjualan layanan **SMM Panel** (followers, likes
 | Nokos | Nomor virtual via API penyedia nomor: negara → layanan → operator → invoice → verifikasi admin → nomor dibeli otomatis → kode SMS dipantau (lihat [bagian 20](#20-layanan-nokos-nomor-virtual)) |
 | Bendera negara | Setiap negara provider nokos diberi emoji bendera menurut ISO 3166-1 alpha-2 (`utils/flags.py`); kode tak dikenal memakai 🌐 |
 | Platform | **Menu Layanan** menampilkan grid 3 kolom berisi 23 platform (Instagram, YouTube, TikTok, Facebook, Website Traffic, Telegram, Spotify, Twitter/X, Shopee, Kick, Twitch, WhatsApp, Threads, LinkedIn, SoundCloud, Snack Video, Reddit, Pinterest, Snapchat, Likee, Google, Discord, CapCut), lalu **Lainnya** dan **🏠 Menu**. Tiap platform membuka sub-kategori + daftar gabungannya dengan pagination |
-| Tampilan | Tombol berwarna Bot API 9.4 (`style`) dengan bentuk pil seragam: **hijau** untuk aksi utama (beli, konfirmasi, kirim bukti, verifikasi), **biru** untuk navigasi & pilihan, **merah** untuk batal/tutup/hapus/tolak, tanpa warna untuk info sekunder. Aksi utama satu baris sendiri, navigasi 2–3 tombol per baris, tombol keluar di baris bawah; teks penjelas panjang memakai blockquote |
+| Tampilan | Semua tombol berwarna Bot API 9.4 (`style`) dengan bentuk pil seragam. Warna berputar `primary` → `success` → `danger` untuk setiap tombol, dihitung dari detik saat layar dibuat, jadi tampilan tiap detik berbeda. Aksi utama satu baris sendiri, navigasi 2–3 tombol per baris, tombol keluar di baris bawah; teks penjelas panjang memakai blockquote |
 | Anti-duplikasi | `update_id` Telegram, pembayaran, OTP, bukti foto, dan struk diproses tepat sekali; status pengiriman struk disimpan di SQLite sehingga aman setelah restart |
 | Pembayaran | Manual: transfer bank, QRIS (dengan gambar), e-wallet, lainnya. Tanpa deposit/saldo. Webhook pembayaran generik bisa melunasi pesanan otomatis |
 | Verifikasi | Bukti foto diteruskan ke admin, admin pilih **Verifikasi** / **Tolak**. Foto bukti bisa dibuka lagi dari detail pesanan pelanggan maupun menu admin |
@@ -1376,7 +1376,8 @@ status palsu.
 |---|---|
 | Grid platform | Menu Layanan: 23 platform, 3 tombol per baris, tombol **Lainnya** dan **🏠 Menu** selebar layar |
 | Nokos | Negara & produk 3 kolom, 9 per halaman, tombol **Lainnya** dan **🏠 Menu** |
-| Warna tombol | Bergantian `primary` → `success` → `danger`, dihitung dari detik saat layar dibuat |
+| Warna tombol | Semua tombol (pengguna, admin, nokos, struk) berputar `primary` → `success` → `danger`, dihitung dari detik saat layar dibuat |
+| Label kategori | Spasi di dalam `[ ]` dibuang dan nama dipotong rapi, 2 tombol per baris agar tidak terlalu panjang |
 | Navigasi | Layar baru **mengedit pesan lama** (`edit_text`/`edit_media`); kirim + hapus hanya bila pesan lama tidak bisa diedit |
 | Sambutan `/start` | Satu status singkat `bot sedang menampilkan menu`, lalu menu utama; status dihapus setelah menu terkirim |
 | Status memuat | Teks bertahap di pesan yang sama saat aksi lambat: `⏳ Memeriksa pesanan…` → `📝 Membuat invoice…` → `💳 Menyiapkan pembayaran…`, juga saat cek status dan cek pembayaran otomatis |

@@ -30,6 +30,7 @@ from telegram.constants import ParseMode
 from telegram.error import Forbidden, TelegramError
 
 from config import ACCENT_COLOR, BASE_DIR, RECEIPT_FONT, RECEIPT_WATERMARK, STORE_NAME
+from keyboards.menus import colorize
 from database import Database
 from services import channel, notify as notify_service
 from utils.helpers import (
@@ -850,7 +851,7 @@ def buyer_keyboard(invoice: str, order_id: Any) -> InlineKeyboardMarkup:
         [InlineKeyboardButton("📋 Salin ID", api_kwargs={"copy_text": {"text": invoice}})],
         [InlineKeyboardButton("🏠 Menu", callback_data="m:home")],
     ]
-    return InlineKeyboardMarkup(rows)
+    return InlineKeyboardMarkup(colorize(rows))
 
 
 def _buyer_caption(data: Mapping[str, Any]) -> str:

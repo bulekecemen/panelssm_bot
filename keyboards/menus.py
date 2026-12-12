@@ -111,8 +111,37 @@ def btn(
     )
 
 
+def _paint(button: InlineKeyboardButton, style: str) -> InlineKeyboardButton:
+    """Salin tombol dengan warna baru, tanpa mengubah objek aslinya."""
+
+    raw = dict(button.to_dict())
+    raw["style"] = style
+    return InlineKeyboardButton.de_json(raw, bot=None)
+
+
+def colorize(
+    rows: Iterable[Sequence[InlineKeyboardButton]], tick: "int | None" = None
+) -> "list[list[InlineKeyboardButton]]":
+    """Beri warna berputar ke SEMUA tombol, berbeda warna tiap detik.
+
+    Warna dihitung dari detik saat keyboard dibuat, jadi membuka layar yang
+    sama pada detik berbeda memberi kombinasi warna lain.
+    """
+
+    moment = int(time.time()) if tick is None else int(tick)
+    painted: "list[list[InlineKeyboardButton]]" = []
+    index = 0
+    for row in rows:
+        line: "list[InlineKeyboardButton]" = []
+        for button in row:
+            line.append(_paint(button, COLOR_CYCLE[(moment + index) % len(COLOR_CYCLE)]))
+            index += 1
+        painted.append(line)
+    return painted
+
+
 def kb(rows: Iterable[Sequence[InlineKeyboardButton]]) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([list(row) for row in rows if row])
+    return InlineKeyboardMarkup(colorize([list(row) for row in rows if row]))
 
 
 def _grid(buttons: Sequence[InlineKeyboardButton], per_row: int = 2) -> list[list[InlineKeyboardButton]]:
@@ -602,6 +631,16 @@ def search_results(results: Sequence[Mapping[str, Any]], page: int, pages: int) 
     return kb(rows)
 
 
+def _short_label(name: Any, limit: int = 24) -> str:
+    """Rapikan label kategori: spasi di dalam kurung dibuang, teks dipotong."""
+
+    text = " ".join(str(name or "").split())
+    text = text.replace("[ ", "[").replace(" ]", "]")
+    if len(text) > limit:
+        text = text[: limit - 1].rstrip() + "…"
+    return text or "Layanan"
+
+
 def _platform_name(name: Any, label: str) -> str:
     """Buang awalan nama platform ("TikTok - ") agar tombol lebih rapi."""
 
@@ -619,15 +658,14 @@ def platform_menu(
 ) -> InlineKeyboardMarkup:
     """Sub-kategori satu platform + akses ke seluruh layanan platform itu."""
 
-    rows = [
-        [
-            primary(
-                f"📁 {_platform_name(row['name'], label)} ({row['total']})",
-                f"c:{row['id']}:0",
-            )
-        ]
+    buttons = [
+        primary(
+            f"📁 {_short_label(_platform_name(row['name'], label))} ({row['total']})",
+            f"c:{row['id']}:0",
+        )
         for row in categories_list
     ]
+    rows = _grid(buttons, 2)
     rows.append([success(f"🗂️ Semua Layanan {label}", f"pf:{slug}:0")])
     rows.append(
         [
