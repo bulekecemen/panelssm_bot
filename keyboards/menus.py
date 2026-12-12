@@ -26,6 +26,9 @@ from utils.helpers import format_price
 # Bot API 9.4+: warna tombol hanya boleh salah satu dari tiga gaya ini.
 BUTTON_STYLES = {"success", "primary", "danger"}
 
+# Emoji kustom untuk tombol Panduan (bantuan). Telegram menampilkannya sebelum teks.
+HELP_ICON_EMOJI_ID = "5314504236132747481"
+
 # Platform yang selalu tampil paling atas di daftar layanan, sesuai urutan ini.
 PLATFORM_BUTTONS: "tuple[tuple[str, str, str], ...]" = (
     ("📸 Instagram", "ig", "m:ig"),
@@ -85,13 +88,24 @@ def _clip_callback(data: str, limit: int = 64) -> str:
     return raw.decode("utf-8", "ignore")
 
 
-def btn(text: str, data: str, style: str | None = None) -> InlineKeyboardButton:
-    """Tombol callback; ``style`` = success (hijau), primary (biru), danger (merah)."""
+def btn(
+    text: str, data: str, style: str | None = None, icon: str | None = None
+) -> InlineKeyboardButton:
+    """Tombol callback; ``style`` = success (hijau), primary (biru), danger (merah).
 
-    kwargs: dict[str, Any] = {}
+    ``icon`` = ID emoji kustom yang tampil sebelum teks tombol.
+    """
+
+    extra: dict[str, Any] = {}
     if style in BUTTON_STYLES:
-        # PTB 21.6 belum punya parameter ``style``; api_kwargs ikut dikirim apa adanya.
-        kwargs["api_kwargs"] = {"style": style}
+        extra["style"] = style
+    if icon:
+        extra["icon_custom_emoji_id"] = str(icon)
+    kwargs: dict[str, Any] = {}
+    if extra:
+        # PTB 21.6 belum punya parameter ``style``/``icon_custom_emoji_id``;
+        # api_kwargs ikut dikirim apa adanya ke Bot API.
+        kwargs["api_kwargs"] = extra
     return InlineKeyboardButton(
         _clip_button_text(text), callback_data=_clip_callback(data), **kwargs
     )
@@ -181,7 +195,7 @@ def main_menu(is_admin_user: bool = False) -> InlineKeyboardMarkup:
             primary("⭐ Favorit", "m:fav"),
             primary("🧾 Riwayat", "m:hist"),
         ],
-        [primary("📖 Panduan", "m:guide")],
+        [btn("Panduan", "m:guide", style="primary", icon=HELP_ICON_EMOJI_ID)],
         [
             neutral("ℹ️ Info Bot", "m:info"),
             neutral("📞 Hubungi Admin", "m:contact"),
