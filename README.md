@@ -1379,7 +1379,8 @@ status palsu.
 | Warna tombol | Semua tombol (pengguna, admin, nokos, struk) berputar `primary` → `success` → `danger`, dihitung dari detik saat layar dibuat |
 | Label kategori | Spasi di dalam `[ ]` dibuang dan nama dipotong rapi, 2 tombol per baris agar tidak terlalu panjang |
 | Navigasi | Layar baru **mengedit pesan lama** (`edit_text`/`edit_media`); kirim + hapus hanya bila pesan lama tidak bisa diedit |
-| Sambutan `/start` | Satu status singkat `bot sedang menampilkan menu`, lalu menu utama; status dihapus setelah menu terkirim |
+| Sambutan `/start` | Satu pesan loading ber-quote (`✉️ ᴮᵉᵉᵖ..! ᵒⁿᵉ ᵐᵉˢˢᵃᵍᵉˎˊ˗` + `𝐍𝐨𝐰 𝐥𝐨𝐚𝐝𝐢𝐧𝐠. . .` + bar `0%` → `100%`), lalu menu utama; status dihapus setelah menu terkirim |
+| Bar loading | Setiap pesan loading dibungkus `<blockquote>`; bar naik 0% → 20% → 60% → 80% → 90% → 100% tiap 0,35 detik (`helpers.loading`) dan berhenti saat menu siap atau pesan dihapus |
 | Status memuat | Teks bertahap di pesan yang sama saat aksi lambat: `⏳ Memeriksa pesanan…` → `📝 Membuat invoice…` → `💳 Menyiapkan pembayaran…`, juga saat cek status dan cek pembayaran otomatis |
 | Favorit | Tombol **⭐ Simpan Favorit** / **💔 Hapus Favorit** di detail layanan dan daftar **⭐ Favorit** di menu utama (disimpan per akun Telegram) |
 | Indikator proses | `sendChatAction` (typing) sebelum memuat katalog, riwayat, detail pesanan, dan kartu pembayaran |
@@ -1541,9 +1542,9 @@ ANIM_CELEBRATION_STICKER=
   berarti kode diunggah manual tanpa `.git` (isi `GIT_COMMIT` untuk mengatasinya).
 - Semua angka dari database (`services/info.py`); tidak ada angka statis.
 - Tombol **🔄 REFRESH INFORMASI** mengambil data baru di pesan yang sama.
-- Data dimuat dengan pesan sementara `⏳ Mohon tunggu...` (`helpers.loading`)
-  yang **diedit menjadi menu akhir** (`helpers.finish_loading`). Bila gagal,
-  pesan itu menjadi pemberitahuan error dengan tombol coba lagi.
+- Data dimuat dengan pesan loading ber-quote (`helpers.loading`) yang
+  **diedit menjadi menu akhir** (`helpers.finish_loading`). Bila gagal, pesan
+  itu menjadi pemberitahuan error dengan tombol coba lagi.
 
 ### 25.4 Wajib join Channel Store & Testimoni
 

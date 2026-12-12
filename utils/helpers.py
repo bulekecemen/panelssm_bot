@@ -329,11 +329,94 @@ async def temp(
         return None
 
 
-LOADING_TEXT = "⏳ Mohon tunggu...\nSedang menyiapkan menu untuk Anda."
+# Tampilan pesan loading: satu blok quote dengan bar kemajuan yang berputar.
+LOADING_TITLE = "✉️ ᴮᵉᵉᵖ..! ᵒⁿᵉ ᵐᵉˢˢᵃᵍᵉˎˊ˗"
+LOADING_SUBTITLE = "𝐍𝐨𝐰 𝐥𝐨𝐚𝐝𝐢𝐧𝐠. . .\n\n⋘ 𝑃𝑙𝑒𝑎𝑠𝑒 𝑤𝑎𝑖𝑡... ⋙"
+LOADING_BARS: "tuple[tuple[int, str], ...]" = (
+    (0, "□□□□□"),
+    (20, "■□□□□"),
+    (60, "■■■□□"),
+    (80, "■■■■□"),
+    (90, "■■■■□"),
+    (100, "■■■■■"),
+)
+# Jeda antar langkah bar loading (detik).
+LOADING_STEP_SECONDS = 0.35
 
 
-async def loading(update, text: str = LOADING_TEXT) -> Any:
-    """Kirim pesan sementara sebelum menu dimuat.
+def loading_text(step: int = 0) -> str:
+    """Teks loading ber-quote untuk satu langkah bar kemajuan."""
+
+    index = max(0, min(int(step), len(LOADING_BARS) - 1))
+    percent, bar = LOADING_BARS[index]
+    return (
+        "<blockquote>"
+        f"{LOADING_TITLE}\n\n{LOADING_SUBTITLE}\n\n{bar}{percent}%"
+        "</blockquote>"
+    )
+
+
+LOADING_TEXT = loading_text()
+
+# Animasi bar loading yang sedang berjalan, per pesan (chat_id, message_id).
+_LOADING_TASKS: "dict[tuple[int, int], asyncio.Task]" = {}
+
+
+def _loading_key(message: Any) -> "tuple[int, int] | None":
+    chat = getattr(message, "chat", None)
+    chat_id = getattr(chat, "id", None)
+    message_id = getattr(message, "message_id", None)
+    if not chat_id or not message_id:
+        return None
+    return (int(chat_id), int(message_id))
+
+
+async def _animate_loading(message: Any, key: "tuple[int, int]") -> None:
+    """Putar bar loading sampai 100% atau sampai pesan diganti jadi menu."""
+
+    try:
+        for step in range(1, len(LOADING_BARS)):
+            await asyncio.sleep(LOADING_STEP_SECONDS)
+            await message.edit_text(
+                loading_text(step),
+                parse_mode=ParseMode.HTML,
+                disable_web_page_preview=True,
+            )
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 - pesan bisa sudah diganti atau dihapus
+        logger.debug("Animasi bar loading berhenti.", exc_info=True)
+    finally:
+        if _LOADING_TASKS.get(key) is asyncio.current_task():
+            _LOADING_TASKS.pop(key, None)
+
+
+def _start_loading_animation(message: Any) -> None:
+    key = _loading_key(message)
+    if key is None:
+        return
+    try:
+        task = asyncio.create_task(_animate_loading(message, key))
+    except RuntimeError:  # tidak ada event loop berjalan
+        return
+    _LOADING_TASKS[key] = task
+
+
+async def stop_loading(placeholder: Any) -> None:
+    """Hentikan animasi bar loading sebelum pesan diganti atau dihapus."""
+
+    key = _loading_key(placeholder)
+    if key is None:
+        return
+    task = _LOADING_TASKS.pop(key, None)
+    if task is None or task.done():
+        return
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
+async def loading(update, text: "str | None" = None) -> Any:
+    """Kirim pesan loading ber-quote, lalu putar bar kemajuannya.
 
     Kembalikan pesan itu agar bisa diubah menjadi menu akhir dengan
     :func:`finish_loading`. Bila gagal dikirim, kembalikan ``None`` dan menu
@@ -344,10 +427,16 @@ async def loading(update, text: str = LOADING_TEXT) -> Any:
     if message is None:
         return None
     try:
-        return await message.reply_text(text)
+        sent = await message.reply_text(
+            LOADING_TEXT if text is None else text,
+            parse_mode=ParseMode.HTML,
+            disable_web_page_preview=True,
+        )
     except Exception:  # noqa: BLE001 - pesan sementara hanya pemanis
         logger.debug("Gagal mengirim pesan sementara.", exc_info=True)
         return None
+    _start_loading_animation(sent)
+    return sent
 
 
 async def finish_loading(
@@ -365,6 +454,7 @@ async def finish_loading(
 
     if placeholder is None:
         return False
+    await stop_loading(placeholder)
     try:
         await placeholder.edit_text(
             text,

@@ -3737,10 +3737,20 @@ async def run() -> None:
         user_src = (ROOT / "handlers" / "user.py").read_text(encoding="utf-8")
         check(
             "START_LOADING_TEXT" in start_src
-            and 'START_LOADING_TEXT = "bot sedang menampilkan menu"' in user_src
+            and "START_LOADING_TEXT = helpers.LOADING_TEXT" in user_src
+            and "helpers.loading(update, START_LOADING_TEXT)" in start_src
+            and "<blockquote>" in helpers.LOADING_TEXT
+            and "𝐍𝐨𝐰 𝐥𝐨𝐚𝐝𝐢𝐧𝐠. . ." in helpers.LOADING_TEXT
             and "Memuat katalog" not in main_src
             and "placeholder" in main_src,
-            "sambutan /start memakai satu status singkat di pesan yang sama",
+            "sambutan /start memakai satu status loading ber-quote di pesan yang sama",
+        )
+        check(
+            helpers.LOADING_BARS[0][0] == 0
+            and helpers.LOADING_BARS[-1][0] == 100
+            and "■■■□□60%" in helpers.loading_text(2)
+            and helpers.loading_text(99).endswith("■■■■■100%</blockquote>"),
+            "bar loading ber-quote naik 0% sampai 100%",
         )
         check(
             "_main_failed" in main_src

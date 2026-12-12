@@ -218,9 +218,8 @@ def _main_text(
     return "\n".join(lines)
 
 
-# Status singkat setelah /start, sebelum menu utama tampil. Ditulis apa adanya
-# seperti bot contoh: satu baris kecil tanpa format.
-START_LOADING_TEXT = "bot sedang menampilkan menu"
+# Status loading ber-quote yang tampil setelah /start, sebelum menu utama.
+START_LOADING_TEXT = helpers.LOADING_TEXT
 
 RICH_BANNER_TAG = '<img src="tg://photo?id=banner"/>'
 
@@ -526,7 +525,7 @@ async def _show_bot_info(
 ) -> None:
     """Menu Info Bot: tabel dua kolom dari data database.
 
-    Pesan sementara ``⏳ Mohon tunggu...`` ditampilkan lebih dulu, lalu diedit
+    Pesan sementara loading ber-quote ditampilkan lebih dulu, lalu diedit
     menjadi menu akhir. Bila data gagal dimuat, pesan itu menjadi pemberitahuan
     error dengan tombol coba lagi, jadi tidak ada pesan loading tertinggal.
     """
@@ -817,8 +816,8 @@ async def show_main(
 ) -> None:
     """Tampilkan menu utama.
 
-    ``placeholder`` = pesan ``bot sedang menampilkan menu`` dari /start. Pesan
-    itu dihapus setelah menu akhir terkirim, jadi chat tidak dipenuhi status.
+    ``placeholder`` = pesan loading ber-quote dari /start. Pesan itu dihapus
+    setelah menu akhir terkirim, jadi chat tidak dipenuhi status.
     Bila data gagal dimuat, pengguna mendapat tombol **Coba Lagi**.
     """
 
@@ -894,7 +893,9 @@ async def show_main(
         return
 
     if placeholder is not None:
-        # Status tetap satu baris sampai menu siap, seperti bot contoh.
+        # Bar loading berhenti sebelum status lama dihapus.
+        await helpers.stop_loading(placeholder)
+        # Status tetap satu pesan sampai menu siap, seperti bot contoh.
         chat = update.effective_chat or getattr(placeholder, "chat", None)
         chat_id = getattr(chat, "id", None)
         if chat_id and await _send_rich(
@@ -955,15 +956,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             "🚫 Akun kamu diblokir. Hubungi admin untuk informasi lebih lanjut."
         )
         return
-    # Pesan loading tampil dulu, lalu diedit menjadi menu utama (satu pesan).
-    placeholder = None
-    if update.effective_message is not None:
-        try:
-            placeholder = await update.effective_message.reply_text(
-                START_LOADING_TEXT
-            )
-        except Exception:  # noqa: BLE001 - menu tetap tampil tanpa pesan loading
-            logger.debug("Gagal mengirim pesan loading /start.", exc_info=True)
+    # Pesan loading ber-quote tampil dulu, lalu diganti menu utama (satu pesan).
+    placeholder = await helpers.loading(update, START_LOADING_TEXT)
     # Animasi sambutan dikirim di latar belakang agar menu tidak tertunda.
     try:
         settings = await db.get_settings()
