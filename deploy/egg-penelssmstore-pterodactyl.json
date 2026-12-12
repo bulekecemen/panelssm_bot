@@ -302,7 +302,7 @@
         },
         {
             "name": "Path Webhook",
-            "description": "Alamat path setelah domain. Bawaan: webhook (menjadi https://domain/webhook).",
+            "description": "Alamat path setelah domain. Bawaan: webhook (menjadi https://domain/webhook). Panduan memakai telegram/webhook sebagai contoh.",
             "env_variable": "WEBHOOK_PATH",
             "default_value": "webhook",
             "user_viewable": true,

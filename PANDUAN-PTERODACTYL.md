@@ -493,6 +493,8 @@ Webhook berarti Telegram mengirim pesan ke URL bot Anda, bukan bot yang bertanya
 - `WEBHOOK_URL` terisi → webhook.
 
 Webhook butuh 3 hal: port yang bisa diakses dari internet, domain, dan HTTPS.
+Panduan lengkap dari DNS sampai systemd ada di **PANDUAN-WEBHOOK.md**;
+contoh konfigurasi nginx ada di `deploy/nginx-telegram-webhook.conf`.
 
 ### Langkah 1 — Buka port di server bot
 
@@ -535,10 +537,15 @@ Arahkan A record `bot.domainanda.com` ke IP VPS lebih dulu.
 |---|---|
 | Mode Webhook | `https://bot.domainanda.com` |
 | Port Webhook | `8443` |
-| Path Webhook | `webhook` |
+| Path Webhook | `telegram/webhook` |
 | Secret Webhook | hasil `openssl rand -hex 32` |
 
-Restart server. Console akan menampilkan `Memulai webhook Telegram di https://bot.domainanda.com…`.
+`Mode Webhook` boleh URL dasar (`https://bot.domainanda.com`) atau URL penuh
+(`https://bot.domainanda.com/telegram/webhook`). Bot membuang path webhook dari
+URL agar tidak menjadi ganda.
+
+Restart server. Console akan menampilkan
+`Memulai webhook Telegram di https://bot.domainanda.com/telegram/webhook…`.
 
 ### Langkah 4 — Cek
 
@@ -546,7 +553,8 @@ Restart server. Console akan menampilkan `Memulai webhook Telegram di https://bo
 curl -s "https://api.telegram.org/bot<TOKEN>/getWebhookInfo"
 ```
 
-Hasil yang benar: `"url": "https://bot.domainanda.com/webhook"` dan `"last_error_message"` tidak ada.
+Hasil yang benar: `"url": "https://bot.domainanda.com/telegram/webhook"` dan
+`"last_error_message"` tidak ada.
 
 ### Kembali ke polling
 

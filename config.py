@@ -7,6 +7,7 @@ melainkan dibaca dari file .env di root proyek.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -280,11 +281,36 @@ PAYMENT_EXPIRE_MINUTES: int = _env_int("PAYMENT_EXPIRE_MINUTES", 30)
 
 # Mode webhook (opsional). Isi WEBHOOK_URL agar bot menerima update lewat HTTPS
 # (produksi). Kosong = polling (bawaan, aman untuk Pterodactyl/Termux).
-WEBHOOK_URL: str = _clean(os.getenv("WEBHOOK_URL"))
+def _webhook_path(raw: "str | None") -> str:
+    """Path webhook tanpa garis miring di ujung; bawaan ``webhook``.
+
+    Bawaan lama dipertahankan agar instalasi yang sudah berjalan tidak putus.
+    Panduan memakai ``telegram/webhook`` sebagai contoh.
+    """
+
+    text = _clean(raw, "webhook").strip("/")
+    return text or "webhook"
+
+
+def _webhook_base(raw: "str | None", path: str) -> str:
+    """URL dasar webhook. URL penuh (termasuk path) juga diterima."""
+
+    url = _clean(raw).rstrip("/")
+    suffix = f"/{path.strip('/')}"
+    if url.endswith(suffix):
+        url = url[: -len(suffix)].rstrip("/")
+    return url
+
+
+WEBHOOK_PATH: str = _webhook_path(os.getenv("WEBHOOK_PATH"))
+WEBHOOK_URL: str = _webhook_base(os.getenv("WEBHOOK_URL"), WEBHOOK_PATH)
 WEBHOOK_LISTEN: str = _clean(os.getenv("WEBHOOK_LISTEN"), "0.0.0.0")
 WEBHOOK_PORT: int = _env_int("WEBHOOK_PORT", 8443)
-WEBHOOK_PATH: str = _clean(os.getenv("WEBHOOK_PATH"), "webhook")
 WEBHOOK_SECRET: str = _clean(os.getenv("WEBHOOK_SECRET"))
+# Telegram hanya menerima secret 1-256 karakter: huruf, angka, ``_``, ``-``.
+WEBHOOK_SECRET_VALID: bool = (not WEBHOOK_SECRET) or bool(
+    re.fullmatch(r"[A-Za-z0-9_-]{1,256}", WEBHOOK_SECRET)
+)
 
 # Webhook pembayaran generik: gateway apa pun mengirim POST ke
 # /webhook/pay/<provider> dengan header X-Signature = sha256=HMAC(body).

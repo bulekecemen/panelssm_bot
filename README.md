@@ -329,6 +329,27 @@ Service memakai `Restart=always`, sehingga bot otomatis hidup lagi setelah crash
 
 > Jangan menjalankan dua instance dengan token yang sama — Telegram akan menolak dengan error `Conflict: terminated by other getUpdates`.
 
+### 6.3 Mode webhook Telegram (opsional)
+
+Bot memakai long polling secara bawaan. Untuk webhook, isi `WEBHOOK_URL` di
+`.env`, pasang nginx + HTTPS, lalu restart bot:
+
+```env
+WEBHOOK_URL=https://bot.domainanda.com
+WEBHOOK_PATH=telegram/webhook
+WEBHOOK_LISTEN=127.0.0.1
+WEBHOOK_PORT=8443
+WEBHOOK_SECRET=hasil-openssl-rand-hex-32
+```
+
+`WEBHOOK_URL` boleh URL dasar atau URL penuh; path webhook ganda dibuang
+otomatis. Panduan lengkap dari DNS, Cloudflare, Certbot, nginx, sampai systemd
+ada di **PANDUAN-WEBHOOK.md**. Contoh konfigurasi nginx:
+`deploy/nginx-telegram-webhook.conf`.
+
+Mengosongkan `WEBHOOK_URL` dan restart akan mengembalikan bot ke polling;
+webhook lama dihapus otomatis.
+
 ## 7. Konfigurasi `.env`
 
 | Variabel | Wajib | Default | Keterangan |

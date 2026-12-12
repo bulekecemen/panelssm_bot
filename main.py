@@ -27,6 +27,9 @@ from config import (
     BASE_DIR,
     BOT_NAME,
     BOT_TOKEN,
+    WEBHOOK_PATH,
+    WEBHOOK_SECRET,
+    WEBHOOK_SECRET_VALID,
     WEBHOOK_URL,
     ensure_directories,
     version_text,
@@ -83,6 +86,24 @@ async def post_init(application: Application) -> None:
         except Exception:  # noqa: BLE001 - offline bukan alasan berhenti
             logger.warning(
                 "Gagal menghapus webhook lama sebelum polling.", exc_info=True
+            )
+
+    if WEBHOOK_URL:
+        # URL penuh (mis. https://bot.domain/telegram/webhook) juga diterima:
+        # config.py sudah membuang path webhook dari WEBHOOK_URL.
+        logger.info(
+            "URL webhook Telegram: %s",
+            f"{WEBHOOK_URL.rstrip('/')}/{WEBHOOK_PATH.lstrip('/')}",
+        )
+        if not WEBHOOK_SECRET:
+            logger.warning(
+                "WEBHOOK_SECRET kosong: endpoint webhook Telegram tidak dijaga "
+                "secret. Isi secret acak di .env lalu restart."
+            )
+        elif not WEBHOOK_SECRET_VALID:
+            logger.error(
+                "WEBHOOK_SECRET ditolak Telegram: hanya huruf, angka, _ dan - "
+                "(1-256 karakter). Perbaiki lalu restart."
             )
 
     settings = await db.get_settings()
@@ -338,8 +359,6 @@ def main() -> None:
         PAY_WEBHOOK_PORT,
         WEBHOOK_LISTEN,
         WEBHOOK_PORT,
-        WEBHOOK_PATH,
-        WEBHOOK_SECRET,
     )
 
     if PAY_WEBHOOK_ENABLED:
@@ -350,7 +369,11 @@ def main() -> None:
         )
 
     if WEBHOOK_URL:
-        logger.info("Memulai webhook Telegram di %s…", WEBHOOK_URL)
+        logger.info(
+            "Memulai webhook Telegram di %s (port %s)…",
+            f"{WEBHOOK_URL.rstrip('/')}/{WEBHOOK_PATH.lstrip('/')}",
+            WEBHOOK_PORT,
+        )
         application.run_webhook(
             listen=WEBHOOK_LISTEN,
             port=WEBHOOK_PORT,
