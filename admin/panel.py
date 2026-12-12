@@ -1817,6 +1817,45 @@ async def _show_receipt_backfill(
 
 
 # ------------------------------------------------------------------- router
+# Bentuk data callback tombol halaman (⬅️/➡️) yang benar-benar ada di panel.
+# Data lain dengan angka di dalamnya, misalnya <code>adm:nks:d:12</code>,
+# adalah ID pesanan, bukan halaman, jadi tetap memutar animasi loading.
+PAGE_CALLBACKS: "dict[str, tuple[int, ...]]" = {
+    "cats": (0,),
+    "orders": (1,),
+    "prov": (0,),
+    "pm": (0,),
+    "svc": (0,),
+    "users": (0,),
+    "nks": (0,),
+}
+PAGE_ARG_COUNTS: "dict[str, tuple[int, ...]]" = {
+    "orders": (2,),
+    "svc": (1, 2),
+}
+
+
+def _is_page_button(section: str, args: "list[str]") -> bool:
+    """True bila callback ini tombol halaman, bukan layar lain.
+
+    Hanya data yang bentuknya sama dengan tombol halaman panel admin yang
+    dianggap halaman, jadi ID pesanan tidak ikut dilewati animasinya.
+    """
+
+    positions = PAGE_CALLBACKS.get(section)
+    if not positions:
+        return False
+    counts = PAGE_ARG_COUNTS.get(section, (1,))
+    if len(args) not in counts:
+        return False
+    for position in positions:
+        if len(args) <= position or not args[position].isdigit():
+            return False
+        if int(args[position]) > 0:
+            return True
+    return False
+
+
 async def cb_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     if not is_admin(update.effective_user.id if update.effective_user else None):
@@ -1832,11 +1871,7 @@ async def cb_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     # Animasi loading hanya saat pindah layar. Tombol halaman tidak memutar
     # animasi supaya tombol kecil tetap terasa cepat.
-    paged = section in ("svc", "cats", "orders", "prov", "pm", "users", "nks")
-    same_screen = bool(
-        paged and args and args[0].isdigit() and int(args[0]) > 0
-    )
-    if not same_screen:
+    if not _is_page_button(section, args):
         try:
             settings = await get_db(context).get_settings()
             await animations_service.loading(
