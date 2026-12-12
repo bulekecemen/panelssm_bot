@@ -2799,7 +2799,9 @@ async def cb_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     action = query.data.split(":", 1)[1] if ":" in query.data else ""
 
     # Animasi loading untuk semua menu. Menu utama sudah memutarnya sendiri.
-    if action != "home":
+    # Tombol jumlah ➖/➕ hanya mengubah angka di layar yang sama, jadi dilewati
+    # supaya terasa cepat.
+    if action != "home" and action not in ("qty_minus", "qty_plus", "qty_cur"):
         try:
             settings = await db.get_settings()
             await animations.loading(

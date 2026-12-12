@@ -1348,11 +1348,21 @@ async def cb_nokos(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = await upsert_user(db, update.effective_user)
     settings = await db.get_settings()
 
-    # Animasi loading saat berpindah layar, sama seperti menu utama.
-    try:
-        await animations.loading(context.bot, int(update.effective_user.id), settings)
-    except Exception:  # noqa: BLE001 - animasi tidak boleh memblokir menu
-        logger.debug("Animasi loading nokos gagal.", exc_info=True)
+    parts = query.data.split(":")
+    action = parts[1] if len(parts) > 1 else "home"
+    page = parts[2] if len(parts) > 2 and parts[2].isdigit() else ""
+    # Animasi loading hanya saat pindah layar. Tombol halaman tidak memutar
+    # animasi supaya tombol kecil tetap terasa cepat.
+    same_screen = action == "cp" or (
+        action in ("pp", "hist") and page and int(page) > 0
+    )
+    if not same_screen:
+        try:
+            await animations.loading(
+                context.bot, int(update.effective_user.id), settings
+            )
+        except Exception:  # noqa: BLE001 - animasi tidak boleh memblokir menu
+            logger.debug("Animasi loading nokos gagal.", exc_info=True)
 
     if _is_blocked(user):
         await _render(
@@ -1378,9 +1388,6 @@ async def cb_nokos(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             nokos_kb.back_home("🏠 Menu Utama", "m:home"),
         )
         return
-
-    parts = query.data.split(":")
-    action = parts[1] if len(parts) > 1 else "home"
 
     if action == "home":
         context.user_data.pop("nokos", None)

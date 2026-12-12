@@ -1826,18 +1826,24 @@ async def cb_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     context.user_data.pop("admin_input", None)
     context.user_data.pop("state", None)
 
-    # Animasi loading untuk semua layar admin, sama seperti menu pengguna.
-    try:
-        settings = await get_db(context).get_settings()
-        await animations_service.loading(
-            context.bot, int(update.effective_user.id), settings
-        )
-    except Exception:  # noqa: BLE001 - animasi tidak boleh memblokir panel
-        logger.debug("Animasi loading admin gagal.", exc_info=True)
-
     parts = query.data.split(":")
     section = parts[1] if len(parts) > 1 else "home"
     args = parts[2:]
+
+    # Animasi loading hanya saat pindah layar. Tombol halaman tidak memutar
+    # animasi supaya tombol kecil tetap terasa cepat.
+    paged = section in ("svc", "cats", "orders", "prov", "pm", "users", "nks")
+    same_screen = bool(
+        paged and args and args[0].isdigit() and int(args[0]) > 0
+    )
+    if not same_screen:
+        try:
+            settings = await get_db(context).get_settings()
+            await animations_service.loading(
+                context.bot, int(update.effective_user.id), settings
+            )
+        except Exception:  # noqa: BLE001 - animasi tidak boleh memblokir panel
+            logger.debug("Animasi loading admin gagal.", exc_info=True)
     try:
         await _route(update, context, section, args)
     except Exception:  # noqa: BLE001 - satu aksi gagal tidak mematikan bot

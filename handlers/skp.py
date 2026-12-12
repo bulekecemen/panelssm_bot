@@ -498,14 +498,20 @@ async def cb_skp(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     parts = str(query.data or "").split(":")
     action = parts[1] if len(parts) > 1 else "home"
     args = parts[2:]
-    # Animasi loading saat berpindah layar, sama seperti menu utama.
-    try:
-        settings = await _db(context).get_settings()
-        await animations.loading(
-            context.bot, int(update.effective_user.id), settings
-        )
-    except Exception:  # noqa: BLE001 - animasi tidak boleh memblokir menu
-        logger.debug("Animasi loading Shopee gagal.", exc_info=True)
+    page = args[1] if len(args) > 1 and args[1].isdigit() else ""
+    # Animasi loading hanya saat pindah layar. Tombol halaman dan tombol kecil
+    # (Cek ID) tidak memutar animasi supaya terasa cepat.
+    same_screen = action == "chk" or (
+        action in ("c", "p") and page and int(page) > 0
+    )
+    if not same_screen:
+        try:
+            settings = await _db(context).get_settings()
+            await animations.loading(
+                context.bot, int(update.effective_user.id), settings
+            )
+        except Exception:  # noqa: BLE001 - animasi tidak boleh memblokir menu
+            logger.debug("Animasi loading Shopee gagal.", exc_info=True)
     try:
         if action == "home":
             await helpers.safe_answer(query)
