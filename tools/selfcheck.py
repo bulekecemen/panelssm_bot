@@ -3731,14 +3731,16 @@ async def run() -> None:
             "animasi loading dipakai di /start saat media sambutan kosong",
         )
 
-        # /start memakai loading bertahap di satu pesan, dengan tombol Coba Lagi.
+        # /start memakai satu status singkat di satu pesan, dengan Coba Lagi.
         main_src = _handler_source(ROOT / "handlers" / "user.py", "show_main")
         failed_src = _handler_source(ROOT / "handlers" / "user.py", "_main_failed")
+        user_src = (ROOT / "handlers" / "user.py").read_text(encoding="utf-8")
         check(
-            "Menyiapkan toko" in start_src
-            and "Memuat katalog" in main_src
+            "START_LOADING_TEXT" in start_src
+            and 'START_LOADING_TEXT = "bot sedang menampilkan menu"' in user_src
+            and "Memuat katalog" not in main_src
             and "placeholder" in main_src,
-            "sambutan /start memakai loading bertahap di pesan yang sama",
+            "sambutan /start memakai satu status singkat di pesan yang sama",
         )
         check(
             "_main_failed" in main_src

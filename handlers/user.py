@@ -218,6 +218,10 @@ def _main_text(
     return "\n".join(lines)
 
 
+# Status singkat setelah /start, sebelum menu utama tampil. Ditulis apa adanya
+# seperti bot contoh: satu baris kecil tanpa format.
+START_LOADING_TEXT = "bot sedang menampilkan menu"
+
 RICH_BANNER_TAG = '<img src="tg://photo?id=banner"/>'
 
 
@@ -813,9 +817,9 @@ async def show_main(
 ) -> None:
     """Tampilkan menu utama.
 
-    ``placeholder`` = pesan ``⏳ Menyiapkan toko…`` dari /start. Pesan itu
-    diedit menjadi menu akhir, jadi chat tidak dipenuhi pesan loading. Bila
-    data gagal dimuat, pengguna mendapat tombol **Coba Lagi**.
+    ``placeholder`` = pesan ``bot sedang menampilkan menu`` dari /start. Pesan
+    itu dihapus setelah menu akhir terkirim, jadi chat tidak dipenuhi status.
+    Bila data gagal dimuat, pengguna mendapat tombol **Coba Lagi**.
     """
 
     try:
@@ -890,13 +894,7 @@ async def show_main(
         return
 
     if placeholder is not None:
-        # Tahap kedua loading, masih di pesan yang sama dengan sambutan.
-        try:
-            await placeholder.edit_text(
-                "📚 <b>Memuat katalog…</b>", parse_mode=ParseMode.HTML
-            )
-        except Exception:  # noqa: BLE001 - edit gagal, lanjut kirim hasil
-            logger.debug("Edit tahap loading gagal.", exc_info=True)
+        # Status tetap satu baris sampai menu siap, seperti bot contoh.
         chat = update.effective_chat or getattr(placeholder, "chat", None)
         chat_id = getattr(chat, "id", None)
         if chat_id and await _send_rich(
@@ -962,7 +960,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.effective_message is not None:
         try:
             placeholder = await update.effective_message.reply_text(
-                "⏳ <b>Menyiapkan toko…</b>", parse_mode=ParseMode.HTML
+                START_LOADING_TEXT
             )
         except Exception:  # noqa: BLE001 - menu tetap tampil tanpa pesan loading
             logger.debug("Gagal mengirim pesan loading /start.", exc_info=True)

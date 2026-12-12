@@ -1378,7 +1378,7 @@ status palsu.
 | Nokos | Negara & produk 3 kolom, 9 per halaman, tombol **Lainnya** dan **🏠 Menu** |
 | Warna tombol | Bergantian `primary` → `success` → `danger`, dihitung dari detik saat layar dibuat |
 | Navigasi | Layar baru **mengedit pesan lama** (`edit_text`/`edit_media`); kirim + hapus hanya bila pesan lama tidak bisa diedit |
-| Sambutan `/start` | `⏳ Menyiapkan toko...` → `📚 Memuat katalog...` → menu utama di pesan yang sama |
+| Sambutan `/start` | Satu status singkat `bot sedang menampilkan menu`, lalu menu utama; status dihapus setelah menu terkirim |
 | Status memuat | Teks bertahap di pesan yang sama saat aksi lambat: `⏳ Memeriksa pesanan…` → `📝 Membuat invoice…` → `💳 Menyiapkan pembayaran…`, juga saat cek status dan cek pembayaran otomatis |
 | Favorit | Tombol **⭐ Simpan Favorit** / **💔 Hapus Favorit** di detail layanan dan daftar **⭐ Favorit** di menu utama (disimpan per akun Telegram) |
 | Indikator proses | `sendChatAction` (typing) sebelum memuat katalog, riwayat, detail pesanan, dan kartu pembayaran |
