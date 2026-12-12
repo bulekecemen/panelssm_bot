@@ -1720,3 +1720,84 @@ Atur di **Menu Admin → Pengaturan Bot**:
    Tekan sekali lagi → ditolak ("sudah dibayar").
 6. Salin `data/bot.db` lama (sebelum fitur ini) ke folder `data/`, jalankan
    bot → migrasi menambah kolom `balance`/`lang` dan tabel baru tanpa error.
+
+## 27. Pengendali Laju Telegram (anti `Flood control exceeded`)
+
+Gejala di panel Pterodactyl:
+
+```
+telegram.error.RetryAfter: Flood control exceeded. Retry in 85 seconds
+```
+
+Penyebabnya: bot mengirim layar, notifikasi, dan struk dari banyak jalur
+(handler, service, scheduler) tanpa satu pengendali terpusat. Ketukan tombol
+beruntun membuat puluhan permintaan sekaligus, Telegram membalas HTTP 429,
+lalu error itu naik ke handler sehingga pengguna melihat "Error bot".
+
+Perbaikan:
+
+- `utils/telegram_request.py` membungkus lapisan HTTP python-telegram-bot
+  (`ThrottledRequest`). Semua metode — kirim pesan, edit pesan, foto, struk,
+  notifikasi — otomatis memakai aturan yang sama.
+- Maksimal 20 permintaan/detik secara global, dan satu chat dijeda 0,3 detik
+  antar kiriman. Layar menu tetap memakai jeda 1,05 detik di
+  `utils/throttle.py`.
+- Saat Telegram membalas 429, SEMUA permintaan ditahan sampai waktu yang
+  diberikan Telegram lewat, lalu permintaan yang ditolak dicoba ulang maksimal
+  2 kali. Retry tidak pernah dilakukan sebelum waktunya.
+- Bila Telegram meminta tunggu lebih dari 120 detik, permintaan dilempar dan
+  error handler mencatatnya sebagai peringatan. Pengguna dan admin TIDAK
+  dikirimi pesan error untuk kasus ini.
+- Retry hanya untuk `RetryAfter`. Error lain (pesan tidak berubah, pesan sudah
+  dihapus, jaringan) tidak diulang supaya tidak ada pesan ganda.
+- Log memuat nama metode, chat, dan lama tunggu. Token bot tidak pernah
+  dicatat.
+
+## 28. Deposit Saldo Manual
+
+Alur: pengguna memilih nominal → transfer ke rekening owner → mengirim foto
+bukti → admin menyetujui → saldo bertambah tepat satu kali.
+
+- Tabel baru `deposits` (kode unik `DEP…`, nominal, status, bukti, admin,
+  waktu). Tabel dibuat otomatis saat bot start, termasuk pada database lama.
+- `balance_logs` mendapat kolom `ref` dan `kind`. Kredit deposit memakai
+  `ref = deposit:<id>` dengan indeks unik, jadi satu deposit tidak bisa masuk
+  dua kali meskipun dua admin menekan Setujui bersamaan.
+- Status: `pending`, `approved`, `rejected`, `canceled`. Saldo hanya berubah
+  pada `approved`, di dalam satu transaksi database.
+- Bukti pembayaran tidak menambah saldo. Hanya admin yang boleh menyetujui.
+- Pengguna melihat riwayat deposit di layar **💳 Isi Saldo** (dari **Saldo
+  Saya**).
+- Admin menerima foto bukti + tombol **✅ Setujui / ❌ Tolak**, dan daftar
+  deposit masuk ada di **Menu Admin → 💳 Deposit Masuk**.
+- Pengguna dan admin mendapat notifikasi sesuai bahasa pengguna.
+
+Pengaturan owner (**Menu Admin → Pengaturan Bot**):
+
+- `deposit_manual_enabled` — `1` aktif, `0` mati (bawaan mati).
+- `deposit_min` dan `deposit_max` — batas nominal rupiah.
+- `deposit_instructions` — instruksi transfer manual. Boleh memakai `{code}`.
+  Kosongkan dengan `-` untuk memakai data **Rekening Transfer**.
+
+### 28.1 Uji manual
+
+1. Admin → Pengaturan Bot → **💳 Deposit Manual** → kirim `1`.
+2. Menu → 💰 Saldo Saya → 💳 Isi Saldo → pilih nominal → transfer sesuai
+   instruksi → tekan **📤 Kirim Bukti Pembayaran** → kirim foto.
+3. Pastikan saldo pengguna **belum** bertambah.
+4. Admin → 💳 Deposit Masuk → pilih deposit → **✅ Setujui** → saldo
+   bertambah satu kali dan pengguna menerima pesan.
+5. Tekan Setujui lagi (atau minta admin lain) → ditolak, saldo tidak berubah.
+6. Tolak deposit lain → saldo tidak berubah dan pengguna diberi tahu.
+
+### 28.2 Uji otomatis
+
+```
+PYTHONPATH=. .venv/bin/python tools/test_deposits.py
+```
+
+Menguji: deposit pending tidak menambah saldo, approve mengkredit sekali,
+approve ganda ditolak, dua approve bersamaan hanya satu kredit, deposit batal
+tidak bisa disetujui, `ref` ledger ganda ditolak, nominal tidak sah, 26 kunci
+terjemahan deposit lengkap 4 bahasa, dan pengendali laju menghormati jeda
+global.

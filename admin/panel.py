@@ -110,6 +110,17 @@ SETTING_HINTS = {
         "Kirim URL https halaman Mini App (contoh: https://domain.com/miniapp). "
         "Tombol Mini App muncul di menu utama. Kirim - untuk mematikan."
     ),
+    "deposit_manual_enabled": (
+        "Kirim 1 untuk mengaktifkan deposit manual pengguna, atau 0 untuk "
+        "mematikan. Saldo hanya masuk setelah admin menyetujui bukti."
+    ),
+    "deposit_min": "Kirim nominal deposit terkecil dalam rupiah (contoh: 10000).",
+    "deposit_max": "Kirim nominal deposit terbesar dalam rupiah (contoh: 10000000).",
+    "deposit_instructions": (
+        "Kirim instruksi transfer manual (rekening/QRIS milik owner). Boleh "
+        "memakai {code} untuk kode deposit. Kirim - untuk memakai data "
+        "Rekening Transfer yang sudah diatur."
+    ),
     "force_join_enabled": (
         "Kirim 1 untuk mewajibkan bergabung ke channel sebelum membeli, "
         "atau 0 untuk mematikan syarat ini."
@@ -3712,6 +3723,37 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                     await fail("Tautan harus https://t.me/namachannel.")
                     return True
             await db.set_setting(key, value)
+        elif key == "deposit_manual_enabled":
+            if text not in ("0", "1"):
+                await fail("Kirim 1 untuk aktif atau 0 untuk mati.")
+                return True
+            await db.set_setting(key, text)
+        elif key in ("deposit_min", "deposit_max"):
+            value = validators.parse_positive_int(text, 1000, 100000000)
+            if value is None:
+                await fail("Nominal harus angka 1.000 - 100.000.000.")
+                return True
+            low = await db.int_setting("deposit_min", 10000)
+            high = await db.int_setting("deposit_max", 10000000)
+            if key == "deposit_min" and value > high:
+                await fail("Nominal minimum tidak boleh di atas maksimum.")
+                return True
+            if key == "deposit_max" and value < low:
+                await fail("Nominal maksimum tidak boleh di bawah minimum.")
+                return True
+            await db.set_setting(key, str(value))
+        elif key == "deposit_instructions":
+            if text.strip() == "-":
+                await db.set_setting(key, "")
+                await done(
+                    "Instruksi deposit dikosongkan (memakai data rekening).",
+                    admin_kb.back_admin("adm:set", "⬅️ Pengaturan"),
+                )
+                return True
+            if len(text) > 1500:
+                await fail("Instruksi maksimal 1500 karakter.")
+                return True
+            await db.set_setting(key, text)
         elif key == "mini_app_url":
             if text.strip() == "-":
                 await db.set_setting(key, "")

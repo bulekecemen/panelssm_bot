@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from telegram import InlineKeyboardMarkup, InputMediaPhoto
 from telegram.constants import ParseMode
-from telegram.error import BadRequest
+from telegram.error import BadRequest, RetryAfter
 
 from config import TIMEZONE
 from utils.throttle import wait_turn
@@ -796,6 +796,12 @@ async def _render_locked(
                 parse_mode=parse_mode,
                 disable_web_page_preview=True,
             )
+        except RetryAfter as exc:
+            # Pembatas laju global sudah menunggu. Bila Telegram minta waktu
+            # lebih lama dari batas, layar dilewati supaya handler tidak
+            # menggantung dan pengguna tidak menerima pesan error.
+            logger.warning("Layar ditunda karena batas Telegram: %s", exc)
+            return None
         except BadRequest as exc:
             logger.warning("Gagal kirim layar: %s", exc)
             return None

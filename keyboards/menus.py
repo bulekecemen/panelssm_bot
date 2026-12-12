@@ -21,7 +21,7 @@ from typing import Any, Iterable, Mapping, Sequence
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
 
 from utils import i18n
-from utils.helpers import format_price
+from utils.helpers import format_price, format_rupiah
 
 
 # Bot API 9.4+: warna tombol hanya boleh salah satu dari tiga gaya ini.
@@ -287,8 +287,76 @@ def wallet_menu(lang: str = i18n.DEFAULT_LANG) -> InlineKeyboardMarkup:
 
     return kb(
         [
-            [success(i18n.t(lang, "buy"), "m:buy")],
+            [success(i18n.t(lang, "dep_btn"), "m:dep"), primary(i18n.t(lang, "buy"), "m:buy")],
             [neutral(i18n.t(lang, "menu_home"), "m:home")],
+        ]
+    )
+
+
+def deposit_menu(
+    lang: str = i18n.DEFAULT_LANG, presets: Sequence[int] = ()
+) -> InlineKeyboardMarkup:
+    """Pilih nominal deposit manual."""
+
+    buttons = [
+        success(format_rupiah(amount), f"dep:amt:{int(amount)}") for amount in presets
+    ]
+    rows = _grid(buttons, 2)
+    rows.append([primary(i18n.t(lang, "dep_custom"), "dep:custom")])
+    rows.append([neutral(i18n.t(lang, "btn_menu"), "m:home")])
+    return kb(rows)
+
+
+def deposit_request(
+    lang: str, deposit_id: int, cancel_label: str = "❌ Batalkan Deposit"
+) -> InlineKeyboardMarkup:
+    """Tombol untuk deposit yang menunggu bukti/persetujuan."""
+
+    return kb(
+        [
+            [success(i18n.t(lang, "dep_proof_btn"), f"dep:proof:{int(deposit_id)}")],
+            [danger(cancel_label, f"dep:cancel:{int(deposit_id)}")],
+            [neutral(i18n.t(lang, "menu_home"), "m:home")],
+        ]
+    )
+
+
+def deposit_admin(deposit_id: int) -> InlineKeyboardMarkup:
+    """Tombol admin untuk menyetujui/menolak deposit."""
+
+    return kb(
+        [
+            [success("✅ Setujui", f"adep:ok:{int(deposit_id)}")],
+            [danger("❌ Tolak", f"adep:no:{int(deposit_id)}")],
+            [neutral("⬅️ Deposit Masuk", "adep:list")],
+        ]
+    )
+
+
+def deposit_admin_list(
+    deposits_list: Sequence[Mapping[str, Any]],
+) -> InlineKeyboardMarkup:
+    """Daftar deposit yang menunggu persetujuan admin."""
+
+    buttons = [
+        primary(
+            f"{row['code']} · {format_rupiah(row['amount'])}",
+            f"adep:view:{int(row['id'])}",
+        )
+        for row in deposits_list
+    ]
+    rows = _grid(buttons, 2)
+    rows.append(
+        [neutral("🔄 Muat Ulang", "adep:list"), neutral("🏠 Admin", "adm:home")]
+    )
+    return kb(rows)
+
+
+def back_admin_deposit() -> InlineKeyboardMarkup:
+    return kb(
+        [
+            [neutral("⬅️ Deposit Masuk", "adep:list")],
+            [neutral("🏠 Admin", "adm:home")],
         ]
     )
 

@@ -3121,6 +3121,10 @@ async def cb_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await _show_language(update, context, user, note=i18n.t(code, "lang_saved"))
     elif action == "bal":
         await _show_balance(update, context)
+    elif action == "dep":
+        from handlers import deposit as deposit_handlers
+
+        await deposit_handlers.show_deposit(update, context)
     elif action == "buy":
         if not await _passes_force_join(update, context):
             return

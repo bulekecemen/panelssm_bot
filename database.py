@@ -64,6 +64,24 @@ CREATE TABLE IF NOT EXISTS balance_logs (
     created_at         TEXT NOT NULL
 );
 
+-- Permintaan deposit saldo manual. Saldo baru bertambah setelah admin
+-- menyetujui (status approved) dan dicatat di balance_logs.
+CREATE TABLE IF NOT EXISTS deposits (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    code               TEXT NOT NULL UNIQUE,
+    telegram_id        INTEGER NOT NULL,
+    amount             INTEGER NOT NULL,
+    method             TEXT NOT NULL DEFAULT 'manual',
+    status             TEXT NOT NULL DEFAULT 'pending',
+    proof_file_id      TEXT,
+    proof_type         TEXT NOT NULL DEFAULT 'none',
+    note               TEXT NOT NULL DEFAULT '',
+    admin_id           INTEGER,
+    created_at         TEXT NOT NULL,
+    updated_at         TEXT NOT NULL,
+    reviewed_at        TEXT
+);
+
 -- Pendaftar notifikasi stok (kini dipakai katalog SekaliPay).
 CREATE TABLE IF NOT EXISTS stock_alerts (
     telegram_id        INTEGER NOT NULL,
@@ -622,6 +640,8 @@ CREATE INDEX IF NOT EXISTS idx_receipts_pending   ON receipts(buyer_status, chan
 CREATE INDEX IF NOT EXISTS idx_chat_logs_user     ON chat_logs(telegram_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_chat_logs_created  ON chat_logs(created_at);
 CREATE INDEX IF NOT EXISTS idx_balance_logs_user  ON balance_logs(telegram_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_deposits_user     ON deposits(telegram_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_deposits_status   ON deposits(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_stock_alerts_ref   ON stock_alerts(kind, ref_id);
 """
 
@@ -650,6 +670,12 @@ DEFAULT_SETTINGS = {
     "menu_banner": "",
     # URL https halaman Mini App (tombol WebApp di menu utama). Kosong = mati.
     "mini_app_url": "",
+    # Deposit saldo manual oleh pengguna. Saldo hanya masuk setelah admin
+    # menyetujui bukti pembayaran. Nominal dalam rupiah.
+    "deposit_manual_enabled": "0",
+    "deposit_min": "10000",
+    "deposit_max": "10000000",
+    "deposit_instructions": "",
     "nokos_enabled": "1",
     "nokos_api_key": "",
     "nokos_kurs": "16000",
@@ -781,6 +807,31 @@ class Database:
                 logger.info(
                     "Migrasi database: kolom users.%s ditambahkan.", name
                 )
+
+        # Jenis dan kunci idempotensi mutasi saldo (adjust/deposit/refund).
+        cursor = await self.conn.execute("PRAGMA table_info(balance_logs)")
+        log_columns = {row["name"] for row in await cursor.fetchall()}
+        await cursor.close()
+        for name, definition in (
+            ("ref", "TEXT"),
+            ("kind", "TEXT NOT NULL DEFAULT 'adjust'"),
+        ):
+            if name not in log_columns:
+                await self.conn.execute(
+                    f"ALTER TABLE balance_logs ADD COLUMN {name} {definition}"
+                )
+                await self.conn.commit()
+                logger.info(
+                    "Migrasi database: kolom balance_logs.%s ditambahkan.", name
+                )
+        try:
+            await self.conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_balance_logs_ref "
+                "ON balance_logs(ref) WHERE ref IS NOT NULL"
+            )
+            await self.conn.commit()
+        except Exception:  # noqa: BLE001 - indeks lama boleh gagal
+            logger.info("Indeks unik balance_logs.ref tidak dapat dibuat.")
 
         # Kunci idempotensi pembayaran online per pesanan.
         for table in ("orders", "nokos_orders"):

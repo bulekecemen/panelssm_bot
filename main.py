@@ -36,11 +36,18 @@ from config import (
 )
 from admin import admin_entry, cb_admin
 from database import open_database
-from handlers import common, nokos as nokos_handlers, skp as skp_handlers, user as user_handlers
+from handlers import (
+    common,
+    deposit as deposit_handlers,
+    nokos as nokos_handlers,
+    skp as skp_handlers,
+    user as user_handlers,
+)
 from services import chatlog, receipts as receipts_service
 from services.jobs import setup_jobs
 from utils import helpers
 from utils.logger import setup_logging
+from utils.telegram_request import ThrottledRequest
 
 logger = logging.getLogger(__name__)
 
@@ -183,6 +190,18 @@ def register_handlers(application: Application) -> None:
     )
     application.add_handler(
         CallbackQueryHandler(
+            helpers.serialized_callback(deposit_handlers.cb_deposit),
+            pattern=r"^dep:",
+        )
+    )
+    application.add_handler(
+        CallbackQueryHandler(
+            helpers.serialized_callback(deposit_handlers.cb_admin_deposit),
+            pattern=r"^adep:",
+        )
+    )
+    application.add_handler(
+        CallbackQueryHandler(
             helpers.serialized_callback(user_handlers.cb_order),
             pattern=r"^(co|pm|pmo|pmc|pkc|payproof|ck|od|h|pay|paydone|paycancel|paysaldo|pk):",
         )
@@ -205,14 +224,20 @@ def register_handlers(application: Application) -> None:
 
 
 def build_application() -> Application:
+    # Satu pengendali laju untuk SEMUA permintaan Telegram (handler, service,
+    # scheduler). Tanpa ini kiriman beruntun memicu RetryAfter/Flood control.
+    request = ThrottledRequest(
+        connection_pool_size=256,
+        connect_timeout=20,
+        read_timeout=30,
+        write_timeout=30,
+        pool_timeout=20,
+    )
     application = (
         Application.builder()
         .token(BOT_TOKEN)
+        .request(request)
         .concurrent_updates(True)
-        .connect_timeout(20)
-        .read_timeout(30)
-        .write_timeout(30)
-        .pool_timeout(20)
         .post_init(post_init)
         .post_shutdown(post_shutdown)
         .build()

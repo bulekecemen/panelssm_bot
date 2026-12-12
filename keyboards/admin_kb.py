@@ -32,6 +32,7 @@ def admin_home() -> InlineKeyboardMarkup:
                 btn("📈 Statistik", "adm:stats", style="primary"),
             ],
             [btn("💳 Verifikasi Pembayaran", "adm:pay", style="success")],
+            [btn("💳 Deposit Masuk", "adep:list", style="success")],
             [
                 btn("🧾 Daftar Pesanan", "adm:orders:all:0", style="primary"),
                 btn("📱 Pesanan Nokos", "adm:nks:0", style="primary"),
@@ -701,6 +702,32 @@ def settings_menu() -> InlineKeyboardMarkup:
                 btn(
                     "🌐 URL Mini App",
                     "adm:set:k:mini_app_url",
+                    style="primary",
+                )
+            ],
+            [
+                btn(
+                    "💳 Deposit Manual (aktif/mati)",
+                    "adm:set:k:deposit_manual_enabled",
+                    style="primary",
+                )
+            ],
+            [
+                btn(
+                    "💳 Nominal Min Deposit",
+                    "adm:set:k:deposit_min",
+                    style="primary",
+                ),
+                btn(
+                    "💳 Nominal Max Deposit",
+                    "adm:set:k:deposit_max",
+                    style="primary",
+                ),
+            ],
+            [
+                btn(
+                    "💳 Instruksi Deposit Manual",
+                    "adm:set:k:deposit_instructions",
                     style="primary",
                 )
             ],

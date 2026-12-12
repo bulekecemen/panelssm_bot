@@ -8,12 +8,17 @@ from collections import defaultdict, deque
 
 from telegram import Update
 from telegram.constants import ParseMode
-from telegram.error import NetworkError, TimedOut
+from telegram.error import NetworkError, RetryAfter, TimedOut
 from telegram.ext import ApplicationHandlerStop, ContextTypes
 
 from admin import handle_admin_photo, handle_admin_text
 from config import INBOUND_RATE_LIMIT_PER_MINUTE, SESSION_PERSIST_ENABLED, is_admin
-from handlers import nokos as nokos_handlers, skp as skp_handlers, user as user_handlers
+from handlers import (
+    deposit as deposit_handlers,
+    nokos as nokos_handlers,
+    skp as skp_handlers,
+    user as user_handlers,
+)
 from services import sessions as session_service
 from keyboards import admin_kb, menus, nokos_kb
 from services import chatlog
@@ -96,6 +101,9 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if state in ("skp_form", "skp_search"):
         if await skp_handlers.handle_text(update, context):
             return
+    if state == "dep_amount":
+        if await deposit_handlers.handle_amount_text(update, context):
+            return
     if state == "await_search":
         await user_handlers.handle_search_text(update, context)
     elif state == "await_link":
@@ -130,6 +138,9 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if pending.get("kind") in ("pm_image", "menu_banner", "anim_media"):
             if await handle_admin_photo(update, context):
                 return
+    if context.user_data.get("deposit_proof_id"):
+        if await deposit_handlers.handle_proof_photo(update, context):
+            return
     if context.user_data.get("nokos_proof_order_id"):
         if await nokos_handlers.handle_proof_photo(update, context):
             return
@@ -160,6 +171,8 @@ async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "admin_input",
         "proof_order_id",
         "nokos_proof_order_id",
+        "deposit_proof_id",
+        "dep_amount",
         "payment_method_id",
         "skp_draft",
     ):
@@ -294,6 +307,15 @@ async def save_session(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     error = context.error
+    if isinstance(error, RetryAfter):
+        # Batas laju Telegram yang masih terlalu lama untuk ditunggu handler.
+        # Bukan bug bot: jangan kirim pesan error ke pengguna maupun admin.
+        wait = getattr(getattr(error, "retry_after", None), "total_seconds", None)
+        logger.warning(
+            "Telegram masih membatasi laju: tunggu %.0f detik.",
+            wait() if wait else 0,
+        )
+        return
     if isinstance(error, _TRANSIENT_ERRORS):
         # NetworkError/TimedOut berasal dari koneksi ke Telegram (mis.
         # ``NetworkError: httpx.ReadError``), bukan kesalahan logika bot.

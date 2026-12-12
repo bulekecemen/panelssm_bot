@@ -1,0 +1,136 @@
+"""Uji sementara deposit + pengendali laju Telegram (dihapus setelah dipakai)."""
+
+import asyncio
+import os
+import tempfile
+import time
+
+from database import Database
+from services import deposits, wallet
+from utils import i18n
+from utils.helpers import utc_iso
+from utils.telegram_request import ThrottledRequest, block_for, pace
+
+FAILS = []
+
+
+def check(name, condition):
+    if condition:
+        print("OK   ", name)
+    else:
+        FAILS.append(name)
+        print("FAIL ", name)
+
+
+async def main():
+    path = os.path.join(tempfile.mkdtemp(), "test.db")
+    db = Database(path)
+    await db.connect()
+
+    # Migrasi kolom ledger ada di database baru maupun lama.
+    cols = {r["name"] for r in await db.fetchall("PRAGMA table_info(balance_logs)")}
+    check("balance_logs punya ref & kind", {"ref", "kind"} <= cols)
+    cols = {r["name"] for r in await db.fetchall("PRAGMA table_info(deposits)")}
+    check("tabel deposits lengkap", {"code", "telegram_id", "amount", "status"} <= cols)
+
+    now = utc_iso()
+    await db.execute(
+        "INSERT INTO users(telegram_id, full_name, created_at, balance, lang) "
+        "VALUES(?, ?, ?, 0, 'en')",
+        (111, "Tes", now),
+    )
+
+    dep = await deposits.create(db, 111, 50_000)
+    check("deposit baru pending", dep["status"] == "pending")
+    check("saldo belum bertambah", await wallet.balance(db, 111) == 0)
+    check("belum ada kredit ledger", (await db.scalar(
+        "SELECT COUNT(*) FROM balance_logs WHERE telegram_id = 111")) == 0)
+
+    check("bukti tersimpan", await deposits.set_proof(db, dep["id"], 111, "FILEID"))
+    check("bukti orang lain ditolak", not await deposits.set_proof(db, dep["id"], 999, "X"))
+    check("saldo tetap 0 setelah bukti", await wallet.balance(db, 111) == 0)
+
+    result = await deposits.approve(db, dep["id"], 7)
+    check("approve mengkredit sekali", bool(result) and result["balance"] == 50_000)
+    check("saldo jadi 50.000", await wallet.balance(db, 111) == 50_000)
+    check("approve kedua ditolak", await deposits.approve(db, dep["id"], 7) is None)
+    check("saldo tidak dobel", await wallet.balance(db, 111) == 50_000)
+    check("reject setelah approve ditolak", await deposits.reject(db, dep["id"], 7) is None)
+    ref = await db.scalar(
+        "SELECT COUNT(*) FROM balance_logs WHERE ref = ?", (f"deposit:{dep['id']}",)
+    )
+    check("ledger satu baris ber-ref", ref == 1)
+
+    # Dua admin menyetujui bersamaan: hanya satu kredit.
+    dep2 = await deposits.create(db, 111, 20_000)
+    results = await asyncio.gather(
+        deposits.approve(db, dep2["id"], 1),
+        deposits.approve(db, dep2["id"], 2),
+        return_exceptions=True,
+    )
+    ok_count = sum(1 for r in results if isinstance(r, dict))
+    check("dua approve bersamaan: satu kredit", ok_count == 1)
+    check("saldo 70.000", await wallet.balance(db, 111) == 70_000)
+
+    # Deposit dibatalkan tidak bisa disetujui.
+    dep3 = await deposits.create(db, 111, 10_000)
+    check("batal milik sendiri", await deposits.cancel(db, dep3["id"], 111))
+    check("batal orang lain ditolak", not await deposits.cancel(db, dep3["id"], 222))
+    check("approve deposit batal ditolak", await deposits.approve(db, dep3["id"], 1) is None)
+    check("saldo tetap 70.000", await wallet.balance(db, 111) == 70_000)
+
+    # Idempotensi ledger: ref sama tidak bisa dicatat dua kali.
+    try:
+        async with db.transaction() as conn:
+            await wallet.apply(conn, 111, 1000, ref="uji:1")
+            await wallet.apply(conn, 111, 1000, ref="uji:1")
+        check("ref ganda ditolak", False)
+    except ValueError:
+        check("ref ganda ditolak", True)
+    check("saldo tetap 70.000 setelah rollback", await wallet.balance(db, 111) == 70_000)
+
+    # Nominal tidak sah.
+    check("nominal nol ditolak", deposits.clean_amount("0") is None)
+    check("nominal teks ditolak", deposits.clean_amount("abc") is None)
+    check("nominal titik dibaca", deposits.clean_amount("50.000") == 50_000)
+
+    # Semua kunci terjemahan deposit ada di 4 bahasa.
+    keys = [k for k in i18n.STRINGS if k.startswith("dep_")]
+    missing = [
+        (key, code)
+        for key in keys
+        for code in i18n.LANGS
+        if not i18n.STRINGS[key].get(code)
+    ]
+    check(f"{len(keys)} kunci deposit lengkap 4 bahasa", not missing)
+
+    # Pengendali laju: satu chat diberi jeda, larangan global dihormati.
+    started = time.monotonic()
+    for _ in range(4):
+        await pace(
+            "https://api.telegram.org/bot123/sendMessage",
+            type("D", (), {"parameters": {"chat_id": 5}})(),
+        )
+    elapsed = time.monotonic() - started
+    check("empat kiriman satu chat dijeda", elapsed >= 0.85)
+
+    block_for(0.4)
+    started = time.monotonic()
+    await pace(
+        "https://api.telegram.org/bot123/sendMessage",
+        type("D", (), {"parameters": {"chat_id": 6}})(),
+    )
+    check("larangan global ditunggu", time.monotonic() - started >= 0.35)
+
+    req = ThrottledRequest(connection_pool_size=4)
+    check("kelas request siap dipakai", hasattr(req, "do_request"))
+    await db.close()
+
+    print()
+    if FAILS:
+        print("GAGAL:", FAILS)
+        raise SystemExit(1)
+    print("SEMUA UJI DEPOSIT & LAJU LULUS")
+
+
+asyncio.run(main())
