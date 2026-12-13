@@ -277,6 +277,12 @@ STRINGS: "dict[str, dict[str, str]]" = {
         "ms": "Belum ada deposit.",
         "zh": "暂无充值记录。",
     },
+    "dep_open_btn": {
+        "id": "Lihat Tagihan",
+        "en": "Open Payment",
+        "ms": "Lihat Tagihan",
+        "zh": "查看账单",
+    },
     "dep_st_pending": {
         "id": "⏳ Menunggu",
         "en": "⏳ Pending",

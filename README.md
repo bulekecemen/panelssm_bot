@@ -1683,7 +1683,15 @@ Atur di **Menu Admin → Pengaturan Bot**:
   dalam satu transaksi database bersama penandaan lunas, jadi saldo tidak bisa
   terpotong dua kali; bila stok/API gagal, pesanan tetap tercatat lunas dan
   admin diberi tahu.
-- Saldo yang dipakai dicatat sebagai mutasi negatif di `balance_logs`.
+- Saldo yang dipakai dicatat sebagai mutasi negatif di `balance_logs` dengan
+  `ref = order:<id>` dan `kind = order`.
+- **Pengembalian saldo.** Bila pesanan order yang dibayar dengan saldo
+  dibatalkan admin, diubah ke Canceled/Failed, atau gagal di provider, saldo
+  dikembalikan otomatis tepat sekali (`ref = refund:order:<id>`,
+  `kind = refund`). Pesanan berstatus Completed tidak pernah dikembalikan.
+  Admin juga punya tombol **💸 Kembalikan Saldo** di detail pesanan untuk
+  pengembalian manual; tombol hanya tampil bila pesanan benar-benar dibayar
+  dengan saldo.
 - Bahasa layar layanan, katalog, pesanan, dan pesan pembayaran ikut bahasa
   pengguna (Inggris, Melayu, Cina). Nama layanan/produk dari API tetap asli.
 
@@ -1788,6 +1796,14 @@ Pengaturan owner (**Menu Admin → Pengaturan Bot**):
 - Nominal gateway yang kurang dari nominal deposit ditandai `mismatch`, tidak
   menambah saldo, dan admin diberi tahu.
 - Tagihan kedaluwarsa/dibatalkan menutup depositnya (`canceled`).
+- Deposit yang masih `pending` bisa dibuka lagi dari layar **💳 Isi Saldo**
+  lewat tombol **⏳ Lihat Tagihan** (tagihan otomatis) atau layar instruksi
+  manual. Detail deposit otomatis di admin punya tombol **🔄 Cek Gateway**.
+- Tagihan yang sudah `paid`/`mismatch` tidak bisa dibuat ulang, jadi uang tidak
+  masuk dua kali. Bila pembayaran masuk setelah deposit ditutup, admin diberi
+  tahu dan saldo tidak diubah otomatis.
+- Bila saldo belum cukup saat membayar invoice, layar pembayaran menampilkan
+  tombol **💳 Isi Saldo** yang langsung membuka menu deposit.
 - `deposit_min` dan `deposit_max` — batas nominal rupiah.
 - `deposit_instructions` — instruksi transfer manual. Boleh memakai `{code}`.
   Kosongkan dengan `-` untuk memakai data **Rekening Transfer**.

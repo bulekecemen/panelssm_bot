@@ -6,7 +6,7 @@ import tempfile
 import time
 
 from database import Database
-from services import deposit_pay, deposits, wallet
+from services import deposit_pay, deposits, orders as order_service, wallet
 from utils import i18n
 from utils.helpers import utc_iso
 from utils.telegram_request import ThrottledRequest, block_for, pace
@@ -125,6 +125,40 @@ async def main():
     await deposit_pay.close(db, dep5["id"])
     closed = await deposits.get(db, dep5["id"])
     check("tagihan tutup membatalkan deposit", closed["status"] == "canceled")
+
+    # Pesanan yang dibayar dengan saldo dikembalikan tepat sekali.
+    # Uji ini hanya mengisi kolom wajib; relasi layanan/provider dilewati.
+    await db.execute("PRAGMA foreign_keys = OFF")
+    now = utc_iso()
+    await db.execute(
+        "INSERT INTO orders(invoice, user_id, user_telegram_id, service_id, provider_id, "
+        "provider_service_id, service_name, target, quantity, provider_rate, unit_price, "
+        "total_price, payment_status, order_status, created_at, updated_at) "
+        "VALUES('INV-TEST-REFUND', 1, 111, 1, 1, '1', 'Tes', 'x', 1, '1', '1000', "
+        "20000, 'paid', 'processing', ?, ?)",
+        (now, now),
+    )
+    order_id = int(
+        await db.scalar("SELECT id FROM orders WHERE invoice = 'INV-TEST-REFUND'")
+    )
+    await db.execute("UPDATE users SET balance = 0 WHERE telegram_id = 111")
+    await db.execute(
+        "INSERT INTO balance_logs(telegram_id, amount, note, admin_id, created_at, ref, kind) "
+        "VALUES(111, -20000, 'Bayar invoice INV-TEST-REFUND', NULL, ?, ?, 'order')",
+        (now, f"order:{order_id}"),
+    )
+    check("pesanan saldo terdeteksi", await order_service.paid_with_balance(db, order_id))
+    ok, _ = await order_service.refund_balance(None, db, order_id, 1, "Uji")
+    check("refund pertama berhasil", ok)
+    check("saldo kembali 20.000", await wallet.balance(db, 111) == 20_000)
+    ok2, _ = await order_service.refund_balance(None, db, order_id, 1, "Uji")
+    check("refund kedua ditolak", not ok2)
+    check("saldo tidak dobel", await wallet.balance(db, 111) == 20_000)
+    await db.execute(
+        "UPDATE orders SET order_status = 'completed' WHERE id = ?", (order_id,)
+    )
+    ok3, _ = await order_service.refund_balance(None, db, order_id, 1, "Uji")
+    check("pesanan selesai tidak direfund", not ok3)
 
     # Nominal tidak sah.
     check("nominal nol ditolak", deposits.clean_amount("0") is None)

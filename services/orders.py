@@ -814,9 +814,15 @@ async def pay_with_balance(
             return False, "Saldo berubah saat diproses. Coba lagi."
         await cursor.close()
         await conn.execute(
-            "INSERT INTO balance_logs(telegram_id, amount, note, admin_id, created_at) "
-            "VALUES (?, ?, ?, NULL, ?)",
-            (int(telegram_id), -total, f"Bayar invoice {invoice}", now),
+            "INSERT INTO balance_logs(telegram_id, amount, note, admin_id, created_at, "
+            "ref, kind) VALUES (?, ?, ?, NULL, ?, ?, 'order')",
+            (
+                int(telegram_id),
+                -total,
+                f"Bayar invoice {invoice}",
+                now,
+                f"order:{int(order_id)}",
+            ),
         )
 
         cursor = await conn.execute(
@@ -1460,6 +1466,8 @@ async def refresh_status(bot: Bot, db: Database, order_id: int) -> "tuple[bool, 
                 f"Invoice: <code>{esc(order['invoice'])}</code>\n"
                 f"Status: <b>{order_label(new_status)}</b>",
             )
+        if new_status in {"failed", "canceled"}:
+            await refund_balance(bot, db, order_id, None, "Pesanan gagal di provider")
         if new_status == "completed":
             try:
                 await receipts.issue(bot, db, "smm", order_id)
@@ -1467,6 +1475,104 @@ async def refresh_status(bot: Bot, db: Database, order_id: int) -> "tuple[bool, 
                 logger.exception("Gagal membuat struk %s", order["invoice"])
 
     return True, f"Status provider: {order_label(new_status)}" + (f" ({note})" if note else "")
+
+
+# ------------------------------------------------------------------ refund
+async def paid_with_balance(db: Database, order_id: int) -> bool:
+    """True bila pesanan ini pernah dibayar memakai saldo."""
+
+    row = await db.fetchone("SELECT invoice FROM orders WHERE id = ?", (int(order_id),))
+    if row is None:
+        return False
+    count = int(
+        await db.scalar(
+            "SELECT COUNT(*) FROM balance_logs WHERE amount < 0 "
+            "AND (ref = ? OR (ref IS NULL AND note = ?))",
+            (f"order:{int(order_id)}", f"Bayar invoice {row['invoice']}"),
+            default=0,
+        )
+        or 0
+    )
+    return count > 0
+
+
+async def refund_balance(
+    bot: Bot,
+    db: Database,
+    order_id: int,
+    admin_id: "int | None" = None,
+    reason: str = "",
+) -> "tuple[bool, str]":
+    """Kembalikan saldo pesanan yang dibayar dengan saldo (tepat sekali).
+
+    Kunci idempoten ``refund:order:<id>`` membuat pengembalian tidak pernah
+    tercatat dua kali, termasuk saat dibatalkan admin dan job status bersamaan.
+    Pesanan yang sudah selesai tidak pernah dikembalikan otomatis.
+    """
+
+    from services import wallet
+
+    row = await db.fetchone("SELECT * FROM orders WHERE id = ?", (int(order_id),))
+    if row is None:
+        return False, "Pesanan tidak ditemukan."
+    order = dict(row)
+    if str(order["order_status"]) == "completed":
+        return False, "Pesanan sudah selesai; saldo tidak dikembalikan otomatis."
+    telegram_id = int(order["user_telegram_id"])
+    charged = int(
+        await db.scalar(
+            "SELECT COALESCE(SUM(-amount), 0) FROM balance_logs "
+            "WHERE telegram_id = ? AND kind = 'order' AND amount < 0 "
+            "AND (ref = ? OR (ref IS NULL AND note = ?))",
+            (
+                telegram_id,
+                f"order:{int(order_id)}",
+                f"Bayar invoice {order['invoice']}",
+            ),
+            default=0,
+        )
+        or 0
+    )
+    if charged <= 0:
+        return False, "Pesanan ini tidak dibayar dengan saldo."
+
+    note = f"Pengembalian saldo pesanan {order['invoice']}"
+    if reason:
+        note += f" ({reason})"
+    try:
+        balance = await wallet.add(
+            db,
+            telegram_id,
+            charged,
+            note=note,
+            admin_id=admin_id,
+            ref=f"refund:order:{int(order_id)}",
+            kind="refund",
+        )
+    except ValueError:
+        return False, "Saldo pesanan ini sudah dikembalikan sebelumnya."
+
+    await db.audit(admin_id or 0, "balance_refund", f"{order['invoice']} {charged}")
+    if bot is not None:
+        await notify.notify_user(
+            bot,
+            telegram_id,
+            "💸 <b>Saldo Dikembalikan</b>\n\n"
+            f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+            f"Nominal: <b>{format_rupiah(charged)}</b>\n"
+            f"Saldo sekarang: <b>{format_rupiah(balance)}</b>"
+            + (f"\nAlasan: {esc(reason)}" if reason else ""),
+        )
+        await channel.notify(
+            bot,
+            db,
+            "payments",
+            "💸 <b>Pengembalian Saldo</b>\n\n"
+            f"Invoice: <code>{esc(order['invoice'])}</code>\n"
+            f"Nominal: <b>{format_rupiah(charged)}</b>",
+            event_key=f"chan:refund:{int(order_id)}",
+        )
+    return True, f"Saldo {format_rupiah(charged)} dikembalikan."
 
 
 # ------------------------------------------------------------------ manual
@@ -1505,6 +1611,8 @@ async def cancel_order(
         f"Invoice: <code>{esc(order['invoice'])}</code>",
         event_key=f"chan:canceled:{order['invoice']}",
     )
+    if str(order["payment_status"]) == "paid":
+        await refund_balance(bot, db, order_id, admin_id, "Pesanan dibatalkan")
     return True, "Pesanan dibatalkan."
 
 
@@ -1591,6 +1699,10 @@ async def set_order_status(
             await receipts.issue(bot, db, "smm", order_id)
         except Exception:  # noqa: BLE001
             logger.exception("Gagal membuat struk %s", order["invoice"])
+    if status in {"canceled", "failed"} and str(order["payment_status"]) == "paid":
+        await refund_balance(
+            bot, db, order_id, admin_id, f"Status diubah ke {order_label(status)}"
+        )
     return True, f"Status diubah menjadi {order_label(status)}."
 
 

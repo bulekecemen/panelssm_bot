@@ -153,7 +153,9 @@ def admin_orders_list(
 
 
 def order_actions(
-    order: Mapping[str, Any], has_proof: bool = False
+    order: Mapping[str, Any],
+    has_proof: bool = False,
+    paid_by_balance: bool = False,
 ) -> InlineKeyboardMarkup:
     order_id = order["id"]
     rows: list[list[InlineKeyboardButton]] = []
@@ -190,6 +192,14 @@ def order_actions(
         )
     if order.get("provider_order_id"):
         rows.append([btn("🔄 Sinkron Status", f"adm:sync:{order_id}", style="primary")])
+    if (
+        paid_by_balance
+        and order["payment_status"] == "paid"
+        and order["order_status"] != "completed"
+    ):
+        rows.append(
+            [btn("💸 Kembalikan Saldo", f"adm:refund:{order_id}", style="primary")]
+        )
 
     status_buttons = [
         btn("⏳ Pending", f"adm:os:{order_id}:pending", style="primary"),

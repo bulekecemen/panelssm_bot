@@ -105,6 +105,9 @@ async def create_payment(
     if not skp_pay.ready(current, kind):
         raise DepositPayError(f"{kind.upper()} belum diatur admin.")
 
+    if str(deposit.get("status") or "") != deposits.STATUS_PENDING:
+        raise DepositPayError("Deposit ini sudah selesai. Buat deposit baru.")
+
     amount = int(deposit.get("amount") or 0)
     if amount < MIN_AMOUNT:
         raise DepositPayError(
@@ -112,10 +115,16 @@ async def create_payment(
         )
 
     existing = await get_payment(db, int(deposit["id"]))
-    if existing is not None and str(existing["status"]) == "pending" and not _expired(
-        existing
-    ):
-        return existing
+    if existing is not None:
+        state = str(existing["status"])
+        # Tagihan yang sudah dibayar tidak boleh dibuat ulang: uang bisa masuk
+        # dua kali tanpa saldo tambahan.
+        if state == "paid":
+            raise DepositPayError("Pembayaran deposit ini sudah lunas.")
+        if state == "mismatch":
+            raise DepositPayError("Pembayaran deposit ini sedang diperiksa admin.")
+        if state == "pending" and not _expired(existing):
+            return existing
 
     reference = _reference(deposit.get("code"))
     try:
@@ -263,6 +272,16 @@ async def settle(
         logger.warning(
             "Pembayaran deposit %s masuk setelah deposit ditutup.", row.get("deposit_id")
         )
+        if bot is not None:
+            await notify.notify_admins(
+                bot,
+                "⚠️ <b>Pembayaran deposit masuk setelah deposit ditutup</b>\n\n"
+                f"Kode: <code>{esc(row.get('reference'))}</code>\n"
+                f"Gateway: {esc(str(row.get('provider')).upper())}\n"
+                f"Nominal: {format_rupiah(base or paid)}\n\n"
+                "Saldo TIDAK ditambahkan otomatis. Periksa gateway lalu "
+                "kembalikan dana atau tambah saldo lewat menu pengguna.",
+            )
         return False
 
     if bot is None:  # pemanggilan dari uji tanpa bot
@@ -297,6 +316,9 @@ async def check(db: Database, bot, deposit_id: int) -> "tuple[bool, str]":
     row = await get_payment(db, int(deposit_id))
     if row is None:
         return False, "Tagihan otomatis belum dibuat."
+    deposit_row = await deposits.get(db, int(deposit_id))
+    if deposit_row is not None and str(deposit_row["status"]) == deposits.STATUS_APPROVED:
+        return True, "Deposit ini sudah lunas."
     status = str(row["status"])
     if status == "paid":
         return True, "Pembayaran ini sudah lunas."

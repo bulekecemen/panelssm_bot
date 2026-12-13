@@ -170,7 +170,12 @@ async def show_deposit(
     else:
         lines.extend(["", i18n.t(lang, "dep_none")])
     lines.extend(["", f"<i>{i18n.t(lang, 'dep_pending_note')}</i>"])
-    await _screen(update, context, "\n".join(lines), menus.deposit_menu(lang, _presets(low, high)))
+    await _screen(
+        update,
+        context,
+        "\n".join(lines),
+        menus.deposit_menu(lang, _presets(low, high), rows),
+    )
 
 
 async def _show_request(
@@ -570,6 +575,24 @@ async def cb_deposit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         await _new_deposit(update, context, int(parts[2]))
         return
 
+    if action == "view" and len(parts) >= 3 and parts[2].isdigit():
+        deposit = await deposits.get(db, int(parts[2]))
+        if deposit is None or int(deposit["telegram_id"]) != tg_id:
+            await show_deposit(update, context, i18n.t(lang, "dep_taken"))
+            return
+        if str(deposit["status"]) != deposits.STATUS_PENDING:
+            state = i18n.t(
+                lang, _STEPS.get(str(deposit["status"]), "dep_st_pending")
+            )
+            await show_deposit(update, context, state)
+            return
+        payment = await deposit_pay.get_payment(db, int(deposit["id"]))
+        if payment is not None and str(payment["status"]) == "pending":
+            await _show_auto(update, context, deposit, payment, lang)
+            return
+        await _show_request(update, context, deposit, lang)
+        return
+
     if (
         action == "pay"
         and len(parts) >= 4
@@ -632,6 +655,45 @@ async def cb_deposit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     await show_deposit(update, context)
 
 
+async def _render_admin_detail(query, db, deposit_id: int, note: str = "") -> None:
+    """Tampilkan detail satu deposit untuk admin (dipakai view dan cek gateway)."""
+
+    deposit = await deposits.get(db, int(deposit_id))
+    if deposit is None:
+        await helpers.render(
+            query, "Deposit tidak ditemukan.", menus.back_admin_deposit()
+        )
+        return
+    proof = "✅ ada" if deposit.get("proof_file_id") else "❌ belum ada"
+    method = str(deposit.get("method") or "manual")
+    method_text = "manual (transfer)" if method == "manual" else f"otomatis {method.upper()}"
+    payment = await deposit_pay.get_payment(db, int(deposit["id"]))
+    gateway_line = ""
+    if payment is not None:
+        gateway_line = (
+            f"\nStatus gateway: <b>{esc(payment['status'])}</b>"
+            f"{'/' + esc(payment.get('gateway_status')) if payment.get('gateway_status') else ''}"
+        )
+    head = f"✅ <b>{esc(note)}</b>\n\n" if note else ""
+    await helpers.render(
+        query,
+        head
+        + "💳 <b>Detail Deposit</b>\n\n"
+        f"Kode: <code>{esc(deposit['code'])}</code>\n"
+        f"Pengguna: <code>{int(deposit['telegram_id'])}</code>\n"
+        f"Nominal: <b>{format_rupiah(deposit['amount'])}</b>\n"
+        f"Metode: {esc(method_text)}\n"
+        f"Status: <b>{esc(deposit['status'])}</b>\n"
+        f"Bukti: {proof}{gateway_line}\n"
+        f"Dibuat: {helpers.fmt_dt(deposit.get('created_at'))}",
+        menus.deposit_admin(
+            int(deposit["id"]),
+            pending=str(deposit["status"]) == deposits.STATUS_PENDING,
+            auto=payment is not None,
+        ),
+    )
+
+
 async def cb_admin_deposit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Router admin: daftar deposit masuk dan persetujuan."""
 
@@ -644,6 +706,14 @@ async def cb_admin_deposit(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     db = _get_db(context)
     parts = str(query.data or "").split(":")
     action = parts[1] if len(parts) > 1 else "list"
+
+    if action == "check" and len(parts) >= 3 and parts[2].isdigit():
+        deposit_id = int(parts[2])
+        ok, message = await deposit_pay.check(db, context.bot, deposit_id)
+        await _render_admin_detail(
+            query, db, deposit_id, ("✅ " if ok else "⏳ ") + message
+        )
+        return
 
     if action in ("ok", "no") and len(parts) >= 3 and parts[2].isdigit():
         deposit_id = int(parts[2])
@@ -710,34 +780,7 @@ async def cb_admin_deposit(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return
 
     if action == "view" and len(parts) >= 3 and parts[2].isdigit():
-        deposit = await deposits.get(db, int(parts[2]))
-        if deposit is None:
-            await helpers.render(
-                query, "Deposit tidak ditemukan.", menus.back_admin_deposit()
-            )
-            return
-        proof = "✅ ada" if deposit.get("proof_file_id") else "❌ belum ada"
-        method = str(deposit.get("method") or "manual")
-        method_text = "manual (transfer)" if method == "manual" else f"otomatis {method.upper()}"
-        payment = await deposit_pay.get_payment(db, int(deposit["id"]))
-        gateway_line = ""
-        if payment is not None:
-            gateway_line = (
-                f"\nStatus gateway: <b>{esc(payment['status'])}</b>"
-                f"{'/' + esc(payment.get('gateway_status')) if payment.get('gateway_status') else ''}"
-            )
-        await helpers.render(
-            query,
-            "💳 <b>Detail Deposit</b>\n\n"
-            f"Kode: <code>{esc(deposit['code'])}</code>\n"
-            f"Pengguna: <code>{int(deposit['telegram_id'])}</code>\n"
-            f"Nominal: <b>{format_rupiah(deposit['amount'])}</b>\n"
-            f"Metode: {esc(method_text)}\n"
-            f"Status: <b>{esc(deposit['status'])}</b>\n"
-            f"Bukti: {proof}{gateway_line}\n"
-            f"Dibuat: {helpers.fmt_dt(deposit.get('created_at'))}",
-            menus.deposit_admin(int(deposit["id"])),
-        )
+        await _render_admin_detail(query, db, int(parts[2]))
         return
 
     rows = await deposits.list_pending(db, 10)

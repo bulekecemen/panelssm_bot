@@ -659,6 +659,7 @@ async def _show_order(
         lines.insert(0, esc(note) + "\n")
 
     has_proof = any(payment.get("proof_file_id") for payment in payments)
+    paid_by_balance = await order_service.paid_with_balance(db, order_id)
     # Tampilkan bukti transfer terbaru (jika ada) di chat admin.
     if has_proof:
         latest = payments[0]
@@ -682,11 +683,13 @@ async def _show_order(
         await helpers.render(
             update.callback_query,
             "\n".join(lines),
-            admin_kb.order_actions(order, has_proof),
+            admin_kb.order_actions(order, has_proof, paid_by_balance),
         )
     else:
         await _reply(
-            update, "\n".join(lines), admin_kb.order_actions(order, has_proof)
+            update,
+            "\n".join(lines),
+            admin_kb.order_actions(order, has_proof, paid_by_balance),
         )
 
 
@@ -2142,6 +2145,16 @@ async def _route(
         status = args[1]
         ok, message = await order_service.set_order_status(
             context.bot, db, order_id, status, uid
+        )
+        await _show_order(
+            update, context, order_id, note=("✅ " if ok else "⚠️ ") + message
+        )
+        return
+
+    if section == "refund" and args and args[0].isdigit():
+        order_id = int(args[0])
+        ok, message = await order_service.refund_balance(
+            context.bot, db, order_id, uid, "Dikembalikan admin"
         )
         await _show_order(
             update, context, order_id, note=("✅ " if ok else "⚠️ ") + message

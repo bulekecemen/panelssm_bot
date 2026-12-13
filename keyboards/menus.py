@@ -294,14 +294,27 @@ def wallet_menu(lang: str = i18n.DEFAULT_LANG) -> InlineKeyboardMarkup:
 
 
 def deposit_menu(
-    lang: str = i18n.DEFAULT_LANG, presets: Sequence[int] = ()
+    lang: str = i18n.DEFAULT_LANG,
+    presets: Sequence[int] = (),
+    open_rows: Sequence[Mapping[str, Any]] = (),
 ) -> InlineKeyboardMarkup:
-    """Pilih nominal deposit manual."""
+    """Pilih nominal deposit; deposit yang masih menunggu bisa dibuka lagi."""
 
     buttons = [
         success(format_rupiah(amount), f"dep:amt:{int(amount)}") for amount in presets
     ]
     rows = _grid(buttons, 2)
+    for row in open_rows or ():
+        if str(row.get("status")) == "pending":
+            rows.append(
+                [
+                    primary(
+                        f"⏳ {i18n.t(lang, 'dep_open_btn')} · "
+                        f"{format_rupiah(row['amount'])}",
+                        f"dep:view:{int(row['id'])}",
+                    )
+                ]
+            )
     rows.append([primary(i18n.t(lang, "dep_custom"), "dep:custom")])
     rows.append([neutral(i18n.t(lang, "btn_menu"), "m:home")])
     return kb(rows)
@@ -353,16 +366,19 @@ def deposit_request(
     )
 
 
-def deposit_admin(deposit_id: int) -> InlineKeyboardMarkup:
-    """Tombol admin untuk menyetujui/menolak deposit."""
+def deposit_admin(
+    deposit_id: int, pending: bool = True, auto: bool = False
+) -> InlineKeyboardMarkup:
+    """Tombol admin untuk menyetujui/menolak deposit dan cek gateway."""
 
-    return kb(
-        [
-            [success("✅ Setujui", f"adep:ok:{int(deposit_id)}")],
-            [danger("❌ Tolak", f"adep:no:{int(deposit_id)}")],
-            [neutral("⬅️ Deposit Masuk", "adep:list")],
-        ]
-    )
+    rows: list[list[InlineKeyboardButton]] = []
+    if pending:
+        rows.append([success("✅ Setujui", f"adep:ok:{int(deposit_id)}")])
+        rows.append([danger("❌ Tolak", f"adep:no:{int(deposit_id)}")])
+    if auto:
+        rows.append([primary("🔄 Cek Gateway", f"adep:check:{int(deposit_id)}")])
+    rows.append([neutral("⬅️ Deposit Masuk", "adep:list")])
+    return kb(rows)
 
 
 def deposit_admin_list(
@@ -612,6 +628,9 @@ def payment_options(
         rows.append([primary(i18n.t(lang, "btn_pay_manual"), f"pmo:{order_id}:m")])
     if not rows:
         rows.append([neutral(i18n.t(lang, "contact"), "m:contact")])
+    if saldo <= 0:
+        # Saldo belum cukup: beri jalan langsung ke menu deposit.
+        rows.append([primary(i18n.t(lang, "dep_btn"), "m:dep")])
     rows.append(
         [
             primary(i18n.t(lang, "btn_check_order"), f"od:{order_id}"),
