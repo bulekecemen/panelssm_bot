@@ -2128,6 +2128,11 @@ async def _show_userbot(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         lines.append("Login sedang berjalan. Tekan Batal untuk menyambung ulang session lama.")
     elif status == userbot_service.STATUS_OFFLINE:
         lines.append("Tekan Cek Koneksi untuk menyambung ulang session tersimpan.")
+    elif not data["has_session"]:
+        lines.append(
+            "API ID & Hash sudah siap, tetapi login belum. Tekan "
+            "<b>🤖 JADI USERBOT</b>, lalu kirim nomor dan kode OTP."
+        )
     if data["phone"]:
         lines.append(f"Nomor: <code>{esc(_mask_phone(data['phone']))}</code>")
     if data["device"]:
