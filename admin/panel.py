@@ -2119,6 +2119,10 @@ async def _show_userbot(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     notify_on = await userbot_service.notifications_enabled(db)
     lines = ["🤖 <b>Userbot Owner</b>", "", f"Status: <b>{label}</b>"]
     lines.append(f"Notifikasi pesanan: <b>{'Aktif' if notify_on else 'Mati'}</b>")
+    lines.append(f"API ID: <b>{data['api_id'] or 'belum diatur'}</b>")
+    lines.append(
+        f"API Hash: <b>{'tersimpan ✅' if data.get('has_hash') else 'belum diatur'}</b>"
+    )
     if data.get("pending_login"):
         lines.append("Login sedang berjalan. Tekan Batal untuk menyambung ulang session lama.")
     elif status == userbot_service.STATUS_OFFLINE:
@@ -2133,8 +2137,9 @@ async def _show_userbot(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         lines.append(f"Pesan terakhir: {esc(helpers.clip(data['last_error'], 200))}")
     if not data["configured"]:
         lines.append(
-            "\n⚠️ Isi <code>USERBOT_API_ID</code> dan <code>USERBOT_API_HASH</code> "
-            "di .env (buat di my.telegram.org), lalu restart bot."
+            "\n⚠️ Atur API ID & API Hash lewat tombol <b>🔑 API ID & Hash</b>. "
+            "Buat aplikasi di my.telegram.org → API development tools. "
+            "Tidak perlu mengubah .env."
         )
     if not data["telethon"]:
         lines.append(
@@ -2173,17 +2178,35 @@ async def _route_userbot(
         )
         return
 
+    if action == "api":
+        context.user_data["admin_input"] = {"kind": "ub_api_id"}
+        context.user_data["state"] = "admin_input"
+        await helpers.render(
+            update.callback_query,
+            "🔑 <b>API ID & API Hash</b>\n\n"
+            "Langkah 1: kirim <b>API ID</b> (angka) dari my.telegram.org → "
+            "API development tools.\n"
+            "Data hanya disimpan di database bot. API Hash disimpan terenkripsi "
+            "dan tidak pernah ditampilkan lagi.",
+            admin_kb.back_admin("adm:ub", "❌ Batal"),
+        )
+        return
+
     if action == "go":
         data = await userbot_service.status(db)
         if not data["configured"] or not data["telethon"]:
-            missing = (
-                "USERBOT_API_ID / USERBOT_API_HASH belum diisi di .env."
-                if not data["configured"]
-                else "Paket Telethon belum terpasang; jalankan pip install -r requirements.txt."
-            )
+            if not data["configured"]:
+                await helpers.render(
+                    update.callback_query,
+                    "⚠️ <b>Userbot belum siap</b>\n\n"
+                    "Atur <b>API ID & API Hash</b> dulu. Tidak perlu mengubah .env.",
+                    admin_kb.back_admin("adm:ub:api", "🔑 Atur API ID & Hash"),
+                )
+                return
             await helpers.render(
                 update.callback_query,
-                f"⚠️ <b>Userbot belum siap</b>\n\n{esc(missing)}",
+                "⚠️ <b>Userbot belum siap</b>\n\n"
+                "Paket Telethon belum terpasang; jalankan pip install -r requirements.txt.",
                 admin_kb.back_admin("adm:ub", "⬅️ Userbot"),
             )
             return
@@ -3502,6 +3525,32 @@ async def _userbot_input(
     uid = int(update.effective_user.id)
     back = admin_kb.back_admin("adm:ub", "⬅️ Userbot")
 
+    if kind == "ub_api_id":
+        ok, message = await userbot_service.set_api_id(db, uid, text)
+        if not ok:
+            await _reply(update, f"❌ {esc(message)}", back)
+            return
+        context.user_data["admin_input"] = {"kind": "ub_api_hash"}
+        context.user_data["state"] = "admin_input"
+        await _reply(
+            update,
+            "✅ " + esc(message) + "\n\n🔑 <b>Langkah 2</b>\nKirim <b>API Hash</b> "
+            "(32 huruf/angka) dari halaman yang sama. Pesan ini akan dihapus.",
+            back,
+        )
+        return
+
+    if kind == "ub_api_hash":
+        await _delete_secret_input(update)
+        ok, message = await userbot_service.set_api_hash(db, uid, text)
+        context.user_data.pop("admin_input", None)
+        context.user_data.pop("state", None)
+        if not ok:
+            await _reply(update, f"❌ {esc(message)}", back)
+            return
+        await _show_userbot(update, context)
+        return
+
     if kind == "ub_phone":
         phone = "".join(ch for ch in text if ch.isdigit() or ch == "+")
         if not (
@@ -3616,7 +3665,7 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         await fail("Kamu tidak punya hak untuk menyelesaikan aksi ini.")
         return True
 
-    if kind in ("ub_phone", "ub_code", "ub_pass"):
+    if kind in ("ub_api_id", "ub_api_hash", "ub_phone", "ub_code", "ub_pass"):
         if not is_owner(uid):
             await fail("Userbot hanya untuk owner.")
             return True

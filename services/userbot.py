@@ -4,9 +4,11 @@ Session disimpan terenkripsi di tabel ``userbot_session`` (satu baris, id=1).
 Session TIDAK pernah dikirim ke chat; yang ditampilkan hanya status, nomor
 telepon tersamar, dan nama perangkat.
 
-Fitur ini butuh ``USERBOT_API_ID`` dan ``USERBOT_API_HASH`` dari
-https://my.telegram.org. Bila Telethon belum terpasang atau kredensial kosong,
-bot utama tetap berjalan normal dan userbot berstatus nonaktif.
+Fitur ini butuh ``api_id`` dan ``api_hash`` dari https://my.telegram.org. Keduanya
+diisi langsung di bot (Admin → Userbot → API ID & Hash) dan disimpan di tabel
+``settings``; ``USERBOT_API_ID`` / ``USERBOT_API_HASH`` di ``.env`` hanya cadangan
+lama. Bila Telethon belum terpasang atau kredensial kosong, bot utama tetap
+berjalan normal dan userbot berstatus nonaktif.
 """
 
 from __future__ import annotations
@@ -31,6 +33,9 @@ TIMEOUT = 45
 
 # Pengaturan mute notifikasi di menu admin. "0" = mati.
 NOTIFY_SETTING = "userbot_notify"
+# Kredensial aplikasi Telegram. API hash disimpan terenkripsi.
+API_ID_SETTING = "userbot_api_id"
+API_HASH_SETTING = "userbot_api_hash"
 # Penjaga pesan ganda untuk event yang sama (mis. job pemulihan berulang).
 _SEEN: "dict[str, float]" = {}
 _SEEN_MAX = 500
@@ -43,10 +48,60 @@ _pending_phone: "dict[int, str]" = {}
 _pending_hash: "dict[int, str]" = {}
 
 
-def configured() -> bool:
-    """True bila API ID dan API hash userbot sudah diisi di .env."""
+async def get_credentials(db) -> "tuple[int, str]":
+    """API ID dan API hash userbot: dari database, lalu dari .env."""
 
-    return bool(USERBOT_API_ID and USERBOT_API_HASH)
+    raw_id = ""
+    raw_hash = ""
+    try:
+        raw_id = str(await db.get_setting(API_ID_SETTING, "") or "")
+        raw_hash = str(await db.get_setting(API_HASH_SETTING, "") or "")
+    except Exception:  # noqa: BLE001 - .env tetap dipakai bila DB gagal
+        logger.warning("Kredensial userbot dari database gagal dibaca.")
+    try:
+        api_id = int(raw_id.strip())
+    except (TypeError, ValueError):
+        api_id = 0
+    api_hash = secretbox.unseal(raw_hash).strip()
+    if not api_id:
+        api_id = int(USERBOT_API_ID or 0)
+    if not api_hash:
+        api_hash = str(USERBOT_API_HASH or "").strip()
+    return api_id, api_hash
+
+
+async def configured(db) -> bool:
+    """True bila API ID dan API hash userbot sudah diatur."""
+
+    api_id, api_hash = await get_credentials(db)
+    return bool(api_id and api_hash)
+
+
+def _valid_api_hash(value: str) -> bool:
+    text = str(value or "").strip()
+    return len(text) == 32 and all(ch in "0123456789abcdef" for ch in text.lower())
+
+
+async def set_api_id(db, actor_id: int, value: str) -> "tuple[bool, str]":
+    """Simpan API ID userbot yang dikirim owner lewat chat."""
+
+    text = "".join(ch for ch in str(value or "") if ch.isdigit())
+    if not text or len(text) < 5 or len(text) > 12:
+        return False, "API ID harus angka, 5-12 digit. Salin dari my.telegram.org."
+    await db.set_setting(API_ID_SETTING, text)
+    await db.audit(int(actor_id), "userbot_api_id", "diperbarui")
+    return True, "API ID tersimpan."
+
+
+async def set_api_hash(db, actor_id: int, value: str) -> "tuple[bool, str]":
+    """Simpan API hash userbot (terenkripsi, tidak pernah ditampilkan)."""
+
+    text = str(value or "").strip()
+    if not _valid_api_hash(text):
+        return False, "API Hash harus 32 huruf/angka hex. Salin dari my.telegram.org."
+    await db.set_setting(API_HASH_SETTING, secretbox.seal(text.lower()))
+    await db.audit(int(actor_id), "userbot_api_hash", "diperbarui")
+    return True, "API Hash tersimpan terenkripsi."
 
 
 def telethon_available() -> bool:
@@ -64,10 +119,10 @@ def _imports():
     return TelegramClient, StringSession
 
 
-def _new_client(session: str = ""):
+def _new_client(session: str = "", api_id: int = 0, api_hash: str = ""):
     TelegramClient, StringSession = _imports()
     return TelegramClient(
-        StringSession(session), int(USERBOT_API_ID), str(USERBOT_API_HASH)
+        StringSession(session), int(api_id), str(api_hash)
     )
 
 
@@ -86,6 +141,7 @@ async def status(db) -> "dict[str, Any]":
     """Ringkasan status untuk panel admin (tanpa session string)."""
 
     row = await get_row(db)
+    api_id, api_hash = await get_credentials(db)
     online = bool(_client is not None and getattr(_client, "is_connected", lambda: False)())
     stored = str((row or {}).get("status") or STATUS_INACTIVE)
     if online:
@@ -106,7 +162,9 @@ async def status(db) -> "dict[str, Any]":
         "updated_at": str((row or {}).get("updated_at") or ""),
         "last_error": str((row or {}).get("last_error") or ""),
         "has_session": bool((row or {}).get("session_enc")),
-        "configured": configured(),
+        "configured": bool(api_id and api_hash),
+        "api_id": int(api_id or 0),
+        "has_hash": bool(api_hash),
         "telethon": telethon_available(),
     }
 
@@ -141,8 +199,9 @@ async def _save_active(db, owner_id: int, phone: str, session: str, device: str)
 async def resume(bot, db) -> None:
     """Hubungkan ulang userbot dari session tersimpan saat bot mulai."""
 
-    if not configured() or not telethon_available():
+    if not await configured(db) or not telethon_available():
         return
+    api_id, api_hash = await get_credentials(db)
     row = await get_row(db)
     if not row or not row.get("session_enc"):
         return
@@ -152,7 +211,7 @@ async def resume(bot, db) -> None:
         return
     global _client
     try:
-        client = _new_client(session)
+        client = _new_client(session, api_id, api_hash)
         await asyncio.wait_for(client.connect(), TIMEOUT)
         authorized = await asyncio.wait_for(client.is_user_authorized(), TIMEOUT)
         if not authorized:
@@ -188,8 +247,9 @@ async def request_code(db, owner_id: int, phone: str) -> "tuple[bool, str]":
     """
 
     global _client
-    if not configured():
-        return False, "USERBOT_API_ID / USERBOT_API_HASH belum diisi di .env."
+    api_id, api_hash = await get_credentials(db)
+    if not (api_id and api_hash):
+        return False, "USERBOT_API_ID / USERBOT_API_HASH belum diatur. Buka Admin → Userbot → 🔑 API ID & Hash."
     if not telethon_available():
         return False, "Paket Telethon belum terpasang. Jalankan pip install -r requirements.txt."
     old = _pending.pop(int(owner_id), None)
@@ -200,7 +260,7 @@ async def request_code(db, owner_id: int, phone: str) -> "tuple[bool, str]":
         await _disconnect(suspended)
         _client = None
     try:
-        client = _new_client()
+        client = _new_client("", api_id, api_hash)
         await asyncio.wait_for(client.connect(), TIMEOUT)
         sent = await asyncio.wait_for(client.send_code_request(phone), TIMEOUT)
         _pending[int(owner_id)] = client
@@ -474,7 +534,7 @@ def _friendly_error(exc: Exception) -> str:
         "PhoneCodeExpiredError": "Kode OTP kedaluwarsa. Minta kode baru.",
         "PasswordHashInvalidError": "Password 2FA salah.",
         "FloodWaitError": "Terlalu banyak percobaan. Tunggu beberapa menit.",
-        "ApiIdInvalidError": "USERBOT_API_ID / USERBOT_API_HASH tidak cocok.",
+        "ApiIdInvalidError": "USERBOT_API_ID / USERBOT_API_HASH tidak cocok. Periksa lagi di Admin → Userbot.",
         "AuthKeyUnregisteredError": "Session tidak valid. Login ulang.",
     }
     if name in mapping:
@@ -489,8 +549,13 @@ __all__ = [
     "STATUS_INACTIVE",
     "STATUS_OFFLINE",
     "NOTIFY_SETTING",
+    "API_HASH_SETTING",
+    "API_ID_SETTING",
     "cancel_login",
     "configured",
+    "get_credentials",
+    "set_api_hash",
+    "set_api_id",
     "notifications_enabled",
     "notify_message",
     "notify_owner",

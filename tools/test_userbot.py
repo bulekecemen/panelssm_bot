@@ -82,6 +82,29 @@ async def main():
     check("status awal nonaktif", data["status"] == userbot.STATUS_INACTIVE)
     check("belum ada session", not data["has_session"])
 
+    # Kredensial API diisi dari bot (bukan .env) dan hash disimpan tersegel.
+    ok, _ = await userbot.set_api_hash(db, 111, "bukan-hash")
+    check("API hash tidak valid ditolak", not ok)
+    ok, _ = await userbot.set_api_id(db, 111, "12ab")
+    check("API ID tidak valid ditolak", not ok)
+    ok, _ = await userbot.set_api_id(db, 111, "123456")
+    check("API ID tersimpan dari bot", ok)
+    ok, _ = await userbot.set_api_hash(db, 111, "0123456789abcdef" * 2)
+    check("API hash tersimpan dari bot", ok)
+    data = await userbot.status(db)
+    check("status configured setelah kredensial diisi", data["configured"] and data["has_hash"])
+    check("API ID tampil di status", data["api_id"] == 123456)
+    check("API hash tidak bocor di status", "0123456789abcdef" not in str(data))
+    check(
+        "API hash terenkripsi di settings",
+        secretbox.is_sealed(await db.get_setting(userbot.API_HASH_SETTING)),
+    )
+    await db.execute(
+        "DELETE FROM settings WHERE key IN (?, ?)",
+        (userbot.API_ID_SETTING, userbot.API_HASH_SETTING),
+    )
+    check("kredensial kosong lagi", not await userbot.configured(db))
+
     sealed = secretbox.seal("session-rahasia-123")
     check("session tersegel", secretbox.is_sealed(sealed))
     check("session bisa dibuka", secretbox.unseal(sealed) == "session-rahasia-123")
@@ -143,24 +166,33 @@ async def main():
     userbot._client = old
     original = (
         userbot.configured,
+        userbot.get_credentials,
         userbot.telethon_available,
         userbot._new_client,
     )
-    userbot.configured = lambda: True
+    async def fake_credentials(db=None):
+        return 123456, "0123456789abcdef" * 2
+
+    userbot.get_credentials = fake_credentials
     userbot.telethon_available = lambda: True
-    userbot._new_client = lambda session="": FakeLoginClient()
+    userbot._new_client = lambda session="", api_id=0, api_hash="": FakeLoginClient()
     try:
         ok, message = await userbot.request_code(db, 111, "+628123456789")
         check("login ulang memutus klien lama", old.disconnected)
         check("kode OTP diminta", ok and "OTP" in message)
     finally:
-        userbot.configured, userbot.telethon_available, userbot._new_client = original
+        (
+            userbot.configured,
+            userbot.get_credentials,
+            userbot.telethon_available,
+            userbot._new_client,
+        ) = original
         await userbot.stop()
 
-    if not userbot.configured():
+    if not await userbot.configured(db):
         ok, message = await userbot.request_code(db, 111, "+628123456789")
         check("login ditolak bila kredensial kosong", not ok)
-        check("pesan menyebut variabel .env", "USERBOT_API" in message)
+        check("pesan menyebut menu API", "USERBOT_API" in message)
 
     ok, message = await userbot.logout(db, 111)
     check("logout berhasil", ok)
