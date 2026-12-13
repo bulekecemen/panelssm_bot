@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
+import time
+from typing import Any, Mapping
 
 from config import USERBOT_API_HASH, USERBOT_API_ID
 from utils import secretbox
@@ -27,6 +28,12 @@ STATUS_OFFLINE = "offline"
 STATUS_ERROR = "error"
 
 TIMEOUT = 45
+
+# Pengaturan mute notifikasi di menu admin. "0" = mati.
+NOTIFY_SETTING = "userbot_notify"
+# Penjaga pesan ganda untuk event yang sama (mis. job pemulihan berulang).
+_SEEN: "dict[str, float]" = {}
+_SEEN_MAX = 500
 
 # Klien aktif (setelah login/restart).
 _client: Any = None
@@ -295,6 +302,72 @@ async def _activate(
         return False, f"❌ Gagal menyimpan session: {_friendly_error(exc)}"
 
 
+def _alert_text(kind: str, order: Mapping[str, Any], reason: str = "") -> str:
+    """Teks notifikasi pesanan untuk chat userbot (tanpa HTML)."""
+
+    total = int(order.get("total_price") or 0)
+    lines = []
+    if kind == "new":
+        lines = ["🆕 PESANAN BARU", ""]
+    elif kind == "paid":
+        lines = ["💰 PEMBAYARAN SUKSES", ""]
+    else:
+        lines = ["❌ PESANAN GAGAL", ""]
+    lines.extend([
+        f"Invoice: {order.get('invoice') or '-'}",
+        f"Layanan: {order.get('service_name') or '-'}",
+        f"Target: {order.get('target') or '-'}",
+        f"Jumlah: {int(order.get('quantity') or 0)}",
+        f"Total: Rp {total:,}".replace(",", "."),
+        f"Pembeli: {int(order.get('user_telegram_id') or 0)}",
+    ])
+    if reason:
+        lines.append(f"Alasan: {reason[:300]}")
+    return "\n".join(lines)
+
+
+async def notify_owner(
+    db, kind: str, order: Mapping[str, Any], reason: str = ""
+) -> bool:
+    """Kirim notifikasi pesanan ke chat userbot owner.
+
+    Diam bila userbot tidak tersambung atau notifikasi dimatikan admin.
+    Tidak pernah membocorkan session; isi pesan hanya data pesanan.
+    """
+
+    client = _client
+    if client is None or not getattr(client, "is_connected", lambda: False)():
+        return False
+    try:
+        settings = await db.get_settings()
+        if str(settings.get(NOTIFY_SETTING, "1")).strip() == "0":
+            return False
+        event_key = f"{kind}:{order.get('id')}"
+        now = time.time()
+        if event_key in _SEEN:
+            return False
+        _SEEN[event_key] = now
+        if len(_SEEN) > _SEEN_MAX:
+            for key in list(_SEEN)[:100]:
+                _SEEN.pop(key, None)
+        await asyncio.wait_for(
+            client.send_message("me", _alert_text(kind, order, reason)), TIMEOUT
+        )
+        return True
+    except Exception:  # noqa: BLE001 - notifikasi tidak boleh mengganggu order
+        logger.warning("Notifikasi userbot gagal dikirim.", exc_info=True)
+        _SEEN.pop(f"{kind}:{order.get('id')}", None)
+        return False
+
+
+async def notifications_enabled(db) -> bool:
+    try:
+        settings = await db.get_settings()
+    except Exception:  # noqa: BLE001 - anggap aktif bila gagal dibaca
+        return True
+    return str(settings.get(NOTIFY_SETTING, "1")).strip() != "0"
+
+
 def has_pending_login(owner_id: int) -> bool:
     return int(owner_id) in _pending
 
@@ -375,8 +448,11 @@ __all__ = [
     "STATUS_ERROR",
     "STATUS_INACTIVE",
     "STATUS_OFFLINE",
+    "NOTIFY_SETTING",
     "cancel_login",
     "configured",
+    "notifications_enabled",
+    "notify_owner",
     "has_pending_login",
     "get_row",
     "logout",

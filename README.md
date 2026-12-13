@@ -1886,7 +1886,25 @@ Semua perubahan tercatat di `audit_log` dengan awalan `userbot_`. Perintah hanya
 diproses dari pesan akun owner ke dirinya sendiri; chat dengan orang lain
 diabaikan.
 
-### 29.4 Uji otomatis
+### 29.4 Notifikasi otomatis
+
+Saat userbot tersambung, pesanan SMM mengirim pemberitahuan ke chat userbot
+(Saved Messages):
+
+- **Pesanan baru** — invoice, layanan, target, jumlah, total, ID pembeli.
+- **Pembayaran sukses** — setelah verifikasi admin, pembayaran saldo, atau
+  pembayaran gateway.
+- **Pesanan gagal** — saat gagal dikirim ke provider atau ditandai gagal admin,
+  lengkap dengan alasan.
+
+Pesan ganda untuk pesanan yang sama diabaikan. Bila userbot mati, notifikasi
+dilewati tanpa menggangu alur pesanan.
+
+Mute: Menu Admin → **🤖 Userbot** → **🔔 Notifikasi: Aktif** / **🔕 Notifikasi:
+Mati**. Nilai disimpan di pengaturan `userbot_notify`; aksi ubah tercatat di
+`audit_log`.
+
+### 29.5 Uji otomatis
 
 ```
 PYTHONPATH=. .venv/bin/python tools/test_userbot.py

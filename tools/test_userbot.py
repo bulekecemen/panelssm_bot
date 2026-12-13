@@ -43,6 +43,11 @@ class FakeClient:
         self.disconnected = False
         self.logged_out = False
         self.connected = True
+        self.sent = []
+
+    async def send_message(self, target, text):
+        self.sent.append((target, text))
+        return None
 
     def is_connected(self):
         return self.connected
@@ -283,6 +288,50 @@ async def main():
         order_service.set_order_status = original_set
     row = await db.fetchone("SELECT order_status FROM orders WHERE id = 1")
     check("menu selesai mengubah status", row["order_status"] == "completed")
+
+    # -------------------------------------- notifikasi pesanan ke userbot
+    check(
+        "default notifikasi userbot aktif",
+        str(await db.get_setting("userbot_notify")) == "1",
+    )
+    userbot._client = None
+    check(
+        "notifikasi diam bila userbot mati",
+        not await userbot.notify_owner(db, "new", {"id": 1}),
+    )
+    userbot._client = client
+    sample = {
+        "id": 99,
+        "invoice": "INV-N99",
+        "service_name": "Followers Test",
+        "target": "@t",
+        "quantity": 1000,
+        "total_price": 15000,
+        "user_telegram_id": 222,
+    }
+    check("notifikasi pesanan terkirim", await userbot.notify_owner(db, "new", sample))
+    check("notifikasi ke Saved Messages", client.sent[-1][0] == "me")
+    check("notifikasi memuat invoice", "INV-N99" in client.sent[-1][1])
+    check(
+        "notifikasi ganda ditolak",
+        not await userbot.notify_owner(db, "new", sample),
+    )
+    await db.set_setting("userbot_notify", "0")
+    check("mute mematikan notifikasi", not await userbot.notify_owner(db, "paid", sample))
+    check("status mute terbaca", not await userbot.notifications_enabled(db))
+    await db.set_setting("userbot_notify", "1")
+    check("notifikasi aktif kembali", await userbot.notifications_enabled(db))
+
+    # Pesanan baru dari alur order ikut mengirim notifikasi.
+    settings = await db.get_settings()
+    service_row = await db.fetchone("SELECT * FROM services WHERE id = 1")
+    user_row_full = await db.fetchone("SELECT * FROM users WHERE telegram_id = 222")
+    before = len(client.sent)
+    await order_service.create_order(
+        db, user_row_full, service_row, 1000, "@baru", settings
+    )
+    check("order baru memicu notifikasi userbot", len(client.sent) == before + 1)
+    check("isi notifikasi order baru", "PESANAN BARU" in client.sent[-1][1])
 
     out = await userbot_menu.dispatch(db, None, 111, ".status")
     check("menu status menampilkan ringkasan", "Saldo beredar" in out)

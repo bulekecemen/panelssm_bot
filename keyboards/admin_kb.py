@@ -85,7 +85,7 @@ def back_admin(data: str = "adm:home", label: str = "⬅️ Admin") -> InlineKey
     return kb([[btn(label, data, style="primary")]])
 
 
-def userbot_menu(active: bool) -> InlineKeyboardMarkup:
+def userbot_menu(active: bool, notify: bool = True) -> InlineKeyboardMarkup:
     """Layar status userbot owner."""
 
     rows = []
@@ -95,6 +95,10 @@ def userbot_menu(active: bool) -> InlineKeyboardMarkup:
     else:
         rows.append([btn("🤖 JADI USERBOT", "adm:ub:rules", style="success")])
         rows.append([btn("🔄 Cek Koneksi", "adm:ub:check", style="primary")])
+    if notify:
+        rows.append([btn("🔔 Notifikasi: Aktif", "adm:ub:notify", style="success")])
+    else:
+        rows.append([btn("🔕 Notifikasi: Mati", "adm:ub:notify", style="danger")])
     rows.append([btn("⬅️ Admin", "adm:home", style="primary")])
     return kb(rows)
 

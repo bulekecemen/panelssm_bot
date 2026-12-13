@@ -1978,7 +1978,9 @@ async def _show_userbot(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     else:
         label = "⚪ Nonaktif"
 
+    notify_on = await userbot_service.notifications_enabled(db)
     lines = ["🤖 <b>Userbot Owner</b>", "", f"Status: <b>{label}</b>"]
+    lines.append(f"Notifikasi pesanan: <b>{'Aktif' if notify_on else 'Mati'}</b>")
     if data.get("pending_login"):
         lines.append("Login sedang berjalan. Tekan Batal untuk menyambung ulang session lama.")
     elif status == userbot_service.STATUS_OFFLINE:
@@ -2004,10 +2006,11 @@ async def _show_userbot(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     lines.append("\nSession disimpan terenkripsi dan tidak pernah dikirim ke chat.")
 
     active = status == userbot_service.STATUS_ACTIVE
+    menu = admin_kb.userbot_menu(active, notify_on)
     if update.callback_query:
-        await helpers.render(update.callback_query, "\n".join(lines), admin_kb.userbot_menu(active))
+        await helpers.render(update.callback_query, "\n".join(lines), menu)
     else:
-        await _reply(update, "\n".join(lines), admin_kb.userbot_menu(active))
+        await _reply(update, "\n".join(lines), menu)
 
 
 async def _route_userbot(
@@ -2056,6 +2059,15 @@ async def _route_userbot(
             "Kode OTP dikirim ke aplikasi Telegram nomor itu.",
             admin_kb.back_admin("adm:ub", "❌ Batal"),
         )
+        return
+
+    if action == "notify":
+        current = await userbot_service.notifications_enabled(db)
+        await db.set_setting(
+            userbot_service.NOTIFY_SETTING, "0" if current else "1"
+        )
+        await db.audit(uid, "userbot_notify", "off" if current else "on")
+        await _show_userbot(update, context)
         return
 
     if action == "check":

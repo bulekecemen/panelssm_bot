@@ -721,6 +721,8 @@ DEFAULT_SETTINGS = {
     # Jumlah deposit terbuka yang boleh dimiliki satu pengguna (1 - 10).
     "deposit_max_open": "2",
     "deposit_instructions": "",
+    # Notifikasi pesanan ke chat userbot owner. "0" = mati (mute).
+    "userbot_notify": "1",
     "nokos_enabled": "1",
     "nokos_api_key": "",
     "nokos_kurs": "16000",
