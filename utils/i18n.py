@@ -283,6 +283,12 @@ STRINGS: "dict[str, dict[str, str]]" = {
         "ms": "Lihat Tagihan",
         "zh": "查看账单",
     },
+    "dep_error": {
+        "id": "⚠️ Gagal membuat deposit. Coba lagi sebentar atau hubungi admin.",
+        "en": "⚠️ Could not create the deposit. Try again shortly or contact the admin.",
+        "ms": "⚠️ Gagal membuat deposit. Cuba lagi sebentar atau hubungi admin.",
+        "zh": "⚠️ 无法创建充值。请稍后重试或联系管理员。",
+    },
     "dep_st_pending": {
         "id": "⏳ Menunggu",
         "en": "⏳ Pending",

@@ -274,7 +274,12 @@ async def _start_auto(
             True,
         )
         return
-    deposit = await deposits.create(db, tg_id, amount, method=kind)
+    try:
+        deposit = await deposits.create(db, tg_id, amount, method=kind)
+    except Exception:  # noqa: BLE001 - tampilkan pesan jelas, bukan error umum
+        logger.exception("Gagal membuat deposit otomatis untuk %s", tg_id)
+        await _fail_create(update, context, lang)
+        return
     try:
         payment = await deposit_pay.create_payment(db, deposit, kind, settings)
     except deposit_pay.DepositPayError as exc:
@@ -361,8 +366,30 @@ async def _new_deposit(
             True,
         )
         return
-    deposit = await deposits.create(db, tg_id, amount)
+    try:
+        deposit = await deposits.create(db, tg_id, amount)
+    except Exception:  # noqa: BLE001 - tampilkan pesan jelas, bukan error umum
+        logger.exception("Gagal membuat deposit untuk %s", tg_id)
+        await _fail_create(update, context, lang)
+        return
     await _show_request(update, context, deposit, lang)
+
+
+async def _fail_create(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, lang: str
+) -> None:
+    """Beri tahu pengguna saat pembuatan deposit gagal (mis. database sibuk)."""
+
+    text = i18n.t(lang, "dep_error")
+    query = getattr(update, "callback_query", None)
+    if query is not None:
+        await helpers.render(
+            query, text, menus.back_menu(i18n.t(lang, "menu_home"), "m:home")
+        )
+        return
+    message = getattr(update, "effective_message", None)
+    if message is not None:
+        await message.reply_text(text, parse_mode=ParseMode.HTML)
 
 
 class _Noop:

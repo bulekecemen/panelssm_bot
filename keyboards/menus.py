@@ -628,9 +628,9 @@ def payment_options(
         rows.append([primary(i18n.t(lang, "btn_pay_manual"), f"pmo:{order_id}:m")])
     if not rows:
         rows.append([neutral(i18n.t(lang, "contact"), "m:contact")])
-    if saldo <= 0:
-        # Saldo belum cukup: beri jalan langsung ke menu deposit.
-        rows.append([primary(i18n.t(lang, "dep_btn"), "m:dep")])
+    # Tombol Isi Saldo selalu tampil: pengguna bisa menambah saldo kapan saja,
+    # juga saat saldo belum cukup atau metode transfer belum tersedia.
+    rows.append([primary(i18n.t(lang, "dep_btn"), "m:dep")])
     rows.append(
         [
             primary(i18n.t(lang, "btn_check_order"), f"od:{order_id}"),

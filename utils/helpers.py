@@ -724,6 +724,9 @@ async def _render_locked(
     message = getattr(query, "message", None)
     chat = getattr(message, "chat", None)
     bot = getattr(query, "bot", None)
+    if chat is not None and bot is not None and not hasattr(chat, "send_message"):
+        # Objek chat tanpa metode kirim (mis. SimpleNamespace) memakai bot.
+        chat = _ChatProxy(bot, int(getattr(chat, "id", 0) or 0))
     pressed_id = getattr(message, "message_id", None)
     chat_id = 0
 
@@ -836,6 +839,25 @@ async def _record_screen(chat_id: int, text: str, message: Any) -> None:
         logger.debug("Gagal mencatat layar bot ke riwayat chat.", exc_info=True)
 
 
+class _ChatProxy:
+    """``chat`` tiruan dengan ``send_message``/``send_photo`` lewat bot.
+
+    Saat pesan lama tidak bisa diedit, ``_render_locked`` mengirim layar baru
+    lewat ``chat.send_message``. Objek chat tiruan harus punya metode itu,
+    kalau tidak alur teks (mis. nominal deposit) gagal dengan AttributeError.
+    """
+
+    def __init__(self, bot, chat_id: int) -> None:
+        self._bot = bot
+        self.id = int(chat_id)
+
+    async def send_message(self, text: str, **kwargs: Any) -> Any:
+        return await self._bot.send_message(chat_id=self.id, text=text, **kwargs)
+
+    async def send_photo(self, photo: Any, **kwargs: Any) -> Any:
+        return await self._bot.send_photo(chat_id=self.id, photo=photo, **kwargs)
+
+
 class ScreenRef:
     """Pesan ringan agar :func:`render` bisa mengedit pesan tertentu.
 
@@ -845,7 +867,7 @@ class ScreenRef:
 
     def __init__(self, bot, chat_id: int, message_id: int) -> None:
         self.bot = bot
-        self.chat = SimpleNamespace(id=int(chat_id))
+        self.chat = _ChatProxy(bot, int(chat_id))
         self.message_id = int(message_id)
         self.text = None
         self.caption = None

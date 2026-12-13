@@ -1862,7 +1862,9 @@ async def _show_payment_card(
         lines.append(i18n.t(lang, "pay_pick"))
         if manual:
             lines.append(i18n.t(lang, "pay_manual_after"))
-    elif not saldo:
+    else:
+        # Tidak ada metode aktif: tetap jelaskan langkah yang bisa dipakai
+        # (hubungi admin atau isi saldo), walau saldo pengguna mencukupi.
         lines.append("")
         lines.append(i18n.t(lang, "pay_none"))
     text = "\n".join(lines)
