@@ -678,9 +678,13 @@ Alur:
 
 1. Katalog disinkronkan dari `GET /v1/item?per_page=all` ke tabel
    `skp_categories`, `skp_products`, dan `skp_variants` (upsert per ID API).
-2. Pembeli memilih kategori → produk → varian, lalu mengisi data sesuai
-   `required_fields` item. Tombol **Cek ID** muncul hanya bila
-   `validation.available` bernilai true.
+2. Pembeli memilih salah satu kelompok tetap (**🔎 SEMUA**, **🛍️ Aplikasi
+   Premium**, **🎮 Game**, **💳 E-Wallet**, **📶 Top Up & Digital Services**,
+   **🎟️ Voucher**, **📈 SMM**, **🧾 Tagihan (PPOB)**) lalu memilih varian
+   langsung dari daftar datar 8 item per halaman. Chip filter (region Game,
+   jenis SMM, operator Digital, dan seterusnya) serta tombol **🔎 Cari**
+   menyaring varian tanpa mengubah nama, SKU, atau harga dari API. Tombol
+   **Cek ID** muncul hanya bila `validation.available` bernilai true.
 3. Bot membuat invoice lokal. Pembeli memilih metode: QRIS otomatis
    (SEKALIPAY merchant, ZANNPAY, TOKOSHOPP) atau transfer bank manual.
 4. Saat QRIS lunas (webhook atau job 20 detik), bot menandai pesanan lunas dan
@@ -715,8 +719,15 @@ Catatan:
   agar job lama tidak memprosesnya. Pembeli bisa menekan **🔄 Cek Pembayaran**.
 - Webhook SekaliPay/ZANNPAY dikenali dari `ref_id` tagihan SKP; TOKOSHOPP
   memakai polling karena tidak punya webhook.
-- Batasan: top up saldo, stock lock, inquiry pascabayar, dan leaderboard belum
-  punya menu bot. Endpoint tersebut bisa dipanggil dari dashboard SekaliPay.
+- Kategori API dipetakan ke kolom `skp_categories.group_key` (7 kelompok
+  tetap). Kategori lama tanpa `group_key` diisi otomatis saat menu katalog
+  dibuka. Urutan item A–Z dan warna tombol berulang tetap (tidak acak).
+- Tagihan pascabayar menjalankan `POST /v1/trx/inquiry` saat pesanan lunas,
+  lalu mengirim `inquiry_token` ke `POST /v1/trx`. Bila nominal tagihan dari
+  server lebih besar dari yang dibayar, pesanan ditahan (`submit_failed`) dan
+  admin diberi tahu untuk refund.
+- Batasan: top up saldo, stock lock, dan leaderboard belum punya menu bot.
+  Endpoint tersebut bisa dipanggil dari dashboard SekaliPay.
 
 ### Webhook pembayaran generik
 

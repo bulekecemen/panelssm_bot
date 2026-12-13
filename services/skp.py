@@ -49,16 +49,192 @@ FINAL_STATUSES = {"completed", "failed", "canceled", "refunded", "partial"}
 PAID_TRX = {"paid", "completed", "success", "settlement"}
 FAILED_TRX = {"failed", "canceled", "cancelled", "expired", "refunded", "deny"}
 
-# Kelompok tombol bawaan. Kategori API dipetakan lewat kata kunci nama/slug.
-CATEGORY_GROUPS = (
-    ("🛍️ APK PREMIUM", "apk premium,apk,aplikasi,premium,netflix,spotify,canva", 1),
-    ("🎮 TOP UP GAME", "top up game,topup game,game,diamond,mlbb,free fire,pubg,genshin", 2),
-    ("🎟️ VOUCHER GAME", "voucher game,voucher,steam,google play", 3),
-    ("📶 PULSA & PAKET DATA", "pulsa,paket data,paket,data,kuota,internet", 4),
-    ("💳 E-WALLET", "e-wallet,ewallet,e wallet,dana,ovo,gopay,shopeepay,linkaja", 5),
-    ("🧾 PPOB", "ppob,pln,pdam,bpjs,tagihan,pascabayar", 6),
-    ("📈 SOCIAL MEDIA", "social media,smm,instagram,tiktok,facebook,youtube", 7),
+# Kelompok katalog tetap (urutan tampil). Setiap kategori API dipetakan ke
+# salah satu kelompok lewat kata kunci nama/slug saat sinkronisasi.
+CATALOG_GROUPS: "dict[str, dict[str, Any]]" = {
+    "apk": {
+        "label": "🛍️ APLIKASI PREMIUM",
+        "emoji": "🛍️",
+        "order": 1,
+        "keywords": (
+            "apk premium,aplikasi premium,aplikasi,premium,streaming,netflix,"
+            "spotify,canva,gemini,editor,lisensi,akun premium"
+        ),
+    },
+    "game": {
+        "label": "🎮 GAME",
+        "emoji": "🎮",
+        "order": 2,
+        "keywords": (
+            "top up game,topup game,game,diamond,mlbb,mobile legends,free fire,"
+            "pubg,genshin,uc,valorant"
+        ),
+    },
+    "ewallet": {
+        "label": "💳 E-WALLET",
+        "emoji": "💳",
+        "order": 3,
+        "keywords": (
+            "e-wallet,ewallet,e wallet,dana,ovo,gopay,shopeepay,linkaja,astra,"
+            "brizzi,flazz,e-money,tapcash"
+        ),
+    },
+    "digital": {
+        "label": "📶 TOP UP & DIGITAL SERVICES",
+        "emoji": "📶",
+        "order": 4,
+        "keywords": (
+            "pulsa,paket data,paket,data,kuota,internet,sms,telepon,digital,"
+            "top up,telkomsel,indosat,xl,axis,tri,smartfren"
+        ),
+    },
+    "voucher": {
+        "label": "🎟️ VOUCHER",
+        "emoji": "🎟️",
+        "order": 5,
+        "keywords": "voucher,gift card,google play,steam",
+    },
+    "smm": {
+        "label": "📈 SMM",
+        "emoji": "📈",
+        "order": 6,
+        "keywords": (
+            "smm,social media,instagram,tiktok,facebook,youtube,followers,"
+            "likes,views,saves,story"
+        ),
+    },
+    "tagihan": {
+        "label": "🧾 TAGIHAN (PPOB)",
+        "emoji": "🧾",
+        "order": 7,
+        "keywords": "ppob,pln,pdam,bpjs,tagihan,pascabayar,pajak,air,tv kabel",
+    },
+}
+
+GROUP_ORDER = tuple(
+    key for key, _info in sorted(CATALOG_GROUPS.items(), key=lambda item: item[1]["order"])
 )
+# Urutan pencocokan kata kunci: yang lebih khusus lebih dulu agar "voucher game"
+# masuk VOUCHER, bukan GAME.
+GROUP_MATCH_ORDER = ("smm", "tagihan", "ewallet", "voucher", "apk", "game", "digital")
+
+# Chip filter per kelompok: (key, label, kata kunci dipisah koma).
+CATALOG_FILTERS: "dict[str, tuple[tuple[str, str, str], ...]]" = {
+    "game": (
+        ("indonesia", "🇮🇩 Indonesia", "indonesia"),
+        ("membership", "Membership", "membership"),
+        ("diamond", "Diamond", "diamond"),
+        ("brazil", "Brazil", "brazil"),
+        ("filipina", "Filipina", "filipina,philippines"),
+        ("global", "Global", "global"),
+        ("malaysia", "Malaysia", "malaysia"),
+        ("russia", "Russia", "russia"),
+        ("singapore", "Singapore", "singapore"),
+        ("turkey", "Turkey", "turkey"),
+    ),
+    "digital": (
+        ("sms", "📞 SMS & Telepon", "sms,telepon,phone"),
+        ("data", "Paket Data", "paket data,kuota,data"),
+        ("telkomsel", "Telkomsel", "telkomsel,tsel"),
+        ("indosat", "Indosat", "indosat,im3"),
+        ("xl", "XL / Axis", "xl,axis"),
+        ("tri", "Tri", "tri"),
+        ("smartfren", "Smartfren", "smartfren"),
+        ("byu", "By.U", "by.u,byu"),
+    ),
+    "smm": (
+        ("followers", "Followers", "followers,follower"),
+        ("likes", "Likes", "likes,like"),
+        ("saves", "Saves", "saves,save"),
+        ("story", "Story", "story"),
+        ("views", "Views", "views,view"),
+        ("indonesia", "🇮🇩 Indonesia", "indonesia"),
+    ),
+    "apk": (
+        ("streaming", "🎬 Streaming & Musik", "streaming,musik,netflix,spotify,vidio"),
+        ("tools", "🛠️ Tools & Utilitas", "tools,utilitas,vpn,antivirus,windows"),
+        ("editor", "🎨 Editor & Kreatif", "editor,kreatif,canva,adobe,capcut"),
+        ("edukasi", "📚 Edukasi & Produktivitas", "edukasi,belajar,produktivitas,office"),
+    ),
+    "voucher": (
+        ("game", "🎟️ Voucher Game", "game,diamond,uc,steam"),
+        ("gift", "🎬 Gift Card", "gift card,giftcard,google play,itunes"),
+    ),
+    "ewallet": (
+        ("lokal", "💵 E-Wallet Lokal", "dana,ovo,gopay,grab,shopeepay,astra"),
+        ("kartu", "💳 Kartu / Uang Elektronik", "flazz,brizzi,e-money,tapcash,kartu"),
+    ),
+    "tagihan": (
+        ("internet", "🌐 Internet & TV Kabel", "internet,indiHome,first media,biznet,cbn"),
+        ("bpjs", "🏥 BPJS & PLN", "bpjs,pln"),
+        ("utilitas", "⛽ Utilitas (Gas/PDAM)", "gas,pdam,air"),
+        ("tv", "📺 TV Berlangganan", "tv,nonton"),
+    ),
+}
+
+
+def group_key(name: str) -> str:
+    """Kunci kelompok katalog untuk sebuah kategori API."""
+
+    text = str(name or "").lower()
+    for key in GROUP_MATCH_ORDER:
+        info = CATALOG_GROUPS[key]
+        if any(word in text for word in info["keywords"].split(",") if word):
+            return key
+    return ""
+
+
+def group_info(key: str) -> "dict[str, Any] | None":
+    info = CATALOG_GROUPS.get(str(key or ""))
+    if not info:
+        return None
+    return {
+        "key": key,
+        "label": info["label"],
+        "emoji": info["emoji"],
+        "order": info["order"],
+    }
+
+
+def group_label(name: str) -> "tuple[str, str, int]":
+    """Label tombol, emoji, dan urutan untuk sebuah kategori API."""
+
+    info = CATALOG_GROUPS.get(group_key(name))
+    if info:
+        return info["label"], info["emoji"], info["order"]
+    return f"📦 {name}".strip(), "📦", 50
+
+
+
+def process_badge(process: Any) -> str:
+    """Badge pengiriman sesuai ``order_process`` API."""
+
+    value = str(process or "").lower()
+    if value in ("auto", "h2h"):
+        return "⚡ Pengiriman Instan"
+    if value == "manual":
+        return "🛠️ Diproses Admin"
+    if value == "smm":
+        return "📈 Proses Bertahap"
+    return ""
+
+
+def stock_text(stock: Any) -> str:
+    value = _int(stock, -1)
+    return "⛔ Habis" if value == 0 else "● Tersedia"
+
+
+def compare_price(row: Mapping[str, Any]) -> int:
+    """Harga coret bila API menyediakannya di ``provider_meta``."""
+
+    meta = _json_load(row.get("provider_meta"), {})
+    if not isinstance(meta, dict):
+        return 0
+    for key in ("compare_price", "normal_price", "price_before", "original_price"):
+        value = _int(meta.get(key), 0)
+        if value > 0:
+            return value
+    return 0
 
 
 # --------------------------------------------------------------------- util
@@ -84,16 +260,6 @@ def _int(value: Any, default: int = 0) -> int:
         return int(float(str(value).replace(".", "").replace(",", ".")))
     except (TypeError, ValueError):
         return default
-
-
-def group_label(name: str) -> "tuple[str, str, int]":
-    """Label tombol, emoji, dan urutan untuk sebuah kategori API."""
-
-    text = str(name or "").lower()
-    for label, keywords, order in CATEGORY_GROUPS:
-        if any(word in text for word in keywords.split(",")):
-            return label, label.split(" ", 1)[0], order
-    return f"📦 {name}".strip(), "📦", 50
 
 
 # ------------------------------------------------------------------ kredensial
@@ -164,6 +330,11 @@ def error_message(exc: Exception) -> str:
         "REQUIRED_FIELD_MISSING": "Data tujuan pesanan belum lengkap.",
         "SMM_ORDER_REQUIRES_JSON_NOTE": "Format note SMM tidak valid.",
         "POSTPAID_INQUIRY_EXPIRED": "Tagihan kedaluwarsa. Lakukan inquiry ulang.",
+        "POSTPAID_INQUIRY_FAILED": "Cek tagihan gagal. Coba lagi atau proses manual.",
+        "POSTPAID_BILL_CHANGED": (
+            "Nominal tagihan berubah dan lebih besar dari pembayaran. "
+            "Periksa manual sebelum memproses."
+        ),
         "RATE_LIMIT_EXCEEDED": "Terlalu banyak request ke SekaliPay. Tunggu sebentar.",
         "TRX_NOT_FOUND": "Transaksi tidak ditemukan di SekaliPay.",
         "TRANSACTION_NOT_FOUND": "Transaksi tidak ditemukan di SekaliPay.",
@@ -282,6 +453,7 @@ def _iter_catalog(payload: Any) -> "tuple[list[dict], list[dict], list[dict]]":
                 "button_label": label,
                 "emoji": icon if icon and len(icon) <= 4 else emoji,
                 "sort_order": order,
+                "group_key": group_key(name),
             }
         return api_id
 
@@ -420,13 +592,15 @@ async def sync_catalog(db: Database, full: bool = False) -> "dict[str, Any]":
         for row in categories:
             await conn.execute(
                 "INSERT INTO skp_categories(api_id, name, slug, button_label, emoji, "
-                "keywords, sort_order, is_active, created_at, updated_at) "
-                "VALUES(?,?,?,?,?,?,?,1,?,?) "
+                "keywords, sort_order, group_key, is_active, created_at, updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,1,?,?) "
                 "ON CONFLICT(api_id) DO UPDATE SET name = excluded.name, "
-                "slug = excluded.slug, emoji = CASE WHEN skp_categories.button_label "
-                "IS NULL THEN excluded.emoji ELSE skp_categories.emoji END, "
+                "slug = excluded.slug, "
                 "button_label = COALESCE(skp_categories.button_label, excluded.button_label), "
-                "sort_order = skp_categories.sort_order, updated_at = excluded.updated_at",
+                "emoji = CASE WHEN skp_categories.button_label IS NULL "
+                "THEN excluded.emoji ELSE skp_categories.emoji END, "
+                "sort_order = excluded.sort_order, "
+                "group_key = excluded.group_key, updated_at = excluded.updated_at",
                 (
                     row["api_id"],
                     row["name"],
@@ -435,6 +609,7 @@ async def sync_catalog(db: Database, full: bool = False) -> "dict[str, Any]":
                     row["emoji"],
                     "",
                     row["sort_order"],
+                    row["group_key"],
                     now,
                     now,
                 ),
@@ -527,6 +702,180 @@ async def sale_categories(db: Database) -> "list[dict[str, Any]]":
         "WHERE c.is_active = 1 GROUP BY c.id HAVING total > 0 "
         "ORDER BY c.sort_order ASC, c.name ASC"
     )
+
+
+async def catalog_groups(db: Database) -> "list[dict[str, Any]]":
+    """Kelompok katalog tetap beserta jumlah varian aktifnya."""
+
+    # Kategori hasil sinkronisasi versi lama belum punya group_key: isi sekali
+    # dari nama kategori agar tidak semuanya jatuh ke LAINNYA.
+    blanks = await db.fetchall(
+        "SELECT id, name FROM skp_categories "
+        "WHERE group_key IS NULL OR group_key = ''"
+    )
+    for row in blanks:
+        key = group_key(str(row.get("name") or ""))
+        if key:
+            await db.execute(
+                "UPDATE skp_categories SET group_key = ? WHERE id = ?",
+                (key, int(row["id"])),
+            )
+    rows = await db.fetchall(
+        "SELECT COALESCE(c.group_key, '') AS group_key, COUNT(v.id) AS total "
+        "FROM skp_categories c "
+        "JOIN skp_products p ON p.category_key = c.api_id AND p.is_active = 1 "
+        "JOIN skp_variants v ON v.product_id = p.id AND v.status = 'active' "
+        "WHERE c.is_active = 1 GROUP BY COALESCE(c.group_key, '')"
+    )
+    counts = {str(row.get("group_key") or ""): int(row.get("total") or 0) for row in rows}
+    groups: "list[dict[str, Any]]" = []
+    for key in GROUP_ORDER:
+        total = counts.get(key, 0)
+        if total <= 0:
+            continue
+        groups.append({**group_info(key), "total": total})
+    other = sum(
+        total for key, total in counts.items() if key and key not in CATALOG_GROUPS
+    ) + counts.get("", 0)
+    if other > 0:
+        groups.append(
+            {"key": "other", "label": "📦 LAINNYA", "emoji": "📦", "order": 50, "total": other}
+        )
+    return groups
+
+
+async def catalog_total(db: Database) -> int:
+    return int(
+        await db.scalar(
+            "SELECT COUNT(v.id) FROM skp_variants v "
+            "JOIN skp_products p ON p.id = v.product_id AND p.is_active = 1 "
+            "JOIN skp_categories c ON c.api_id = p.category_key AND c.is_active = 1 "
+            "WHERE v.status = 'active'"
+        )
+    )
+
+
+def _filter_clause(keywords: str) -> "tuple[str, list[Any]]":
+    parts: "list[str]" = []
+    params: "list[Any]" = []
+    for word in str(keywords or "").split(","):
+        word = word.strip().lower()
+        if not word:
+            continue
+        parts.append("(LOWER(p.name) LIKE ? OR LOWER(v.name) LIKE ? OR LOWER(v.sku) LIKE ?)")
+        params.extend([f"%{word}%", f"%{word}%", f"%{word}%"])
+    return ("(" + " OR ".join(parts) + ")") if parts else "", params
+
+
+def filter_chips(group: str) -> "tuple[tuple[str, str, str], ...]":
+    return CATALOG_FILTERS.get(str(group or ""), ())
+
+
+def filter_label(group: str, key: str) -> str:
+    if key == "all":
+        return "Semua"
+    for chip_key, label, _keywords in filter_chips(group):
+        if chip_key == key:
+            return label
+    return ""
+
+
+async def available_filters(db: Database, group: str) -> "list[dict[str, Any]]":
+    """Chip filter yang ada datanya, beserta jumlah varian."""
+
+    chips = filter_chips(group)
+    if not chips:
+        return []
+    base_without_group = (
+        "FROM skp_variants v JOIN skp_products p ON p.id = v.product_id "
+        "JOIN skp_categories c ON c.api_id = p.category_key "
+        "WHERE v.status = 'active' AND p.is_active = 1 AND c.is_active = 1 "
+    )
+    base = (
+        "FROM skp_variants v JOIN skp_products p ON p.id = v.product_id "
+        "JOIN skp_categories c ON c.api_id = p.category_key "
+        "WHERE v.status = 'active' AND p.is_active = 1 AND c.is_active = 1 "
+    )
+    group_sql, group_params = _group_clause(group)
+    total_all = int(
+        await db.scalar(
+            f"SELECT COUNT(*) {base_without_group} AND {group_sql}",
+            group_params,
+            0,
+        )
+    )
+    result: "list[dict[str, Any]]" = [
+        {"key": "all", "label": "Semua", "total": total_all}
+    ]
+    for key, label, keywords in chips:
+        clause, params = _filter_clause(keywords)
+        if not clause:
+            continue
+        total = int(
+            await db.scalar(
+                f"SELECT COUNT(*) {base} AND {group_sql} AND {clause}",
+                group_params + params,
+                0,
+            )
+        )
+        if total > 0:
+            result.append({"key": key, "label": label, "total": total})
+    return result
+
+
+def _group_clause(group: str) -> "tuple[str, list[Any]]":
+    if not group or group == "all":
+        return "1 = 1", []
+    if group == "other":
+        known = ",".join(f"'{key}'" for key in CATALOG_GROUPS)
+        return f"(c.group_key IS NULL OR c.group_key = '' OR c.group_key NOT IN ({known}))", []
+    return "c.group_key = ?", [group]
+
+
+async def group_variants(
+    db: Database,
+    group: str = "",
+    filter_key: str = "",
+    search: str = "",
+    page: int = 0,
+    per_page: int = 8,
+) -> "tuple[list[dict[str, Any]], int]":
+    """Daftar varian datar untuk satu kelompok, filter, dan pencarian."""
+
+    base = (
+        "FROM skp_variants v JOIN skp_products p ON p.id = v.product_id "
+        "JOIN skp_categories c ON c.api_id = p.category_key "
+        "WHERE v.status = 'active' AND p.is_active = 1 AND c.is_active = 1 "
+    )
+    params: "list[Any]" = []
+    group_sql, group_params = _group_clause(group)
+    base += f" AND {group_sql}"
+    params.extend(group_params)
+    if filter_key:
+        clauses = [
+            keywords for key, _label, keywords in filter_chips(group) if key == filter_key
+        ]
+        if clauses:
+            clause, clause_params = _filter_clause(clauses[0])
+            if clause:
+                base += f" AND {clause}"
+                params.extend(clause_params)
+    term = str(search or "").strip()
+    if term:
+        base += " AND (p.name LIKE ? OR v.name LIKE ? OR v.sku LIKE ?)"
+        params.extend([f"%{term}%", f"%{term}%", f"%{term}%"])
+    total = int(await db.scalar(f"SELECT COUNT(*) {base}", params, 0))
+    rows = await db.fetchall(
+        "SELECT v.*, p.name AS product_name, p.category_key, "
+        "c.name AS category_name, c.group_key AS group_key, "
+        "c.markup_percent AS cat_markup_percent, "
+        "c.markup_fixed AS cat_markup_fixed "
+        + base
+        + " ORDER BY p.name COLLATE NOCASE ASC, v.price ASC, v.name COLLATE NOCASE ASC "
+        "LIMIT ? OFFSET ?",
+        params + [int(per_page), int(page) * int(per_page)],
+    )
+    return rows, total
 
 
 async def category(db: Database, category_id: int) -> "dict[str, Any] | None":
@@ -723,6 +1072,25 @@ async def cancel_order(db: Database, order_id: int, by_admin: bool = False) -> s
     return "Pesanan dibatalkan."
 
 
+def is_postpaid(order: Mapping[str, Any]) -> bool:
+    """True bila pesanan termasuk tagihan pascabayar (butuh inquiry)."""
+
+    process = str(order.get("order_process") or "").lower()
+    return process in ("postpaid", "pascabayar", "ppob", "inquiry") or (
+        group_key(str(order.get("category_name") or "")) == "tagihan"
+    )
+
+
+def _postpaid_target(order: Mapping[str, Any]) -> str:
+    target = _json_load(order.get("target"), {})
+    if not isinstance(target, dict):
+        return ""
+    for key, value in target.items():
+        if field_kind(str(key)) == "target" and clean_text(value, 200):
+            return clean_text(value, 200)
+    return ""
+
+
 def _cart(order: Mapping[str, Any]) -> "dict[str, Any]":
     target = _json_load(order.get("target"), {})
     if not isinstance(target, dict):
@@ -913,10 +1281,51 @@ async def submit_order(bot, db: Database, order_id: int) -> "tuple[bool, str]":
     )
     if not claimed:
         return False, "Pesanan sedang diproses proses lain."
-    payload = {"ref_id": order["ref_id"], "carts": [_cart(order)]}
+    cart = _cart(order)
     try:
         client = await build_client(db)
         try:
+            if is_postpaid(order):
+                # Tagihan wajib inquiry dulu; nominal final diambil dari server.
+                target = _postpaid_target(order)
+                if not target:
+                    raise SekalipayResellerError(
+                        "Nomor/ID pelanggan tagihan kosong.", "REQUIRED_FIELD_MISSING"
+                    )
+                info = await asyncio.to_thread(
+                    client.inquiry, order["item_id"], target
+                )
+                token = clean_text(info.get("inquiry_token") or "", 120)
+                total = _int(info.get("total") or info.get("bill_amount"), 0)
+                if not token:
+                    raise SekalipayResellerError(
+                        "Token inquiry tagihan tidak diterima.",
+                        "POSTPAID_INQUIRY_FAILED",
+                    )
+                if total > _int(order.get("sell_price"), 0):
+                    raise SekalipayResellerError(
+                        "Tagihan "
+                        f"{format_rupiah(total)} lebih besar dari pembayaran "
+                        f"{format_rupiah(order.get('sell_price'))}.",
+                        "POSTPAID_BILL_CHANGED",
+                    )
+                cart["quantity"] = 1
+                cart["note"] = target
+                cart["inquiry_token"] = token
+                await db.execute(
+                    "UPDATE skp_orders SET admin_note = ?, updated_at = ? WHERE id = ?",
+                    (
+                        clean_text(
+                            "Tagihan "
+                            f"{info.get('nama') or '-'} | {info.get('periode') or '-'} | "
+                            f"{format_rupiah(total)}",
+                            200,
+                        ),
+                        utc_iso(),
+                        int(order["id"]),
+                    ),
+                )
+            payload = {"ref_id": order["ref_id"], "carts": [cart]}
             data = await asyncio.to_thread(client.create_transaction, payload)
         finally:
             client.close()
@@ -1061,8 +1470,18 @@ async def ingest_webhook(
 
 
 __all__ = [
+    "available_filters",
+    "catalog_groups",
+    "catalog_total",
     "check_connection",
+    "compare_price",
     "create_order",
+    "filter_chips",
+    "filter_label",
+    "group_info",
+    "group_variants",
+    "process_badge",
+    "stock_text",
     "error_message",
     "get_order",
     "ingest_webhook",

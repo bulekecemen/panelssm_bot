@@ -117,18 +117,77 @@ async def _show_home(query, context: ContextTypes.DEFAULT_TYPE) -> None:
             skp_kb.back(i18n.t(lang, "menu_home"), "m:home"),
         )
         return
-    rows = await skp.sale_categories(db)
-    if not rows:
+    groups = await skp.catalog_groups(db)
+    if not groups:
         await helpers.render(
             query,
             i18n.t(lang, "skp_home_title") + "\n\n" + i18n.t(lang, "skp_empty"),
             skp_kb.back(i18n.t(lang, "menu_home"), "m:home"),
         )
         return
+    total = await skp.catalog_total(db)
     await helpers.render(
         query,
-        i18n.t(lang, "skp_home_title") + "\n" + i18n.t(lang, "skp_pick_cat"),
-        skp_kb.home(rows, lang=lang),
+        "🛍️ <b>Katalog Produk SekaliPay</b>\n"
+        "Silakan pilih kategori produk:",
+        skp_kb.catalog_home(groups, total, lang),
+    )
+
+
+async def _show_catalog(
+    query,
+    context: ContextTypes.DEFAULT_TYPE,
+    group: str = "all",
+    filter_key: str = "all",
+    page: int = 0,
+) -> None:
+    """Daftar varian datar satu kelompok dengan chip filter."""
+
+    db = _db(context)
+    lang = await _lang(query, context)
+    key = "" if str(group or "") in ("", "all") else str(group)
+    active_filter = "" if str(filter_key or "") in ("", "all") else str(filter_key)
+    rows_data, total = await skp.group_variants(
+        db,
+        group=key,
+        filter_key=active_filter,
+        page=max(0, page),
+        per_page=PER_PAGE,
+    )
+    info = skp.group_info(key) if key else {
+        "label": "🔎 SEMUA",
+        "emoji": "🔎",
+    }
+    if not info:
+        info = {"label": "📦 LAINNYA", "emoji": "📦"}
+    title = f"{info['emoji']} <b>{esc(info['label'])} — Pilih nominal/layanan</b>"
+    lines = [title, f"<b>{total}</b> varian"]
+    chip_label = skp.filter_label(key, active_filter) if active_filter else ""
+    if chip_label:
+        lines.append(f"Filter: {esc(chip_label)}")
+    pages = max(1, math.ceil(total / PER_PAGE))
+    lines.append(f"Halaman {max(0, page) + 1} / {pages}")
+    if not rows_data:
+        lines.append("")
+        lines.append("Tidak ada varian pada filter ini.")
+    chips = await skp.available_filters(db, key) if key else []
+    settings = await db.get_settings()
+    rows_ready = [
+        {**row, "sell_price": skp.sell_price(row.get("price"), row, settings)}
+        for row in rows_data
+    ]
+    await helpers.render(
+        query,
+        "\n".join(lines),
+        skp_kb.catalog(
+            rows_ready,
+            key or "all",
+            active_filter or "all",
+            max(0, page),
+            pages,
+            chips,
+            lang,
+        ),
     )
 
 
@@ -187,7 +246,14 @@ async def _show_product(query, context: ContextTypes.DEFAULT_TYPE, product_id: i
     )
 
 
-async def _show_variant(query, context: ContextTypes.DEFAULT_TYPE, variant_id: int) -> None:
+async def _show_variant(
+    query,
+    context: ContextTypes.DEFAULT_TYPE,
+    variant_id: int,
+    group: str = "",
+    filter_key: str = "",
+    page: int = 0,
+) -> None:
     db = _db(context)
     row = await skp.variant(db, int(variant_id))
     if not row:
@@ -196,14 +262,26 @@ async def _show_variant(query, context: ContextTypes.DEFAULT_TYPE, variant_id: i
     settings = await db.get_settings()
     lang = await _lang(query, context)
     price = skp.sell_price(row.get("price"), row, settings)
+    compare = skp.compare_price(row)
     fields = skp.normalize_fields(row.get("required_fields"))
+    stock = int(row.get("stock") or -1)
     lines = [
         f"💎 <b>{esc(row.get('product_name'))}</b>",
         f"{i18n.t(lang, 'lbl_name')}: {esc(row.get('name'))}",
         f"{i18n.t(lang, 'lbl_price')}: <b>{format_rupiah(price)}</b>",
-        f"{i18n.t(lang, 'lbl_process')}: {esc((row.get('order_process') or 'otomatis').upper())}",
     ]
-    stock = int(row.get("stock") or -1)
+    if compare > price:
+        lines.append(f"Harga normal: <s>{format_rupiah(compare)}</s>")
+    lines.append(f"Status: {skp.stock_text(stock)}")
+    badge = skp.process_badge(row.get("order_process"))
+    if badge:
+        lines.append(badge)
+    lines.extend(
+        [
+            f"{i18n.t(lang, 'lbl_category')}: {esc(row.get('category_name') or '-')}",
+            f"{i18n.t(lang, 'lbl_process')}: {esc((row.get('order_process') or 'otomatis').upper())}",
+        ]
+    )
     if stock >= 0:
         lines.append(f"{i18n.t(lang, 'lbl_stock')}: {stock}")
     lines.append("")
@@ -215,6 +293,11 @@ async def _show_variant(query, context: ContextTypes.DEFAULT_TYPE, variant_id: i
         lines.append(f"• {esc(field['label'])}")
     if skp.validation_available(row):
         lines.append("\n" + i18n.t(lang, "skp_check_note"))
+    back_data = (
+        f"skp:g:{group}:{filter_key or 'all'}:{int(page)}"
+        if group
+        else f"skp:p:{row['product_id']}:0"
+    )
     await helpers.render(
         query,
         "\n".join(lines),
@@ -225,6 +308,7 @@ async def _show_variant(query, context: ContextTypes.DEFAULT_TYPE, variant_id: i
             out_of_stock=stock == 0,
             notify_label=i18n.t(lang, "stock_btn"),
             lang=lang,
+            back_data=back_data,
         ),
     )
 
@@ -550,9 +634,19 @@ async def cb_skp(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             page = int(args[1]) if len(args) > 1 and args[1].isdigit() else 0
             await _show_product(query, context, int(args[0]), page)
             return
+        if action in ("g", "f") and args and args[0]:
+            await helpers.safe_answer(query)
+            group = args[0]
+            filter_key = args[1] if len(args) > 1 and args[1] else "all"
+            page = int(args[2]) if len(args) > 2 and args[2].isdigit() else 0
+            await _show_catalog(query, context, group, filter_key, page)
+            return
         if action == "v" and args and args[0].isdigit():
             await helpers.safe_answer(query)
-            await _show_variant(query, context, int(args[0]))
+            group = args[1] if len(args) > 1 and args[1] else ""
+            filter_key = args[2] if len(args) > 2 and args[2] else ""
+            page = int(args[3]) if len(args) > 3 and args[3].isdigit() else 0
+            await _show_variant(query, context, int(args[0]), group, filter_key, page)
             return
         if action == "na" and args and args[0].isdigit():
             db = _db(context)
@@ -643,9 +737,11 @@ async def cb_skp(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if action == "search":
             await helpers.safe_answer(query)
             context.user_data["state"] = "skp_search"
+            context.user_data["skp_search_group"] = args[0] if args else "all"
             await helpers.render(
                 query,
-                "🔎 <b>Cari Produk</b>\n\nKetik nama produk atau layanan.\n"
+                "🔎 <b>Cari Varian Produk</b>\n\n"
+                "Ketik nama produk atau layanan.\n"
                 "Ketik /cancel untuk membatalkan.",
                 skp_kb.back("⬅️ Kembali", "skp:home"),
             )
@@ -684,31 +780,26 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> boo
     if state == "skp_search":
         context.user_data.pop("state", None)
         db = _db(context)
-        rows, total = await skp.sale_products(db, search=text, page=0, per_page=PER_PAGE)
+        group = str(context.user_data.pop("skp_search_group", "all") or "all")
+        key = "" if group in ("", "all") else group
+        rows, total = await skp.group_variants(
+            db, group=key, search=text, page=0, per_page=PER_PAGE
+        )
         if not rows:
             await message.reply_text(
-                f"🔎 Tidak ada produk yang cocok dengan <b>{esc(text)}</b>.",
+                f"🔎 Tidak ada varian yang cocok dengan <b>{esc(text)}</b>.",
                 reply_markup=skp_kb.back("🛍️ Katalog", "skp:home"),
                 parse_mode=ParseMode.HTML,
             )
             return True
-        rows_kb: "list[list[Any]]" = []
-        from keyboards.menus import btn, kb, neutral
-
-        for row in rows:
-            rows_kb.append(
-                [
-                    btn(
-                        f"{row['name']} — {format_rupiah(row.get('min_price') or 0)}"[:64],
-                        f"skp:p:{row['id']}:0",
-                        style="primary",
-                    )
-                ]
-            )
-        rows_kb.append([neutral("🛍️ Katalog", "skp:home")])
+        settings = await db.get_settings()
+        ready = [
+            {**row, "sell_price": skp.sell_price(row.get("price"), row, settings)}
+            for row in rows
+        ]
         await message.reply_text(
-            f"🔎 <b>Hasil pencarian</b> ({total})\n\nPilih produk:",
-            reply_markup=kb(rows_kb),
+            f"🔎 <b>Hasil pencarian</b> — {total} varian",
+            reply_markup=skp_kb.catalog(ready, key or "all", "all", 0, 1),
             parse_mode=ParseMode.HTML,
         )
         return True

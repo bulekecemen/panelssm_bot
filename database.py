@@ -298,6 +298,7 @@ CREATE TABLE IF NOT EXISTS skp_categories (
     emoji          TEXT NOT NULL DEFAULT '📦',
     keywords       TEXT NOT NULL DEFAULT '',
     sort_order     INTEGER NOT NULL DEFAULT 0,
+    group_key      TEXT NOT NULL DEFAULT '',
     is_active      INTEGER NOT NULL DEFAULT 1,
     markup_percent TEXT,
     markup_fixed   TEXT,
@@ -887,6 +888,19 @@ class Database:
             await self.conn.commit()
         except Exception:  # noqa: BLE001 - indeks lama boleh gagal
             logger.info("Indeks unik balance_logs.ref tidak dapat dibuat.")
+
+        # Kelompok katalog tetap (7 kategori tampilan) untuk SKP.
+        cursor = await self.conn.execute("PRAGMA table_info(skp_categories)")
+        columns = {row["name"] for row in await cursor.fetchall()}
+        await cursor.close()
+        if "group_key" not in columns:
+            await self.conn.execute(
+                "ALTER TABLE skp_categories ADD COLUMN group_key TEXT NOT NULL DEFAULT ''"
+            )
+            await self.conn.commit()
+            logger.info(
+                "Migrasi database: kolom skp_categories.group_key ditambahkan."
+            )
 
         # Kunci idempotensi pembayaran online per pesanan.
         for table in ("orders", "nokos_orders"):

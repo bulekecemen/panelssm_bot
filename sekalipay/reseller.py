@@ -163,6 +163,13 @@ class SekalipayResellerClient:
         return data.get("data") if isinstance(data.get("data"), dict) else data
 
     # ------------------------------------------------------------------ trx
+    def inquiry(self, item_id: Any, target: str) -> "dict[str, Any]":
+        """Cek tagihan pascabayar (POST /v1/trx/inquiry)."""
+
+        payload = {"item_id": item_id, "target": str(target).strip()}
+        data = self.request("POST", "/v1/trx/inquiry", payload=payload)
+        return data.get("data") if isinstance(data.get("data"), dict) else data
+
     def create_transaction(self, payload: "Mapping[str, Any]") -> "dict[str, Any]":
         data = self.request("POST", "/v1/trx", payload=payload)
         return data.get("data") if isinstance(data.get("data"), dict) else data

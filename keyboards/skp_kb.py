@@ -11,6 +11,101 @@ from utils import i18n
 from utils.helpers import format_rupiah
 
 
+def catalog_home(
+    groups: Sequence[Mapping[str, Any]],
+    total: int = 0,
+    lang: str = i18n.DEFAULT_LANG,
+) -> InlineKeyboardMarkup:
+    """Menu utama katalog: SEMUA + tujuh kelompok tetap + pintasan."""
+
+    rows: "list[list[InlineKeyboardButton]]" = [
+        [btn(f"🔎 SEMUA ({total})"[:64], "skp:g:all:all:0", style="success")]
+    ]
+    styles = ("primary", "success", "danger")
+    for index, row in enumerate(groups):
+        rows.append(
+            [
+                btn(
+                    f"{row['label']} ({row['total']})"[:64],
+                    f"skp:g:{row['key']}:all:0",
+                    style=styles[index % len(styles)],
+                )
+            ]
+        )
+    rows.append(
+        [
+            primary("🔎 Cari Varian", "skp:search"),
+            primary(i18n.t(lang, "skp_hist"), "skp:hist"),
+        ]
+    )
+    rows.append(
+        [
+            success("➕ Isi Saldo", "m:dep"),
+            neutral(i18n.t(lang, "menu_home"), "m:home"),
+        ]
+    )
+    return kb(rows)
+
+
+def catalog(
+    rows_data: Sequence[Mapping[str, Any]],
+    group: str,
+    filter_key: str,
+    page: int,
+    pages: int,
+    chips: Sequence[Mapping[str, Any]] = (),
+    lang: str = i18n.DEFAULT_LANG,
+) -> InlineKeyboardMarkup:
+    """Daftar varian datar dengan chip filter dan navigasi tetap."""
+
+    rows: "list[list[InlineKeyboardButton]]" = []
+    styles = ("primary", "success", "danger")
+    for index, row in enumerate(rows_data):
+        label = (
+            f"{row.get('product_name') or ''} — {row.get('name') or ''}"
+            f" — {format_rupiah(row.get('sell_price') or 0)}"
+        )
+        rows.append(
+            [
+                btn(
+                    label[:64],
+                    f"skp:v:{row['id']}:{group}:{filter_key}:{page}",
+                    style=styles[index % len(styles)],
+                )
+            ]
+        )
+    if chips:
+        chip_row: "list[InlineKeyboardButton]" = []
+        for chip in chips:
+            active = chip["key"] == filter_key
+            chip_row.append(
+                primary(
+                    ("✅ " if active else "") + str(chip["label"]),
+                    f"skp:f:{group}:{chip['key']}:0",
+                )
+            )
+            if len(chip_row) == 3:
+                rows.append(chip_row)
+                chip_row = []
+        if chip_row:
+            rows.append(chip_row)
+    nav: "list[InlineKeyboardButton]" = []
+    if page > 0:
+        nav.append(primary("⬅️", f"skp:g:{group}:{filter_key}:{page - 1}"))
+    if page < pages - 1:
+        nav.append(primary("➡️", f"skp:g:{group}:{filter_key}:{page + 1}"))
+    if nav:
+        rows.append(nav)
+    rows.append(
+        [
+            primary("⬅️ Kembali", "skp:home"),
+            primary("🔎 Cari", f"skp:search:{group}"),
+        ]
+    )
+    rows.append([neutral("🏠 Menu Utama", "m:home")])
+    return kb(rows)
+
+
 def home(
     categories: Sequence[Mapping[str, Any]],
     synced: bool = True,
@@ -102,6 +197,7 @@ def variant_detail(
     out_of_stock: bool = False,
     notify_label: str = "🔔 Beri Tahu Saya",
     lang: str = i18n.DEFAULT_LANG,
+    back_data: str = "",
 ) -> InlineKeyboardMarkup:
     """Tombol varian. Stok habis = tombol notifikasi, bukan tombol pesan."""
 
@@ -113,7 +209,14 @@ def variant_detail(
     rows: "list[list[InlineKeyboardButton]]" = [[first]]
     if can_check:
         rows.append([primary("🔍 Cek ID", f"skp:chk:{variant_id}")])
-    rows.append([neutral(i18n.t(lang, "btn_back"), f"skp:p:{product_id}:0")])
+    rows.append(
+        [
+            neutral(
+                i18n.t(lang, "btn_back"),
+                back_data or f"skp:p:{product_id}:0",
+            )
+        ]
+    )
     return kb(rows)
 
 
