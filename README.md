@@ -373,7 +373,7 @@ webhook lama dihapus otomatis.
 | `MENU_BANNER` | — | `assets/banner.jpg` | Banner menu utama: URL `https://`, `file_id` Telegram, atau path file lokal. Bisa juga diganti dari **Menu Admin → ⚙️ Pengaturan Bot → 🖼️ Banner Menu** (kirim foto) |
 | `USERBOT_API_ID` | — | — | Cadangan. Sebaiknya isi lewat menu bot: Admin → Userbot → 🔑 API ID & Hash (https://my.telegram.org → API development tools) |
 | `USERBOT_API_HASH` | — | — | Cadangan. Sebaiknya isi lewat menu bot; API Hash disimpan terenkripsi di database |
-| `USERBOT_OWNER_ID` | — | admin pertama | Satu-satunya Telegram ID yang boleh membuka userbot |
+| `USERBOT_OWNER_ID` | — | admin pertama | Cadangan. Sebaiknya isi lewat menu bot: Admin → Userbot → 👤 ID Owner |
 
 **Penting:** nilai `DEFAULT_MARKUP_*`, `PAYMENT_EXPIRE_MINUTES`, dan `STATUS_SYNC_INTERVAL` hanya dipakai saat database **pertama kali** dibuat. Setelah itu ubah melalui menu admin.
 
@@ -1844,8 +1844,8 @@ global.
 
 ## 29. Userbot Owner (Telethon)
 
-Fitur userbot hanya untuk owner (`USERBOT_OWNER_ID`, atau admin pertama bila
-kosong). Session login disimpan **terenkripsi** di tabel `userbot_session` dan
+Fitur userbot hanya untuk owner (diatur di Admin → Userbot → 👤 ID Owner;
+`USERBOT_OWNER_ID` atau admin pertama hanya cadangan bila menu kosong). Session login disimpan **terenkripsi** di tabel `userbot_session` dan
 tidak pernah dikirim ke chat.
 
 ### 29.1 Persiapan API ID & API Hash (di bot, tanpa `.env`)
@@ -1854,8 +1854,11 @@ tidak pernah dikirim ke chat.
 2. Di bot: Admin → **🤖 Userbot** → **🔑 API ID & Hash**.
 3. Kirim **API ID** (angka), lalu kirim **API Hash** (32 huruf/angka).
    API Hash disimpan terenkripsi di tabel `settings` dan tidak pernah ditampilkan.
-4. `USERBOT_OWNER_ID` di `.env` hanya perlu bila owner bukan admin pertama.
-5. Jalankan `pip install -r requirements.txt` (memasang `telethon`), lalu restart.
+4. Owner: Admin → **🤖 Userbot** → **👤 ID Owner**, lalu kirim Telegram ID
+   owner. ID owner langsung mendapat akses admin penuh dan userbot tanpa
+   restart. Kirim `0` untuk kembali ke `.env` / admin pertama.
+5. `USERBOT_OWNER_ID` di `.env` hanya cadangan bila menu belum diisi.
+6. Jalankan `pip install -r requirements.txt` (memasang `telethon`), lalu restart.
 
 `USERBOT_API_ID` / `USERBOT_API_HASH` di `.env` masih dibaca sebagai cadangan
 bila database belum punya nilai. Nilai dari menu bot selalu dipakai lebih dulu.

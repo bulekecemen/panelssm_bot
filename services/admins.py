@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from config import USERBOT_OWNER_ID, is_admin, is_owner
+from config import is_admin, is_owner, owner_id
 from utils.helpers import utc_iso
 
 # Kunci hak → label menu.
@@ -80,7 +80,7 @@ async def set_perm(
         return False, "Hanya owner yang dapat mengubah hak admin."
     if perm not in ALL_PERMS:
         return False, "Bagian menu tidak dikenal."
-    if int(telegram_id) == int(USERBOT_OWNER_ID or 0):
+    if int(telegram_id) == int(owner_id() or 0):
         return False, "Hak owner tidak dapat diubah."
     if not is_admin(telegram_id):
         return False, "Telegram ID itu bukan admin di ADMIN_IDS."

@@ -4,6 +4,7 @@ import asyncio
 import os
 import tempfile
 
+from config import is_admin, is_owner, owner_id as effective_owner
 from database import Database
 from services import nokos as nokos_service
 from services import orders as order_service, userbot, userbot_menu
@@ -104,6 +105,19 @@ async def main():
         (userbot.API_ID_SETTING, userbot.API_HASH_SETTING),
     )
     check("kredensial kosong lagi", not await userbot.configured(db))
+
+    # ID owner diatur dari bot dan langsung berlaku tanpa restart.
+    original_owner = effective_owner()
+    ok, _ = await userbot.set_owner(db, 111, "12")
+    check("ID owner tidak valid ditolak", not ok)
+    ok, _ = await userbot.set_owner(db, 111, "987654321")
+    check("ID owner tersimpan dari bot", ok)
+    check("ID owner langsung berlaku", effective_owner() == 987654321)
+    check("owner baru dapat akses admin", is_admin(987654321) and is_owner(987654321))
+    check("status menampilkan owner", (await userbot.status(db))["owner"] == 987654321)
+    ok, _ = await userbot.set_owner(db, 111, "0")
+    check("ID owner dapat direset", ok and effective_owner() == original_owner)
+    check("owner reset bukan admin lagi", not is_admin(987654321))
 
     sealed = secretbox.seal("session-rahasia-123")
     check("session tersegel", secretbox.is_sealed(sealed))

@@ -101,6 +101,7 @@ def userbot_menu(active: bool, notify: bool = True) -> InlineKeyboardMarkup:
         rows.append([btn("🤖 JADI USERBOT", "adm:ub:rules", style="success")])
         rows.append([btn("🔄 Cek Koneksi", "adm:ub:check", style="primary")])
     rows.append([btn("🔑 API ID & Hash", "adm:ub:api", style="primary")])
+    rows.append([btn("👤 ID Owner", "adm:ub:owner", style="primary")])
     if notify:
         rows.append([btn("🔔 Notifikasi: Aktif", "adm:ub:notify", style="success")])
     else:

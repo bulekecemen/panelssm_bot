@@ -18,7 +18,13 @@ import logging
 import time
 from typing import Any, Mapping
 
-from config import USERBOT_API_HASH, USERBOT_API_ID
+from config import (
+    USERBOT_API_HASH,
+    USERBOT_API_ID,
+    USERBOT_OWNER_ID,
+    owner_id as config_owner_id,
+    set_owner_id as _set_runtime_owner,
+)
 from utils import secretbox
 from utils.helpers import utc_iso
 
@@ -36,6 +42,8 @@ NOTIFY_SETTING = "userbot_notify"
 # Kredensial aplikasi Telegram. API hash disimpan terenkripsi.
 API_ID_SETTING = "userbot_api_id"
 API_HASH_SETTING = "userbot_api_hash"
+# ID owner yang diatur dari menu bot. Kosong = USERBOT_OWNER_ID / admin pertama.
+OWNER_SETTING = "userbot_owner_id"
 # Penjaga pesan ganda untuk event yang sama (mis. job pemulihan berulang).
 _SEEN: "dict[str, float]" = {}
 _SEEN_MAX = 500
@@ -91,6 +99,46 @@ async def set_api_id(db, actor_id: int, value: str) -> "tuple[bool, str]":
     await db.set_setting(API_ID_SETTING, text)
     await db.audit(int(actor_id), "userbot_api_id", "diperbarui")
     return True, "API ID tersimpan."
+
+
+async def get_owner_id(db) -> int:
+    """ID owner tersimpan di database, atau nilai .env bila kosong."""
+
+    try:
+        raw = str(await db.get_setting(OWNER_SETTING, "") or "").strip()
+    except Exception:  # noqa: BLE001 - .env tetap dipakai bila DB gagal
+        raw = ""
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        value = 0
+    return value or int(USERBOT_OWNER_ID or 0)
+
+
+async def load_owner(db) -> int:
+    """Muat ID owner dari database saat bot mulai."""
+
+    value = await get_owner_id(db)
+    _set_runtime_owner(value)
+    return value
+
+
+async def set_owner(db, actor_id: int, value: str) -> "tuple[bool, str]":
+    """Simpan ID owner baru dari menu bot. ``0`` = kembali ke .env."""
+
+    text = "".join(ch for ch in str(value or "") if ch.isdigit())
+    if text == "0":
+        await db.execute("DELETE FROM settings WHERE key = ?", (OWNER_SETTING,))
+        _set_runtime_owner(0)
+        await db.audit(int(actor_id), "userbot_owner_id", "reset")
+        return True, "ID owner dikembalikan ke nilai .env / admin pertama."
+    if not text or len(text) < 5 or len(text) > 20:
+        return False, "ID owner harus angka Telegram ID, 5-20 digit."
+    owner = int(text)
+    await db.set_setting(OWNER_SETTING, str(owner))
+    _set_runtime_owner(owner)
+    await db.audit(int(actor_id), "userbot_owner_id", str(owner))
+    return True, f"ID owner disimpan: {owner}."
 
 
 async def set_api_hash(db, actor_id: int, value: str) -> "tuple[bool, str]":
@@ -165,6 +213,7 @@ async def status(db) -> "dict[str, Any]":
         "configured": bool(api_id and api_hash),
         "api_id": int(api_id or 0),
         "has_hash": bool(api_hash),
+        "owner": int(config_owner_id() or 0),
         "telethon": telethon_available(),
     }
 
@@ -551,7 +600,11 @@ __all__ = [
     "NOTIFY_SETTING",
     "API_HASH_SETTING",
     "API_ID_SETTING",
+    "OWNER_SETTING",
     "cancel_login",
+    "get_owner_id",
+    "load_owner",
+    "set_owner",
     "configured",
     "get_credentials",
     "set_api_hash",

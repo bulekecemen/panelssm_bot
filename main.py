@@ -125,6 +125,9 @@ async def post_init(application: Application) -> None:
         sync_interval = 300
     setup_jobs(application, sync_interval)
 
+    # ID owner bisa diatur dari menu bot; muat sebelum handler menerima update.
+    await userbot_service.load_owner(db)
+
     # Sambungkan ulang userbot owner dari session terenkripsi (bila ada).
     # Dijalankan di latar agar koneksi Telethon tidak menunda startup bot.
     application.bot_data["userbot_task"] = asyncio.create_task(

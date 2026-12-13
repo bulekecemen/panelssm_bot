@@ -360,9 +360,25 @@ BACKUP_SEND_TO_ADMIN: bool = _clean(os.getenv("BACKUP_SEND_TO_ADMIN"), "1") == "
 USERBOT_API_ID: int = _env_int("USERBOT_API_ID", 0)
 USERBOT_API_HASH: str = _clean(os.getenv("USERBOT_API_HASH"))
 # Hanya ID ini yang boleh membuka userbot. Kosong = admin pertama di ADMIN_IDS.
+# Nilai ini bisa diganti saat bot berjalan dari menu Admin → Userbot → ID Owner.
 USERBOT_OWNER_ID: int = _env_int(
     "USERBOT_OWNER_ID", ADMIN_IDS[0] if ADMIN_IDS else 0
 )
+# Nilai owner yang diatur dari menu bot (0 = pakai .env / admin pertama).
+_OWNER_RUNTIME: int = 0
+
+
+def owner_id() -> int:
+    """ID owner yang berlaku sekarang: dari menu bot, lalu .env."""
+
+    return int(_OWNER_RUNTIME or USERBOT_OWNER_ID or 0)
+
+
+def set_owner_id(value: "int | None") -> None:
+    """Ubah owner saat bot berjalan. 0 = kembali ke nilai .env."""
+
+    global _OWNER_RUNTIME
+    _OWNER_RUNTIME = int(value or 0)
 
 
 def is_owner(telegram_id: "int | None") -> bool:
@@ -370,13 +386,17 @@ def is_owner(telegram_id: "int | None") -> bool:
 
     if not is_admin(telegram_id):
         return False
-    return not USERBOT_OWNER_ID or int(telegram_id) == int(USERBOT_OWNER_ID)
+    owner = owner_id()
+    return not owner or int(telegram_id) == owner
 
 
 def is_admin(telegram_id: "int | None") -> bool:
-    """True jika telegram_id terdaftar sebagai admin di .env."""
+    """True jika telegram_id admin di .env atau owner yang diatur dari menu."""
 
-    return bool(telegram_id) and int(telegram_id) in ADMIN_IDS
+    if not telegram_id:
+        return False
+    value = int(telegram_id)
+    return value in ADMIN_IDS or (bool(owner_id()) and value == owner_id())
 
 
 def ensure_directories() -> None:

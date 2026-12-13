@@ -2123,6 +2123,7 @@ async def _show_userbot(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     lines.append(
         f"API Hash: <b>{'tersimpan ✅' if data.get('has_hash') else 'belum diatur'}</b>"
     )
+    lines.append(f"Owner: <code>{data.get('owner') or '-'}</code>")
     if data.get("pending_login"):
         lines.append("Login sedang berjalan. Tekan Batal untuk menyambung ulang session lama.")
     elif status == userbot_service.STATUS_OFFLINE:
@@ -2188,6 +2189,21 @@ async def _route_userbot(
             "API development tools.\n"
             "Data hanya disimpan di database bot. API Hash disimpan terenkripsi "
             "dan tidak pernah ditampilkan lagi.",
+            admin_kb.back_admin("adm:ub", "❌ Batal"),
+        )
+        return
+
+    if action == "owner":
+        context.user_data["admin_input"] = {"kind": "ub_owner"}
+        context.user_data["state"] = "admin_input"
+        current = await userbot_service.get_owner_id(db)
+        await helpers.render(
+            update.callback_query,
+            "👤 <b>ID Owner</b>\n\n"
+            f"Owner sekarang: <code>{current or '-'}</code>\n\n"
+            "Kirim Telegram ID owner baru (angka, contoh <code>123456789</code>).\n"
+            "ID owner otomatis mendapat akses admin penuh dan userbot.\n"
+            "Ketik <code>0</code> untuk kembali ke nilai .env / admin pertama.",
             admin_kb.back_admin("adm:ub", "❌ Batal"),
         )
         return
@@ -3551,6 +3567,20 @@ async def _userbot_input(
         await _show_userbot(update, context)
         return
 
+    if kind == "ub_owner":
+        ok, message = await userbot_service.set_owner(db, uid, text)
+        context.user_data.pop("admin_input", None)
+        context.user_data.pop("state", None)
+        if not ok:
+            await _reply(update, f"❌ {esc(message)}", back)
+            return
+        await _reply(
+            update,
+            f"✅ {esc(message)}",
+            admin_kb.back_admin("adm:ub", "⬅️ Userbot"),
+        )
+        return
+
     if kind == "ub_phone":
         phone = "".join(ch for ch in text if ch.isdigit() or ch == "+")
         if not (
@@ -3665,7 +3695,14 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         await fail("Kamu tidak punya hak untuk menyelesaikan aksi ini.")
         return True
 
-    if kind in ("ub_api_id", "ub_api_hash", "ub_phone", "ub_code", "ub_pass"):
+    if kind in (
+        "ub_api_id",
+        "ub_api_hash",
+        "ub_owner",
+        "ub_phone",
+        "ub_code",
+        "ub_pass",
+    ):
         if not is_owner(uid):
             await fail("Userbot hanya untuk owner.")
             return True
