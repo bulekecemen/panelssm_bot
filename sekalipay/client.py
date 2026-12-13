@@ -15,6 +15,10 @@ Dua mode autentikasi didukung:
 
 Modul ini mencoba IP Whitelist lebih dulu, lalu Enhanced HMAC bila server
 menolak signature. Secret key tidak pernah dicetak ke log.
+
+Secret key hanya dipakai untuk menandatangani ``POST`` (membuat/mengubah
+tagihan) dan memeriksa webhook. ``GET`` cukup memakai ``X-API-Key``, jadi tes
+koneksi tetap bisa dijalankan walau secret key belum diisi.
 """
 
 from __future__ import annotations
@@ -100,7 +104,7 @@ class SekalipayClient:
     def __init__(
         self,
         api_key: str,
-        secret_key: str,
+        secret_key: str = "",
         base_url: str = DEFAULT_BASE_URL,
         timeout: float = 30.0,
         session: "httpx.Client | None" = None,
@@ -109,8 +113,6 @@ class SekalipayClient:
         self.secret_key = str(secret_key or "").strip()
         if not self.api_key:
             raise ValueError("api_key wajib diisi.")
-        if not self.secret_key:
-            raise ValueError("secret_key wajib diisi.")
         self.base_url = str(base_url or DEFAULT_BASE_URL).rstrip("/")
         self.timeout = float(timeout)
         self._http = session or httpx.Client(timeout=self.timeout)
@@ -147,6 +149,13 @@ class SekalipayClient:
         chosen = mode or self.mode
         if payload is not None:
             headers["Content-Type"] = "application/json"
+        needs_signature = payload is not None or chosen == "hmac"
+        if needs_signature and not self.secret_key:
+            raise SekalipayError(
+                "Secret key SekaliPay belum diisi. Secret key wajib untuk "
+                "membuat tagihan (signature POST).",
+                "MISSING_SECRET_KEY",
+            )
         if chosen == "hmac":
             stamp = int(time.time())
             headers["X-Timestamp"] = str(stamp)

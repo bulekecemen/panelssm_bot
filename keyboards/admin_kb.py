@@ -678,7 +678,6 @@ def sekalipay_menu(configured: bool = False) -> InlineKeyboardMarkup:
     rows: "list[list[InlineKeyboardButton]]" = [
         [btn("🔑 Simpan / Perbarui API Key", "adm:skp:key", style="primary")],
         [btn("🔒 Simpan / Perbarui Secret Key", "adm:skp:secret", style="primary")],
-        [btn("🔐 Webhook Secret (opsional)", "adm:skp:whsec", style="primary")],
         [btn("💳 Kode Metode (QRIS)", "adm:skp:code", style="primary")],
         [btn("🧪 Tes Koneksi API", "adm:skp:test", style="success")],
         [btn("🔗 Atur Callback & Return URL", "adm:skp:url", style="primary")],

@@ -1488,6 +1488,8 @@ async def _show_sekalipay(
         f"🧪 Tes terakhir: {esc(fmt_dt(checked) if checked else '-')}\n\n"
         "API key dan secret key disimpan terenkripsi dan hanya ditampilkan "
         "sebagian. Pesan berisi rahasia dihapus otomatis setelah disimpan.\n\n"
+        "Pakai <b>API key merchant</b> (biasanya diawali <code>mk_</code>) dari "
+        "merchant.sekalipay.com. API key Reseller tidak berlaku di gateway ini.\n\n"
         "Callback URL di atas otomatis dipakai saat bot membuat tagihan. "
         "Isi juga URL yang sama di dashboard SekaliPay bila perlu."
     )
@@ -2461,7 +2463,6 @@ ADMIN_INPUT_PERMS = {
     "zannpay_pin": "payments",
     "sekalipay_key": "payments",
     "sekalipay_secret": "payments",
-    "sekalipay_webhook_secret": "payments",
     "sekalipay_code": "payments",
     "sekalipay_callback": "payments",
     "sekalipay_return": "payments",
@@ -3105,12 +3106,6 @@ async def _route(
                 "Kirim secret key dari dashboard SekaliPay (biasanya diawali "
                 "<code>sk_</code>). Secret ini juga dipakai memeriksa webhook.",
             ),
-            "whsec": (
-                "sekalipay_webhook_secret",
-                "🔐 <b>Webhook Secret SekaliPay</b> (opsional)\n\n"
-                "Isi hanya bila halaman webhook SekaliPay menampilkan secret "
-                "berbeda dari secret key API. Kosongkan bila memakai secret key API.",
-            ),
             "code": (
                 "sekalipay_code",
                 "💳 <b>Kode Metode SekaliPay</b>\n\n"
@@ -3172,7 +3167,8 @@ async def _route(
                 "📖 <b>Cara Mendapatkan Kredensial SekaliPay</b>\n\n"
                 "1. Buka <a href=\"https://merchant.sekalipay.com\">"
                 "merchant.sekalipay.com</a> dan masuk ke akun merchant.\n"
-                "2. Buka menu API Settings. Salin API key dan secret key.\n"
+                "2. Buka API Settings → API Keys. Salin API key (diawali "
+                "<code>mk_</code>) dan secret key (diawali <code>sk_</code>).\n"
                 "3. Kirim keduanya lewat tombol di menu SekaliPay.\n"
                 "4. Tekan 🧪 Tes Koneksi API.\n"
                 "5. Isi Callback URL publik agar pembayaran masuk otomatis.\n"
@@ -3952,7 +3948,7 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         return True
 
     # ------------------------------------------------------------ SEKALIPAY
-    if kind in ("sekalipay_key", "sekalipay_secret", "sekalipay_webhook_secret"):
+    if kind in ("sekalipay_key", "sekalipay_secret"):
         value = sekalipay_service.clean_text(text)
         if not sekalipay_service.is_valid_key(value):
             await fail(
@@ -3963,12 +3959,10 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         setting = {
             "sekalipay_key": "sekalipay_api_key",
             "sekalipay_secret": "sekalipay_secret_key",
-            "sekalipay_webhook_secret": "sekalipay_webhook_secret",
         }[kind]
         label = {
             "sekalipay_key": "API key SekaliPay",
             "sekalipay_secret": "Secret key SekaliPay",
-            "sekalipay_webhook_secret": "Webhook secret SekaliPay",
         }[kind]
         await db.set_setting(setting, secretbox.seal(value))
         await db.set_setting(f"{setting}_updated_at", utc_iso())

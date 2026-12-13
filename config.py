@@ -240,8 +240,6 @@ SEKALIPAY_BASE_URL: str = _clean(
 SEKALIPAY_PAYMENT_CODE: str = _clean(os.getenv("SEKALIPAY_PAYMENT_CODE"), "QRIS")
 # URL webhook. Kosong = URL Callback di dashboard SekaliPay yang dipakai.
 SEKALIPAY_CALLBACK_URL: str = _clean(os.getenv("SEKALIPAY_CALLBACK_URL"))
-# Secret khusus verifikasi webhook. Kosong = pakai secret key API di atas.
-SEKALIPAY_WEBHOOK_SECRET: str = _clean(os.getenv("SEKALIPAY_WEBHOOK_SECRET"))
 # URL kembali setelah pembeli membayar; harus domain yang terdaftar di
 # SekaliPay. Kosong = Return URL bawaan dashboard.
 SEKALIPAY_RETURN_URL: str = _clean(os.getenv("SEKALIPAY_RETURN_URL"))

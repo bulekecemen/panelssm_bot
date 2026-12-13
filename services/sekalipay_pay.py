@@ -19,7 +19,6 @@ from config import (
     SEKALIPAY_PAYMENT_CODE,
     SEKALIPAY_RETURN_URL,
     SEKALIPAY_SECRET_KEY,
-    SEKALIPAY_WEBHOOK_SECRET,
     WEBHOOK_URL,
 )
 from sekalipay import DEFAULT_BASE_URL, SekalipayClient, SekalipayError
@@ -38,7 +37,7 @@ def api_key(settings: Mapping[str, Any]) -> str:
 
 
 def secret_key(settings: Mapping[str, Any]) -> str:
-    """Secret key SekaliPay (dipakai juga untuk verifikasi webhook)."""
+    """Secret key SekaliPay (tanda tangan POST dan verifikasi webhook)."""
 
     raw = str(
         settings.get("sekalipay_secret_key") or SEKALIPAY_SECRET_KEY or ""
@@ -46,13 +45,10 @@ def secret_key(settings: Mapping[str, Any]) -> str:
     return secretbox.unseal(raw).strip() if raw else ""
 
 
-def webhook_secret(settings: Mapping[str, Any]) -> str:
-    """Secret verifikasi webhook; kosong = pakai secret key API."""
+def has_key(settings: Mapping[str, Any]) -> bool:
+    """True bila API key sudah diisi (cukup untuk tes koneksi GET)."""
 
-    raw = str(
-        settings.get("sekalipay_webhook_secret") or SEKALIPAY_WEBHOOK_SECRET or ""
-    ).strip()
-    return secretbox.unseal(raw).strip() if raw else secret_key(settings)
+    return bool(api_key(settings))
 
 
 def clean_text(text: object) -> str:
@@ -106,7 +102,7 @@ def return_url(settings: Mapping[str, Any]) -> str:
 
 
 def is_configured(settings: Mapping[str, Any]) -> bool:
-    """True bila API key dan secret key sudah tersedia."""
+    """True bila API key dan secret key siap untuk membuat tagihan."""
 
     return bool(api_key(settings) and secret_key(settings))
 
@@ -140,14 +136,47 @@ def _probe(settings: Mapping[str, Any]) -> str:
 async def check_connection(settings: Mapping[str, Any]) -> "tuple[bool, str]":
     """Tes API key & secret key tanpa membuat tagihan."""
 
-    if not is_configured(settings):
-        return False, "API key atau secret key SekaliPay belum disimpan."
+    if not has_key(settings):
+        return False, "API key SekaliPay belum disimpan."
     try:
         message = await asyncio.to_thread(_probe, settings)
     except SekalipayError as exc:
+        code = str(getattr(exc, "code", "") or "")
+        if code == "INVALID_API_KEY":
+            return False, (
+                "Koneksi gagal: INVALID_API_KEY.\n\n"
+                "Artinya API key tidak dikenali gateway merchant. Periksa: "
+                "\n1. Pakai API key merchant (biasanya diawali <code>mk_</code>) "
+                "dari merchant.sekalipay.com → API Settings → API Keys.\n"
+                "2. API key Reseller (dari sekalipay.com → Settings → API) tidak "
+                "berlaku di gateway ini.\n"
+                "3. Key lama yang sudah diganti tidak berlaku lagi."
+            )
+        if code == "IP_NOT_WHITELISTED":
+            return False, (
+                "Koneksi gagal: alamat IP server belum terdaftar. Buka "
+                "merchant.sekalipay.com → API Settings → Mode &amp; access, "
+                "lalu daftarkan IP server atau matikan IP Whitelist."
+            )
+        if code == "IP_WHITELIST_NOT_CONFIGURED":
+            return False, (
+                "Koneksi gagal: mode IP Whitelist aktif, tetapi belum ada IP "
+                "terdaftar. Daftarkan IP server atau matikan IP Whitelist di "
+                "dashboard merchant."
+            )
+        if code == "MERCHANT_KYC_INCOMPLETE":
+            return False, (
+                "Koneksi gagal: verifikasi merchant belum selesai. Lengkapi dulu "
+                "data merchant di dashboard SekaliPay."
+            )
         return False, f"Koneksi gagal: {exc}"
     except Exception as exc:  # noqa: BLE001 - panel admin tidak boleh crash
         return False, f"Koneksi gagal: {exc}"
+    if not secret_key(settings):
+        message += (
+            "\n\n⚠️ Secret key belum diisi. Tes koneksi memakai GET, jadi lolos; "
+            "tetapi tagihan (POST) tidak bisa dibuat tanpa secret key."
+        )
     return True, message
 
 
@@ -162,6 +191,6 @@ __all__ = [
     "mask",
     "payment_code",
     "return_url",
+    "has_key",
     "secret_key",
-    "webhook_secret",
 ]

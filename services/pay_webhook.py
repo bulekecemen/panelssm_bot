@@ -574,7 +574,7 @@ async def _ingest_sekalipay(
     from services import sekalipay_flow, sekalipay_pay
 
     settings = await db.get_settings()
-    secret = sekalipay_pay.webhook_secret(settings)
+    secret = sekalipay_pay.secret_key(settings)
     if not secret:
         return 503, 0, "Secret key SekaliPay belum diatur."
     inner = payload.get("data")

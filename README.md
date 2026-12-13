@@ -640,6 +640,10 @@ SekaliPay untuk setiap invoice.
 1. Menu Admin → **⚙️ Pengaturan Payment Gateway** → **💳 SEKALIPAY**.
 2. Isi **API Key** dan **Secret Key** dari dashboard SekaliPay, lalu atur
    **Kode Metode** (mis. `QRIS` atau `QRIS_SP`). Rahasia disimpan terenkripsi.
+   Pakai **API key merchant** (`mk_…`) dari `merchant.sekalipay.com` → API
+   Settings → API Keys, dan **secret key** (`sk_…`) dari halaman yang sama.
+   API key Reseller (`sekalipay.com` → Settings → API) tidak berlaku di gateway
+   merchant; bila dipakai, tes koneksi gagal dengan `INVALID_API_KEY`.
 3. Atur **Callback URL** ke `https://domain-anda/webhook/pay/sekalipay` dan
    **Return URL** ke halaman di domain yang terdaftar di SekaliPay. Kedua URL
    juga bisa diisi dari dashboard SekaliPay.
@@ -654,9 +658,11 @@ Catatan:
   nomor invoice SekaliPay.
 - Signature webhook: HMAC-SHA256 body mentah dengan secret key, dibandingkan
   dengan header `X-Signature`. Secret key diambil dari menu SekaliPay, jadi
-  `PAY_WEBHOOK_SECRETS` tidak perlu diisi untuk gateway ini. Bila halaman
-  webhook menampilkan secret tersendiri, isi lewat tombol **🔐 Webhook Secret**
-  (atau `SEKALIPAY_WEBHOOK_SECRET`).
+  `PAY_WEBHOOK_SECRETS` dan `SEKALIPAY_WEBHOOK_SECRET` tidak perlu diisi untuk
+  gateway ini.
+- Secret key wajib untuk membuat tagihan (`POST /api/v1/gateway/payment`),
+  karena POST harus ditandatangani. Tes koneksi memakai `GET`, jadi tes bisa
+  lolos hanya dengan API key; tagihan tetap butuh secret key.
 - Nominal tagihan = total belanja. Biaya layanan mengikuti setelan dashboard
   SekaliPay (`customer` atau `merchant`). Nominal webhook yang berbeda dari
   tagihan tidak dilunasi otomatis; admin diberi tahu.
