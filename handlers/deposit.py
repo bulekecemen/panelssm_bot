@@ -326,12 +326,13 @@ async def _choose_method(
         return
     kinds = _auto_kinds(settings)
     manual = _manual_on(settings)
-    if not kinds:
-        if manual:
-            await _new_deposit(update, context, amount)
-        else:
-            await show_deposit(update, context, i18n.t(lang, "dep_disabled"))
+    if not kinds and not manual:
+        await show_deposit(update, context, i18n.t(lang, "dep_disabled"))
         return
+    # Layar pilihan SELALU tampil: otomatis (bila gateway siap) dan/atau
+    # transfer manual (bila admin membukanya). Metode yang belum aktif tetap
+    # tampil sebagai tombol keterangan supaya pengguna tahu alasannya.
+    intro = i18n.t(lang, "dep_intro_auto") if kinds else i18n.t(lang, "dep_auto_off")
     await _screen(
         update,
         context,
@@ -339,7 +340,7 @@ async def _choose_method(
         + "\n\n"
         + i18n.t(lang, "dep_manual_amount", amount=format_rupiah(amount))
         + "\n\n"
-        + i18n.t(lang, "dep_auto_intro")
+        + intro
         + "\n\n"
         + i18n.t(lang, "dep_methods_title"),
         menus.deposit_methods(lang, amount, kinds, manual),
@@ -665,18 +666,46 @@ async def cb_deposit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         return
 
     if action == "cancel" and len(parts) >= 3 and parts[2].isdigit():
-        target = await deposits.get(db, int(parts[2]))
+        deposit_id = int(parts[2])
+        target = await deposits.get(db, deposit_id)
         if target is None or int(target["telegram_id"]) != tg_id:
             await show_deposit(update, context, i18n.t(lang, "dep_taken"))
             return
-        await deposit_pay.close(db, int(parts[2]))
-        ok = await deposits.cancel(db, int(parts[2]), tg_id)
+        status = str(target["status"])
+        if status == deposits.STATUS_CANCELED:
+            await show_deposit(update, context, i18n.t(lang, "dep_canceled"))
+            return
+        if status != deposits.STATUS_PENDING:
+            await show_deposit(
+                update, context, i18n.t(lang, _STEPS.get(status, "dep_st_pending"))
+            )
+            return
+        try:
+            # Menutup tagihan gateway sekaligus membatalkan depositnya.
+            await deposit_pay.close(db, deposit_id)
+        except Exception:  # noqa: BLE001 - tagihan gateway boleh gagal ditutup
+            logger.exception("Gagal menutup tagihan deposit %s", deposit_id)
+        ok = await deposits.cancel(db, deposit_id, tg_id)
         if not ok:
-            ok = str((await deposits.get(db, int(parts[2]))) or {}).get(
-                "status"
-            ) == deposits.STATUS_CANCELED
+            # Tagihan gateway mungkin sudah lebih dulu membatalkannya.
+            current = await deposits.get(db, deposit_id)
+            ok = str((current or {}).get("status") or "") == deposits.STATUS_CANCELED
         note = i18n.t(lang, "dep_canceled") if ok else i18n.t(lang, "dep_taken")
         await show_deposit(update, context, note)
+        return
+
+    if action in ("autooff", "manualoff"):
+        key = "dep_auto_off" if action == "autooff" else "dep_manual_off"
+        await _screen(
+            update,
+            context,
+            i18n.t(lang, "dep_title") + "\n\n" + i18n.t(lang, key),
+            menus.deposit_menu(
+                lang,
+                _presets(*_limits(settings)),
+                await deposits.list_user(db, tg_id, 5),
+            ),
+        )
         return
 
     await show_deposit(update, context)

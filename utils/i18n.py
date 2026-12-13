@@ -373,6 +373,30 @@ STRINGS: "dict[str, dict[str, str]]" = {
         "ms": "🏦 Pemindahan Manual",
         "zh": "🏦 手动转账",
     },
+    "dep_auto_off": {
+        "id": "⚡ Pembayaran otomatis belum aktif. Admin belum mengatur gateway QRIS. Pakai transfer manual di bawah.",
+        "en": "⚡ Automatic payment is not active yet. The admin has not set up a QRIS gateway. Use the manual transfer below.",
+        "ms": "⚡ Pembayaran automatik belum aktif. Admin belum menetapkan gerbang QRIS. Guna pemindahan manual di bawah.",
+        "zh": "⚡ 自动付款尚未启用。管理员还未设置 QRIS 网关。请使用下方的手动转账。",
+    },
+    "dep_manual_off": {
+        "id": "🏦 Transfer manual belum dibuka admin. Pakai pembayaran otomatis bila tersedia, atau hubungi admin untuk mengaktifkannya.",
+        "en": "🏦 Manual transfer is not open yet. Use automatic payment if available, or contact the admin to turn it on.",
+        "ms": "🏦 Pemindahan manual belum dibuka oleh admin. Guna pembayaran automatik jika ada, atau hubungi admin untuk mengaktifkannya.",
+        "zh": "🏦 手动转账尚未开放。如有自动付款请使用它，或联系管理员开启。",
+    },
+    "dep_auto_off_btn": {
+        "id": "⚡ Otomatis (belum aktif)",
+        "en": "⚡ Automatic (not active)",
+        "ms": "⚡ Automatik (belum aktif)",
+        "zh": "⚡ 自动付款（未启用）",
+    },
+    "dep_manual_off_btn": {
+        "id": "🏦 Manual (belum aktif)",
+        "en": "🏦 Manual (not active)",
+        "ms": "🏦 Manual (belum aktif)",
+        "zh": "🏦 手动转账（未启用）",
+    },
     "dep_auto_created": {
         "id": "⚡ <b>{gateway}</b>\n\nKode: <code>{code}</code>\nNominal: <b>{amount}</b>\nBatas: {deadline}\n\nSaldo otomatis bertambah setelah pembayaran lunas.",
         "en": "⚡ <b>{gateway}</b>\n\nCode: <code>{code}</code>\nAmount: <b>{amount}</b>\nDeadline: {deadline}\n\nThe balance is added automatically after the payment is paid.",

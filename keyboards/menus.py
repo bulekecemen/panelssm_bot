@@ -332,8 +332,13 @@ def deposit_methods(
         [success(f"⚡ {kind.upper()}", f"dep:pay:{int(amount)}:{kind}")]
         for kind in auto_kinds
     ]
+    if not auto_kinds:
+        # Metode otomatis belum siap: tombol tetap ada sebagai keterangan.
+        rows.append([neutral(i18n.t(lang, "dep_auto_off_btn"), "dep:autooff")])
     if manual:
         rows.append([primary(i18n.t(lang, "dep_manual_btn"), f"dep:manual:{int(amount)}")])
+    else:
+        rows.append([neutral(i18n.t(lang, "dep_manual_off_btn"), "dep:manualoff")])
     rows.append([neutral(i18n.t(lang, "btn_menu"), "m:home")])
     return kb(rows)
 
