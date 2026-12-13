@@ -1971,12 +1971,18 @@ async def _show_userbot(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     status = data["status"]
     if status == userbot_service.STATUS_ACTIVE:
         label = "🟢 Aktif"
+    elif status == userbot_service.STATUS_OFFLINE:
+        label = "🟠 Terputus (session tersimpan)"
     elif status == userbot_service.STATUS_ERROR:
         label = "🔴 Error"
     else:
         label = "⚪ Nonaktif"
 
     lines = ["🤖 <b>Userbot Owner</b>", "", f"Status: <b>{label}</b>"]
+    if data.get("pending_login"):
+        lines.append("Login sedang berjalan. Tekan Batal untuk menyambung ulang session lama.")
+    elif status == userbot_service.STATUS_OFFLINE:
+        lines.append("Tekan Cek Koneksi untuk menyambung ulang session tersimpan.")
     if data["phone"]:
         lines.append(f"Nomor: <code>{esc(_mask_phone(data['phone']))}</code>")
     if data["device"]:
@@ -2053,6 +2059,8 @@ async def _route_userbot(
         return
 
     if action == "check":
+        if userbot_service.has_pending_login(uid):
+            await userbot_service.cancel_login(db, context.bot, uid)
         await userbot_service.resume(context.bot, db)
         await _show_userbot(update, context)
         return
@@ -2075,6 +2083,10 @@ async def _route_userbot(
         )
         return
 
+    # Masuk layar status (mis. tombol Batal) = batalkan login yang berjalan dan
+    # sambungkan lagi session lama.
+    if userbot_service.has_pending_login(uid):
+        await userbot_service.cancel_login(db, context.bot, uid)
     await _show_userbot(update, context)
 
 
@@ -3219,6 +3231,8 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     if text.lower() in ("/cancel", "cancel", "batal"):
         context.user_data.pop("admin_input", None)
         context.user_data.pop("state", None)
+        if str(kind or "").startswith("ub_"):
+            await userbot_service.cancel_login(db, context.bot, uid)
         await _reply(update, "❌ Dibatalkan.", admin_kb.back_admin())
         return True
 

@@ -5,7 +5,7 @@ import os
 import tempfile
 
 from database import Database
-from services import userbot, userbot_menu
+from services import orders as order_service, userbot, userbot_menu
 from utils import secretbox
 from utils.helpers import utc_iso
 
@@ -31,17 +31,30 @@ class FakeSession:
         return "session-rahasia-123"
 
 
+class FakeLoginClientBatal:
+    async def disconnect(self):
+        return None
+
+
 class FakeClient:
     session = FakeSession()
 
     def __init__(self):
         self.disconnected = False
         self.logged_out = False
+        self.connected = True
+
+    def is_connected(self):
+        return self.connected
+
+    async def connect(self):
+        self.connected = True
 
     async def get_me(self):
         return FakeMe()
 
     async def disconnect(self):
+        self.connected = False
         self.disconnected = True
 
     async def log_out(self):
@@ -75,6 +88,32 @@ async def main():
     check("pesan aktivasi sukses", message.startswith("✅"))
     data = await userbot.status(db)
     check("status aktif setelah login", data["status"] == userbot.STATUS_ACTIVE)
+    userbot._client = None
+    data = await userbot.status(db)
+    check("status jujur saat klien terputus", data["status"] == userbot.STATUS_OFFLINE)
+    userbot._client = client
+    check("status kembali aktif", (await userbot.status(db))["status"] == "active")
+
+    # Batal login: pending dibuang dan session lama disambungkan lagi.
+    resumed = []
+
+    async def fake_resume(db_arg, bot_arg):
+        resumed.append(True)
+        userbot._client = FakeClient()
+
+    original_resume = userbot.resume
+    userbot.resume = fake_resume
+    try:
+        userbot._client = None
+        userbot._pending[111] = FakeLoginClientBatal()
+        data = await userbot.cancel_login(db, None, 111)
+        check("batal login menyambung ulang session", bool(resumed))
+        check("status aktif setelah batal login", data["status"] == "active")
+        check("pending login dibersihkan", not userbot.has_pending_login(111))
+    finally:
+        userbot.resume = original_resume
+        await userbot.stop()
+    userbot._client = client
     stored = await userbot.get_row(db)
     check("session tersimpan terenkripsi", secretbox.is_sealed(stored["session_enc"]))
     check("status tidak membocorkan session", "session-rahasia" not in str(data))
@@ -187,6 +226,63 @@ async def main():
     out = await userbot_menu.dispatch(db, None, 111, ".stok 1 9")
     row = await db.fetchone("SELECT stock FROM skp_variants WHERE id = 1")
     check("menu stok mengubah jumlah", int(row["stock"]) == 9)
+
+    # ------------------------------------------------- pesanan (§6.4)
+    user_row = await db.fetchone("SELECT id FROM users WHERE telegram_id = 222")
+    await db.execute(
+        "INSERT INTO orders(invoice, user_id, user_telegram_id, service_id, "
+        "provider_id, provider_service_id, service_name, target, quantity, "
+        "provider_rate, unit_price, total_price, payment_status, order_status, "
+        "created_at, updated_at) VALUES('INV-T1', ?, 222, 1, 1, '100', "
+        "'Followers Test', '@target', 1000, '10000', '15000', 15000, 'paid', "
+        "'processing', ?, ?)",
+        (int(user_row["id"]), now, now),
+    )
+    await db.execute(
+        "INSERT INTO orders(invoice, user_id, user_telegram_id, service_id, "
+        "provider_id, provider_service_id, service_name, target, quantity, "
+        "provider_rate, unit_price, total_price, payment_status, order_status, "
+        "created_at, updated_at) VALUES('INV-T2', ?, 222, 1, 1, '100', "
+        "'Followers Test', '@target2', 500, '10000', '15000', 7500, 'paid', "
+        "'completed', ?, ?)",
+        (int(user_row["id"]), now, now),
+    )
+    out = await userbot_menu.dispatch(db, None, 111, ".pesanan")
+    check("menu pesanan menampilkan daftar", "INV-T1" in out and "INV-T2" in out)
+    out = await userbot_menu.dispatch(db, None, 111, ".pesanan selesai")
+    check(
+        "filter pesanan selesai",
+        "INV-T2" in out and "INV-T1" not in out,
+    )
+    out = await userbot_menu.dispatch(db, None, 111, ".pesanan ngawur")
+    check("filter pesanan tidak dikenal ditolak", "Filter tidak dikenal" in out)
+
+    original_set = order_service.set_order_status
+
+    async def fake_set(bot, db_arg, order_id, status, admin_id):
+        await db_arg.execute(
+            "UPDATE orders SET order_status = ? WHERE id = ?", (status, order_id)
+        )
+        return True, f"Status diubah menjadi {status}."
+
+    order_service.set_order_status = fake_set
+    try:
+        out = await userbot_menu.dispatch(
+            db, object(), 111, ".gagal 1 stok kosong"
+        )
+    finally:
+        order_service.set_order_status = original_set
+    row = await db.fetchone("SELECT order_status, admin_note FROM orders WHERE id = 1")
+    check("menu gagal mengubah status", row["order_status"] == "failed")
+    check("menu gagal menyimpan alasan", row["admin_note"] == "stok kosong")
+
+    order_service.set_order_status = fake_set
+    try:
+        out = await userbot_menu.dispatch(db, object(), 111, ".selesai 1")
+    finally:
+        order_service.set_order_status = original_set
+    row = await db.fetchone("SELECT order_status FROM orders WHERE id = 1")
+    check("menu selesai mengubah status", row["order_status"] == "completed")
 
     out = await userbot_menu.dispatch(db, None, 111, ".status")
     check("menu status menampilkan ringkasan", "Saldo beredar" in out)

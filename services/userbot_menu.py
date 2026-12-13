@@ -19,7 +19,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from services import notify, pricing, wallet
+from services import notify, orders as order_service, pricing, wallet
 from utils.helpers import format_rupiah, utc_iso
 
 logger = logging.getLogger(__name__)
@@ -34,8 +34,27 @@ HELP_TEXT = (
     ".addsaldo <user> <nominal> [alasan]\n"
     ".stok [kata] — daftar stok SekaliPay\n"
     ".stok <id> <jumlah> — ubah stok ( -1 = tanpa batas )\n"
+    ".pesanan [filter] — pesanan terbaru\n"
+    "   filter: proses, selesai, gagal, batal\n"
+    ".selesai <id> — tandai pesanan selesai\n"
+    ".gagal <id> [alasan] — tandai gagal (saldo dikembalikan)\n"
     ".help — menu ini"
 )
+
+ORDER_FILTERS = {
+    "": "1 = 1",
+    "all": "1 = 1",
+    "semua": "1 = 1",
+    "proses": "order_status IN ('pending','queued','submitting','processing')",
+    "selesai": "order_status = 'completed'",
+    "gagal": "order_status = 'failed'",
+    "batal": "order_status = 'canceled'",
+    "pending": "order_status = 'pending'",
+    "processing": "order_status = 'processing'",
+    "completed": "order_status = 'completed'",
+    "failed": "order_status = 'failed'",
+    "canceled": "order_status = 'canceled'",
+}
 DEFAULT_NOTE = "Tambah saldo manual oleh admin"
 
 
@@ -118,6 +137,12 @@ async def dispatch(db, bot, owner_id: int, text: str) -> str:
 
     if command == "stok":
         return await _stock(db, owner_id, args)
+
+    if command == "pesanan":
+        return await _orders(db, " ".join(args).strip().lower())
+
+    if command in ("selesai", "gagal"):
+        return await _set_order(db, bot, owner_id, command, args)
 
     return f"❓ Perintah tidak dikenal: .{command}\n\n{HELP_TEXT}"
 
@@ -346,6 +371,70 @@ async def _stock(db, owner_id: int, args: "list[str]") -> str:
         )
     lines.append("\nUbah: .stok <id> <jumlah>")
     return "\n".join(lines)
+
+
+async def _orders(db, keyword: str) -> str:
+    where = ORDER_FILTERS.get(keyword)
+    if where is None:
+        return (
+            "Filter tidak dikenal. Pakai: .pesanan, .pesanan proses, "
+            ".pesanan selesai, .pesanan gagal, .pesanan batal"
+        )
+    rows = await db.fetchall(
+        "SELECT id, invoice, service_name, target, quantity, total_price, "
+        "order_status, created_at FROM orders "
+        f"WHERE {where} ORDER BY id DESC LIMIT 15"
+    )
+    if not rows:
+        return "Tidak ada pesanan untuk filter ini."
+    title = f"🧾 Pesanan terbaru{f' — {keyword}' if keyword else ''}"
+    lines = [title]
+    for row in rows:
+        lines.append(
+            f"#{int(row['id'])} • {order_service.order_label(row.get('order_status'))}\n"
+            f"    {str(row.get('invoice') or '-')}\n"
+            f"    {str(row.get('service_name') or '-')[:40]}\n"
+            f"    {int(row.get('quantity') or 0)} • "
+            f"{format_rupiah(row.get('total_price') or 0)}\n"
+            f"    target: {str(row.get('target') or '-')[:32]}"
+        )
+    lines.append(
+        "\nUbah: .selesai <id> atau .gagal <id> [alasan]"
+    )
+    return "\n".join(lines)
+
+
+async def _set_order(
+    db, bot, owner_id: int, command: str, args: "list[str]"
+) -> str:
+    if not args or not args[0].isdigit():
+        return f"Format: .{command} <id>"
+    if bot is None:
+        return "Bot utama tidak tersedia; status tidak diubah."
+    order_id = int(args[0])
+    order = await db.fetchone(
+        "SELECT * FROM orders WHERE id = ?", (order_id,)
+    )
+    if not order:
+        return "Pesanan tidak ditemukan."
+    status = "completed" if command == "selesai" else "failed"
+    if str(order.get("order_status")) == status:
+        return f"Pesanan #{order_id} sudah berstatus {order_service.order_label(status)}."
+    note = " ".join(args[1:]).strip()
+    ok, message = await order_service.set_order_status(
+        bot, db, order_id, status, int(owner_id)
+    )
+    if not ok:
+        return f"❌ {message}"
+    if note:
+        await db.execute(
+            "UPDATE orders SET admin_note = ? WHERE id = ?",
+            (note[:400], order_id),
+        )
+    return (
+        f"✅ Pesanan #{order_id} ({order.get('invoice')}) "
+        f"ditetapkan {order_service.order_label(status)}.\n{message}"
+    )
 
 
 __all__ = ["HELP_TEXT", "dispatch", "register"]

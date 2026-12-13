@@ -169,6 +169,17 @@ async def on_animation(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = update.effective_user
+    pending = context.user_data.get("admin_input") or {}
+    if (
+        user
+        and is_admin(user.id)
+        and str(pending.get("kind") or "").startswith("ub_")
+    ):
+        db = context.application.bot_data.get("db")
+        if db is not None:
+            from services import userbot as userbot_service
+
+            await userbot_service.cancel_login(db, context.bot, int(user.id))
     for key in (
         "state",
         "draft",

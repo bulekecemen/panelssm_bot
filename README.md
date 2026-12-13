@@ -1859,7 +1859,10 @@ tidak pernah dikirim ke chat.
 
 Menu Admin → **🤖 JADI USERBOT** → baca syarat & peringatan → **✅ Saya Mengerti,
 Lanjutkan** → kirim nomor `+62…` → kirim kode OTP → (bila ada) password 2FA.
-Session aktif langsung tersambung ulang saat bot restart. Tombol **🔌 Logout /
+Session aktif langsung tersambung ulang saat bot restart. Bila login ulang
+dibatalkan (tombol Batal, `/cancel`, atau kata `batal`), session lama
+disambungkan lagi dan layar menampilkan status sebenarnya: **Aktif**,
+**Terputus (session tersimpan)**, atau **Nonaktif**. Tombol **🔌 Logout /
 Putuskan** menghapus session dari database; akun Telegram tidak dihapus.
 
 ### 29.3 Perintah userbot (ketik di Saved Messages)
@@ -1874,6 +1877,9 @@ Putuskan** menghapus session dari database; akun Telegram tidak dihapus.
 | `.addsaldo <user> <nominal> [alasan]` | Tambah saldo + ledger + audit + notifikasi |
 | `.stok [kata]` | Daftar stok varian katalog SekaliPay |
 | `.stok <id> <jumlah>` | Ubah stok varian (`-1` = tanpa batas) |
+| `.pesanan [filter]` | Pesanan terbaru; filter `proses`, `selesai`, `gagal`, `batal` |
+| `.selesai <id>` | Tandai pesanan selesai (+ struk) |
+| `.gagal <id> [alasan]` | Tandai gagal; saldo pembeli dikembalikan otomatis |
 | `.help` | Daftar perintah |
 
 Semua perubahan tercatat di `audit_log` dengan awalan `userbot_`. Perintah hanya

@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 
 STATUS_INACTIVE = "inactive"
 STATUS_ACTIVE = "active"
+STATUS_OFFLINE = "offline"
 STATUS_ERROR = "error"
 
 TIMEOUT = 45
@@ -79,12 +80,19 @@ async def status(db) -> "dict[str, Any]":
 
     row = await get_row(db)
     online = bool(_client is not None and getattr(_client, "is_connected", lambda: False)())
-    value = str((row or {}).get("status") or STATUS_INACTIVE)
+    stored = str((row or {}).get("status") or STATUS_INACTIVE)
     if online:
         value = STATUS_ACTIVE
+    elif stored == STATUS_ACTIVE:
+        # Session tersimpan tetapi klien tidak tersambung: jangan tampilkan
+        # "Aktif" yang menyesatkan.
+        value = STATUS_OFFLINE
+    else:
+        value = stored
     return {
         "status": value,
         "online": online,
+        "pending_login": int((row or {}).get("owner_id") or 0) in _pending,
         "phone": str((row or {}).get("phone") or ""),
         "device": str((row or {}).get("device") or ""),
         "owner_id": int((row or {}).get("owner_id") or 0),
@@ -180,8 +188,9 @@ async def request_code(db, owner_id: int, phone: str) -> "tuple[bool, str]":
     old = _pending.pop(int(owner_id), None)
     if old is not None:
         await _disconnect(old)
-    if _client is not None:
-        await _disconnect(_client)
+    suspended = _client
+    if suspended is not None:
+        await _disconnect(suspended)
         _client = None
     try:
         client = _new_client()
@@ -193,6 +202,14 @@ async def request_code(db, owner_id: int, phone: str) -> "tuple[bool, str]":
         return True, "Kode OTP dikirim ke aplikasi Telegram nomor tersebut."
     except Exception as exc:  # noqa: BLE001 - pesan ke admin
         logger.warning("Gagal meminta kode userbot: %s", exc)
+        # Login gagal dimulai: sambungkan lagi session lama agar userbot tidak
+        # tertinggal dalam keadaan terputus.
+        if suspended is not None:
+            try:
+                await asyncio.wait_for(suspended.connect(), TIMEOUT)
+                _client = suspended
+            except Exception:  # noqa: BLE001 - biarkan resume berikutnya mencoba
+                logger.warning("Session userbot lama belum bisa disambungkan.")
         return False, _friendly_error(exc)
 
 
@@ -278,6 +295,23 @@ async def _activate(
         return False, f"❌ Gagal menyimpan session: {_friendly_error(exc)}"
 
 
+def has_pending_login(owner_id: int) -> bool:
+    return int(owner_id) in _pending
+
+
+async def cancel_login(db, bot, owner_id: int) -> "dict[str, Any]":
+    """Batalkan login yang sedang berjalan dan sambungkan lagi session lama."""
+
+    client = _pending.pop(int(owner_id), None)
+    _pending_phone.pop(int(owner_id), None)
+    _pending_hash.pop(int(owner_id), None)
+    if client is not None:
+        await _disconnect(client)
+    if _client is None:
+        await resume(bot, db)
+    return await status(db)
+
+
 async def logout(db, owner_id: int) -> "tuple[bool, str]":
     """Putuskan userbot dan hapus session dari database."""
 
@@ -340,7 +374,10 @@ __all__ = [
     "STATUS_ACTIVE",
     "STATUS_ERROR",
     "STATUS_INACTIVE",
+    "STATUS_OFFLINE",
+    "cancel_login",
     "configured",
+    "has_pending_login",
     "get_row",
     "logout",
     "request_code",
