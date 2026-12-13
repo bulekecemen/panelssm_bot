@@ -12,7 +12,7 @@ from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
 from keyboards import skp_kb
-from services import animations, notify, skp, skp_pay, stock_alerts
+from services import animations, notify, skp, skp_checkout, stock_alerts
 from utils import helpers, i18n
 from utils.helpers import esc, format_rupiah
 
@@ -425,35 +425,40 @@ async def _create_order(query, context: ContextTypes.DEFAULT_TYPE) -> None:
         f"Invoice: <code>{order['invoice']}</code>\n"
         f"Produk: {esc(order['product_name'])} — {esc(order['variant_name'])}\n"
         f"Total: {format_rupiah(order['sell_price'])}\n"
-        "Tandai lunas di Menu Admin → SekaliPay Reseller setelah dana masuk.",
+        "Pembeli memilih channel top up; pesanan otomatis dikirim setelah "
+        "pembayaran masuk ke saldo reseller.",
     )
 
 
-async def _payment_methods(db, settings: Mapping[str, Any]) -> "list[dict[str, Any]]":
-    """Metode aktif; gateway otomatis hanya tampil bila sudah dikonfigurasi."""
+async def _manual_methods(db) -> "list[dict[str, Any]]":
+    """Metode transfer manual saja. Gateway merchant lama tidak ditampilkan."""
 
     methods = await db.fetchall(
         "SELECT * FROM payment_methods WHERE is_active = 1 ORDER BY sort_order, id"
     )
-    rows_data: "list[dict[str, Any]]" = []
-    for method in methods:
-        if skp_pay.is_auto(method):
-            kind = str(method.get("kind") or "").lower()
-            if not skp_pay.ready(settings, kind):
-                continue
-            rows_data.append({**method, "automatic": True})
-        else:
-            rows_data.append({**method, "automatic": False})
-    rows_data.sort(key=lambda row: 0 if row.get("automatic") else 1)
-    return rows_data
+    return [
+        {**method, "automatic": False}
+        for method in methods
+        if str(method.get("kind") or "").lower() not in skp_checkout.LEGACY_KINDS
+    ]
 
 
 async def _show_methods(query, context: ContextTypes.DEFAULT_TYPE, order: Mapping[str, Any]) -> None:
-    """Tampilkan metode otomatis (QRIS) dan manual untuk satu pesanan."""
+    """Tampilkan channel top up reseller dan transfer manual satu pesanan."""
 
     db = _db(context)
-    settings = await db.get_settings()
-    rows_data = await _payment_methods(db, settings)
+    error = ""
+    try:
+        channels = await skp_checkout.channels(db)
+    except Exception as exc:  # noqa: BLE001 - tampilkan pesan aman
+        channels = []
+        error = skp.error_message(exc)
+    manual = await _manual_methods(db)
+    topup = await db.fetchone(
+        "SELECT * FROM skp_topups WHERE order_id = ? "
+        "AND status IN ('pending', 'awaiting_payment') ORDER BY id DESC LIMIT 1",
+        (int(order["id"]),),
+    )
     lines = [
         "💳 <b>Pilih Metode Pembayaran</b>",
         "",
@@ -461,21 +466,79 @@ async def _show_methods(query, context: ContextTypes.DEFAULT_TYPE, order: Mappin
         f"Produk: {esc(order.get('product_name'))} — {esc(order.get('variant_name'))}",
         f"Total: <b>{format_rupiah(order.get('sell_price'))}</b>",
         "",
+        "📱 Pembayaran otomatis: pilih channel di bawah. Pesanan langsung "
+        "dikirim setelah pembayaran masuk.",
     ]
-    if any(row.get("automatic") for row in rows_data):
-        lines.append("⚡ Pembayaran otomatis (QRIS): pesanan diproses sendiri setelah lunas.")
-    if any(not row.get("automatic") for row in rows_data):
-        lines.append("🧾 Pembayaran manual: admin memverifikasi bukti transfer.")
-    if not rows_data:
-        lines.append(
-            "Belum ada metode pembayaran aktif. Hubungi admin agar metode diaktifkan."
-        )
+    if topup:
+        lines += [
+            "",
+            f"⏳ Tagihan aktif: <b>{format_rupiah(topup.get('amount'))}</b> "
+            f"lewat {esc(topup.get('code'))}.",
+        ]
+    if error:
+        lines += ["", "⚠️ " + esc(error)]
+    if manual:
+        lines += ["", "🧾 Transfer manual: admin memverifikasi bukti transfer."]
+    if not channels and not manual:
+        lines += ["", "Belum ada channel pembayaran. Hubungi admin."]
+    context.user_data["skp_channels"] = [
+        str(row.get("service") or "") for row in channels
+    ]
     await helpers.render(
-        query, "\n".join(lines), skp_kb.methods(int(order["id"]), rows_data)
+        query, "\n".join(lines), skp_kb.methods(int(order["id"]), channels, manual)
     )
 
 
-async def _choose_method(
+async def _channel_services(db, context: ContextTypes.DEFAULT_TYPE) -> "list[str]":
+    services = context.user_data.get("skp_channels") or []
+    if not services:
+        channels = await skp_checkout.channels(db)
+        services = [str(row.get("service") or "") for row in channels]
+        context.user_data["skp_channels"] = services
+    return list(services)
+
+
+async def _choose_channel(
+    query, context: ContextTypes.DEFAULT_TYPE, order_id: int, index: int
+) -> None:
+    """Buat invoice top up untuk channel pilihan pembeli."""
+
+    db = _db(context)
+    order = await skp.get_order(db, int(order_id))
+    if not order or int(order["user_telegram_id"]) != int(query.from_user.id):
+        await helpers.safe_answer(query, "Pesanan tidak ditemukan.", True)
+        return
+    if order["status"] != "waiting_payment":
+        await helpers.safe_answer(query, "Pesanan ini sudah tidak menunggu pembayaran.", True)
+        return
+    try:
+        services = await _channel_services(db, context)
+    except Exception as exc:  # noqa: BLE001
+        await helpers.safe_answer(query, skp.error_message(exc), True)
+        return
+    if index >= len(services) or not services[index]:
+        await helpers.safe_answer(query, "Channel tidak tersedia. Muat ulang metode.", True)
+        return
+    await helpers.safe_answer(query, "Membuat tagihan…")
+    try:
+        row = await skp_checkout.start(db, order, services[index])
+    except Exception as exc:  # noqa: BLE001 - semua error jadi pesan aman
+        await helpers.render(
+            query,
+            "❌ " + esc(skp.error_message(exc)),
+            skp_kb.back("💳 Ganti Metode", f"skp:pm:{int(order_id)}"),
+        )
+        return
+    photo = str(row.get("qr_link") or "").strip() or None
+    await helpers.render(
+        query,
+        skp_checkout.text(order, row),
+        skp_kb.gateway(int(order_id)),
+        photo=photo,
+    )
+
+
+async def _choose_manual(
     query, context: ContextTypes.DEFAULT_TYPE, order_id: int, method_id: int
 ) -> None:
     db = _db(context)
@@ -493,29 +556,8 @@ async def _choose_method(
         await helpers.safe_answer(query, "Metode tidak tersedia.", True)
         return
     settings = await db.get_settings()
-    if not skp_pay.is_auto(method):
-        await helpers.render(
-            query,
-            skp.payment_text(order, settings),
-            skp_kb.payment(int(order_id)),
-        )
-        return
-    await helpers.safe_answer(query, "Membuat tagihan…")
-    try:
-        row = await skp_pay.create_payment(db, order, method, settings)
-    except skp_pay.SkpPayError as exc:
-        await helpers.render(
-            query,
-            "❌ " + esc(str(exc)),
-            skp_kb.methods(int(order_id), await _payment_methods(db, settings)),
-        )
-        return
-    photo = skp_pay.qr_path(order["invoice"], row)
     await helpers.render(
-        query,
-        skp_pay.payment_text(order, row),
-        skp_kb.gateway(int(order_id)),
-        photo=photo,
+        query, skp.payment_text(order, settings), skp_kb.payment(int(order_id))
     )
 
 
@@ -526,8 +568,12 @@ async def _check_payment(query, context: ContextTypes.DEFAULT_TYPE, order_id: in
         await helpers.safe_answer(query, "Pesanan tidak ditemukan.", True)
         return
     await helpers.safe_answer(query, "Memeriksa pembayaran…")
-    ok, message = await skp_pay.check(db, context.bot, int(order_id))
+    try:
+        status, message = await skp_checkout.check(db, context.bot, int(order_id))
+    except Exception as exc:  # noqa: BLE001
+        status, message = "error", skp.error_message(exc)
     fresh = await skp.get_order(db, int(order_id)) or order
+    ok = status == "paid"
     await helpers.render(
         query,
         ("✅ " if ok else "⏳ ") + esc(message),
@@ -702,8 +748,16 @@ async def cb_skp(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             if order and int(order["user_telegram_id"]) == int(query.from_user.id):
                 await _show_methods(query, context, order)
             return
+        if action == "ch" and len(args) >= 2 and args[0].isdigit() and args[1].isdigit():
+            await _choose_channel(query, context, int(args[0]), int(args[1]))
+            return
+        if action == "choff":
+            await helpers.safe_answer(
+                query, "Channel ini sedang tidak tersedia. Pilih channel lain.", True
+            )
+            return
         if action == "pms" and len(args) >= 2 and args[0].isdigit() and args[1].isdigit():
-            await _choose_method(query, context, int(args[0]), int(args[1]))
+            await _choose_manual(query, context, int(args[0]), int(args[1]))
             return
         if action == "cek" and args and args[0].isdigit():
             await _check_payment(query, context, int(args[0]))

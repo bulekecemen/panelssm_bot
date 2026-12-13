@@ -661,14 +661,19 @@ Alur:
    jenis SMM, operator Digital, dan seterusnya) serta tombol **🔎 Cari**
    menyaring varian tanpa mengubah nama, SKU, atau harga dari API. Tombol
    **Cek ID** muncul hanya bila `validation.available` bernilai true.
-3. Bot membuat invoice lokal. Pembeli memilih metode: QRIS otomatis
-   (gateway otomatis yang aktif: ZANNPAY atau TOKOSHOPP) atau transfer bank
-   manual.
-4. Saat QRIS lunas (webhook atau job 20 detik), bot menandai pesanan lunas dan
-   langsung memanggil `POST /v1/trx` memakai `ref_id` tetap
-   (`PENELSSMSTORE-SKP-...`). Untuk transfer manual, admin menekan
+3. Bot membuat invoice lokal. Pembeli memilih channel top up reseller dari
+   `GET /v1/balance/channels` (QRIS, VA, e-wallet) atau transfer bank manual.
+   Channel `status: off` tetap tampil, ditandai tidak tersedia.
+4. Saat channel dipilih, bot membuat invoice `POST /v1/balance` sebesar harga
+   pesanan. `ref_id` unik dan tidak diganti saat percobaan ulang. Nominal
+   divalidasi terhadap `minimum`/`maximum` channel.
+5. Job `skp_topup` (25 detik) memantau `GET /v1/balance/mutations`
+   (`type=topup`, `direction=credit`). Saat kredit cocok dengan invoice lokal,
+   pesanan ditandai lunas lalu langsung dikirim ke `POST /v1/trx` memakai
+   `ref_id` tetap (`PENELSSMSTORE-SKP-...`). Satu pesanan tidak pernah
+   dikirim dua kali. Untuk transfer manual, admin menekan
    **✅ Tandai Lunas & Kirim** lebih dulu.
-5. Status dan hasil diperbarui dari webhook `POST /webhook/sekalipay/orders`
+6. Status dan hasil diperbarui dari webhook `POST /webhook/sekalipay/orders`
    atau job rekonsiliasi tiap 60 detik. Lisensi/SN/SMM hanya dikirim ke
    pemilik pesanan.
 
@@ -692,12 +697,20 @@ Catatan:
   `GET /v1/trx/{ref_id}`.
 - Harga modal tidak pernah ditampilkan ke pembeli. Markup kategori mengalahkan
   markup global; snapshot modal/harga jual disimpan di `skp_orders`.
+- Autentikasi pembayaran **hanya** header `X-APIKEY`. Tidak ada secret key,
+  `X-Signature`, `X-Timestamp`, atau HMAC. API key gateway merchant
+  (`mk_...`) tidak dipakai lagi; key reseller yang sama dipakai untuk katalog,
+  top up, dan transaksi produk.
 - Saldo reseller, channel top up, dan mutasi bisa dilihat di panel admin.
-- Top up saldo: pilih channel aktif di **💰 Saldo & Mutasi → ➕ Top Up**,
-  kirim nominal, lalu bayar lewat link/QR. Tagihan disimpan di `skp_topups`
-  dengan `ref_id` unik (tidak diganti saat gagal/timeout). Job tiap 60 detik
-  mencocokkan kredit di `GET /v1/balance/mutations` (type=topup,
-  direction=credit) dengan invoice lokal, lalu menandai `paid`.
+- Pembeli memilih channel langsung dari layar pembayaran pesanan. Bot memakai
+  `amount` dari respons `POST /v1/balance` sebagai total bayar, dan
+  `expired_at` dari respons sebagai batas waktu. Bila harga pesanan di bawah
+  `minimum` channel, channel itu ditolak dengan pesan batas nominal.
+- Top up saldo reseller (admin): pilih channel aktif di
+  **💰 Saldo & Mutasi → ➕ Top Up**, kirim nominal, lalu bayar lewat link/QR.
+  Tagihan disimpan di `skp_topups` dengan `ref_id` unik (tidak diganti saat
+  gagal/timeout). Job 25 detik mencocokkan kredit di
+  `GET /v1/balance/mutations` lalu menandai `paid`.
 - Bila pesanan tertahan karena saldo kurang (`submit_failed`), buka detail
   pesanan → **💳 Top Up Saldo**. Setelah kredit masuk, pesanan itu dikirim
   otomatis dengan `ref_id` yang sama (tidak dobel).
@@ -709,10 +722,13 @@ Catatan:
   bot memberi pesan jelas; pakai tombol 🔄 Cek Pembayaran.
 - Layar 💰 Saldo & Mutasi menampilkan maksimal 5 top up yang masih pending,
   masing-masing dengan tombol cek pembayaran.
-- Tagihan QRIS SKP disimpan di `skp_gateway_orders` (bukan tabel gateway SMM)
-  agar job lama tidak memprosesnya. Pembeli bisa menekan **🔄 Cek Pembayaran**.
-- Webhook SekaliPay/ZANNPAY dikenali dari `ref_id` tagihan SKP; TOKOSHOPP
-  memakai polling karena tidak punya webhook.
+- Tagihan channel top up SKP disimpan di `skp_topups`. Tabel
+  `skp_gateway_orders` hanya menyimpan tagihan gateway merchant lama; tidak
+  ada tagihan baru yang dibuat ke sana. Pembeli bisa menekan
+  **🔄 Cek Pembayaran** kapan saja.
+- Bila respons pertama belum memberi link/QR, invoice tetap pending dengan
+  `ref_id` yang sama; jangan buat tagihan baru. Cek Pembayaran akan
+  mencocokkan kredit yang masuk.
 - Kategori API dipetakan ke kolom `skp_categories.group_key` (7 kelompok
   tetap). Bila nama kategori tidak dikenal, kelompok ditentukan dari nama
   produknya. Kategori lama tanpa `group_key` diisi otomatis saat menu katalog

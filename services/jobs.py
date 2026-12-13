@@ -436,7 +436,7 @@ def setup_jobs(application, sync_interval: int = 300) -> None:
         skp_pay_job, interval=SKP_PAY_INTERVAL, first=40, name="skp_pay"
     )
     job_queue.run_repeating(
-        skp_topup_job, interval=60, first=95, name="skp_topup"
+        skp_topup_job, interval=25, first=55, name="skp_topup"
     )
     job_queue.run_repeating(
         deposit_sync_job,

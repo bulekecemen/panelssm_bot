@@ -253,20 +253,43 @@ def payment(order_id: int) -> InlineKeyboardMarkup:
 
 
 def methods(
-    order_id: int, rows_data: Sequence[Mapping[str, Any]], order_label: str = ""
+    order_id: int,
+    channels: Sequence[Mapping[str, Any]] = (),
+    manual: Sequence[Mapping[str, Any]] = (),
+    order_label: str = "",
 ) -> InlineKeyboardMarkup:
-    """Daftar metode pembayaran aktif untuk satu pesanan SKP."""
+    """Channel top up reseller + transfer manual untuk satu pesanan SKP.
 
+    Channel ``status: off`` tetap tampil dalam keadaan tidak tersedia.
+    """
+
+    icons = {"qris": "📱", "va": "🏦", "ewallet": "👛"}
     rows: "list[list[InlineKeyboardButton]]" = []
-    for row in rows_data:
-        label = str(row.get("label") or "Pembayaran")
-        icon = "⚡" if row.get("automatic") else "🧾"
+    for index, row in enumerate(channels):
+        name = str(row.get("name") or row.get("service") or "Channel").strip()
+        icon = icons.get(str(row.get("type") or "").lower(), "💳")
+        if str(row.get("status") or "").lower() != "on":
+            rows.append(
+                [neutral(f"⚠️ {icon} {name} (tidak tersedia)"[:64], "skp:choff")]
+            )
+            continue
+        label = f"{icon} {name}"
+        try:
+            fee = int(row.get("fee_flat") or 0)
+        except (TypeError, ValueError):
+            fee = 0
+        if fee > 0:
+            label += f" (+{format_rupiah(fee)})"
+        rows.append(
+            [btn(label[:64], f"skp:ch:{order_id}:{index}", style="success")]
+        )
+    for method in manual:
         rows.append(
             [
                 btn(
-                    f"{icon} {label}"[:64],
-                    f"skp:pms:{order_id}:{row['id']}",
-                    style="success" if row.get("automatic") else "primary",
+                    f"🧾 {method.get('label') or 'Transfer Manual'}"[:64],
+                    f"skp:pms:{order_id}:{method['id']}",
+                    style="primary",
                 )
             ]
         )

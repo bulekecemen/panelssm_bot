@@ -58,8 +58,8 @@ async def _status(db) -> str:
         f"Tes koneksi terakhir: {esc(last or '-')}",
         f"Callback URL: <code>{esc(callback or 'belum diatur')}</code>",
         "",
-        "Pesanan ke SekaliPay dikirim hanya setelah pembayaran pembeli "
-        "ditandai lunas oleh admin.",
+        "Pembeli membayar lewat channel top up reseller (QRIS/VA/e-wallet). "
+        "Pesanan dikirim otomatis setelah kredit top up masuk.",
     ]
     if not configured:
         lines.append("\n⚠️ Isi API key reseller dulu, lalu tekan Tes Koneksi.")
@@ -399,7 +399,7 @@ async def route(update: Update, context: ContextTypes.DEFAULT_TYPE, args: "list[
     if action == "tus" and len(args) >= 2:
         await helpers.safe_answer(query, "Memeriksa pembayaran…")
         try:
-            status, message = await skp.check_topup(db, args[1])
+            status, message = await skp.check_topup(db, args[1], context.bot)
         except Exception as exc:  # noqa: BLE001
             status, message = "error", skp.error_message(exc)
         icon = "✅" if status == "paid" else ("❌" if status != "pending" else "⏳")
@@ -503,11 +503,16 @@ async def route(update: Update, context: ContextTypes.DEFAULT_TYPE, args: "list[
             "2. Daftarkan callback lalu aktifkan webhook.\n"
             "3. Sinkronkan katalog.\n"
             "4. Atur markup harga jual.\n"
-            "5. Aktifkan metode QRIS otomatis (SEKALIPAY/ZANNPAY/TOKOSHOPP) di "
-            "menu Payment Gateway agar pembeli tidak perlu transfer manual.\n"
-            "6. Saat QRIS lunas, bot langsung membeli ke SekaliPay memakai saldo "
-            "reseller. Transfer manual tetap bisa dipakai.\n"
-            "7. Hasil (lisensi/SN/SMM) dikirim ke pembeli lewat webhook.\n\n"
+            "5. Pembeli memilih channel top up (QRIS/VA/e-wallet) di katalog.\n"
+            "6. Bot membuat invoice POST /v1/balance sebesar harga pesanan. "
+            "Job 25 detik memantau GET /v1/balance/mutations.\n"
+            "7. Saat kredit topup masuk, pesanan langsung dikirim ke "
+            "POST /v1/trx memakai saldo reseller. Transfer manual tetap bisa "
+            "dipakai.\n"
+            "8. Hasil (lisensi/SN/SMM) dikirim ke pembeli lewat webhook.\n\n"
+            "Autentikasi hanya header X-APIKEY. Tidak ada secret key, "
+            "signature, atau HMAC. API key gateway merchant (mk_...) tidak "
+            "dipakai.\n\n"
             "IP publik server harus masuk whitelist di dashboard SekaliPay.",
             admin_kb.back_admin("adm:skpc", "⬅️ SEKALIPAY RESELLER"),
         )
@@ -597,6 +602,10 @@ async def _show_order(query, db, order_id: int) -> None:
         )
         return
     target = json.loads(order.get("target") or "{}")
+    topup = await db.fetchone(
+        "SELECT * FROM skp_topups WHERE order_id = ? ORDER BY id DESC LIMIT 1",
+        (int(order_id),),
+    )
     lines = [
         "🧾 <b>DETAIL PESANAN SKP</b>",
         "",
@@ -613,6 +622,11 @@ async def _show_order(query, db, order_id: int) -> None:
         f"Status SekaliPay: {esc(order.get('trx_status') or '-')}",
         f"Invoice SekaliPay: {esc(order.get('sekalipay_invoice') or '-')}",
     ]
+    if topup:
+        lines.append(
+            f"Top up: {esc(topup.get('code'))} "
+            f"{format_rupiah(topup.get('amount'))} ({esc(topup.get('status'))})"
+        )
     if order.get("result_text"):
         lines.extend(["", esc(order["result_text"])[:1500]])
     rows = []
@@ -624,6 +638,7 @@ async def _show_order(query, db, order_id: int) -> None:
         rows.append([admin_kb.btn("🔄 Cek Status", f"adm:skpc:cek:{order_id}", style="primary")])
     if order["status"] == "submit_failed":
         rows.append([admin_kb.btn("📤 Kirim Ulang", f"adm:skpc:kirim:{order_id}", style="success")])
+    if order["status"] in ("waiting_payment", "submit_failed"):
         rows.append(
             [admin_kb.btn("💳 Top Up Saldo", f"adm:skpc:tu:{order_id}", style="primary")]
         )

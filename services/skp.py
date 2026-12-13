@@ -6,9 +6,9 @@ tagihan merchant. Alurnya:
 1. Katalog API disinkronkan ke tabel ``skp_categories``/``skp_products``/
    ``skp_variants`` (upsert berdasarkan ID asli API).
 2. Pembeli memilih produk dan varian; harga jual = harga modal + markup.
-3. Pembeli membayar lewat QRIS otomatis (modul ``skp_pay``) atau transfer
-   manual. Pesanan diteruskan ke ``POST /v1/trx`` hanya setelah pembayaran
-   terverifikasi.
+3. Pembeli membayar lewat channel top up reseller (modul ``skp_checkout``)
+   atau transfer manual. Pesanan diteruskan ke ``POST /v1/trx`` hanya setelah
+   pembayaran terverifikasi.
 4. Status dan hasil (lisensi, SN/H2H, SMM) diperbarui dari webhook atau
    pemeriksaan status berkala.
 
@@ -296,7 +296,9 @@ async def build_client(db: Database) -> SekalipayResellerClient:
             "API key SekaliPay Reseller belum diisi. Buka Menu Admin → SekaliPay Reseller.",
             "NOT_CONFIGURED",
         )
-    return SekalipayResellerClient(key, base_url=SEKALIPAY_RESELLER_BASE_URL)
+    return SekalipayResellerClient(
+        key, base_url=SEKALIPAY_RESELLER_BASE_URL, timeout=30.0
+    )
 
 
 async def check_connection(db: Database) -> "tuple[bool, str]":
@@ -1309,10 +1311,14 @@ async def submit_order(bot, db: Database, order_id: int) -> "tuple[bool, str]":
         return False, "Pesanan tidak ditemukan."
     if order["status"] not in ("paid", "submitting", "submit_failed"):
         return False, "Pesanan belum lunas atau sudah dikirim."
+    # 'submitting' hanya boleh diambil lagi setelah 120 detik agar dua
+    # pemanggil bersamaan tidak pernah mengirim POST /v1/trx dua kali.
+    stale = utc_iso(now_utc() - timedelta(seconds=120))
     claimed = await db.execute(
         "UPDATE skp_orders SET status = 'submitting', updated_at = ? "
-        "WHERE id = ? AND status IN ('paid', 'submit_failed', 'submitting')",
-        (utc_iso(), int(order_id)),
+        "WHERE id = ? AND (status IN ('paid', 'submit_failed') "
+        "OR (status = 'submitting' AND updated_at <= ?))",
+        (utc_iso(), int(order_id), stale),
     )
     if not claimed:
         return False, "Pesanan sedang diproses proses lain."
@@ -1445,86 +1451,178 @@ async def get_topup(db: Database, ref_id: str) -> "dict[str, Any] | None":
     return await db.fetchone("SELECT * FROM skp_topups WHERE ref_id = ?", (ref_id,))
 
 
+_TOPUP_LOCK = asyncio.Lock()
+
+
 async def create_topup(
     db: Database,
     code: str,
     amount: int,
     order_id: "int | None" = None,
     actor_id: "int | None" = None,
+    channel_row: "Mapping[str, Any] | None" = None,
 ) -> "dict[str, Any]":
-    """Buat invoice top up saldo. Channel dan nominal divalidasi ke API."""
+    """Buat invoice top up saldo. Channel dan nominal divalidasi ke API.
+
+    Satu pesanan hanya punya satu invoice aktif: invoice pending dipakai ulang
+    agar pembayaran tidak dobel. ``ref_id`` dibuat sekali dan tidak diganti
+    saat percobaan ulang.
+    """
 
     amount = _int(amount)
     code = clean_text(code, 60)
-    client = await build_client(db)
-    try:
-        channels = await asyncio.to_thread(client.channels)
-        channel = next(
-            (row for row in channels if str(row.get("service")) == code), None
+    if amount < 1000:
+        raise SekalipayResellerError(
+            "Nominal top up minimal Rp1.000.", "AMOUNT_MINIMUM"
         )
-        if not channel or str(channel.get("status")) != "on":
-            raise SekalipayResellerError(
-                "Channel pembayaran tidak aktif.", "CODE_NOT_FOUND_OR_INACTIVE"
+    async with _TOPUP_LOCK:
+        if order_id:
+            existing = await db.fetchone(
+                "SELECT * FROM skp_topups WHERE order_id = ? "
+                "AND status IN ('pending', 'awaiting_payment') "
+                "ORDER BY id DESC LIMIT 1",
+                (int(order_id),),
             )
-        minimum = _int(channel.get("minimum"))
-        maximum = _int(channel.get("maximum"))
-        if minimum and amount < minimum:
-            raise SekalipayResellerError(
-                f"Nominal minimal {format_rupiah(minimum)}.", "AMOUNT_MINIMUM"
-            )
-        if maximum and amount > maximum:
-            raise SekalipayResellerError(
-                f"Nominal maksimal {format_rupiah(maximum)}.", "AMOUNT_MAXIMUM"
-            )
-        stamp = now_utc().strftime("%y%m%d%H%M%S")
-        ref_id = f"PSSM-TOPUP-{stamp}-{secrets.token_hex(2).upper()}"
-        data = await asyncio.to_thread(client.topup, ref_id, code, amount)
-        # Link/QR kadang belum siap pada respons pertama. Ulangi dengan
-        # ref_id yang sama supaya tagihan tidak dobel.
-        for _ in range(2):
-            if _topup_link(data):
-                break
-            await asyncio.sleep(2)
-            try:
-                again = await asyncio.to_thread(client.topup, ref_id, code, amount)
-            except SekalipayResellerError as exc:
-                if str(exc.code or "").upper() == "REF_ID_ALREADY_EXIST":
+            if existing:
+                return existing
+        client = await build_client(db)
+        try:
+            channel = dict(channel_row or {})
+            if not channel:
+                channels = await asyncio.to_thread(client.channels)
+                channel = next(
+                    (row for row in channels if str(row.get("service")) == code),
+                    {},
+                )
+            if not channel or str(channel.get("status")) != "on":
+                raise SekalipayResellerError(
+                    "Channel pembayaran tidak aktif.", "CODE_NOT_FOUND_OR_INACTIVE"
+                )
+            minimum = _int(channel.get("minimum"))
+            maximum = _int(channel.get("maximum"))
+            if minimum and amount < minimum:
+                raise SekalipayResellerError(
+                    f"Nominal minimal {format_rupiah(minimum)}.",
+                    f"AMOUNT_MINIMUM_IS_{minimum}",
+                )
+            if maximum and amount > maximum:
+                raise SekalipayResellerError(
+                    f"Nominal maksimal {format_rupiah(maximum)}.",
+                    f"AMOUNT_MAXIMUM_IS_{maximum}",
+                )
+            stamp = now_utc().strftime("%y%m%d%H%M%S")
+            ref_id = f"PSSM-TOPUP-{stamp}-{secrets.token_hex(2).upper()}"
+            data = await asyncio.to_thread(client.topup, ref_id, code, amount)
+            # Link/QR kadang belum siap pada respons pertama. Ulangi dengan
+            # ref_id yang sama supaya tagihan tidak dobel.
+            for _ in range(2):
+                if _topup_link(data):
                     break
-                raise
-            if not isinstance(again, dict):
-                continue
-            for key, value in again.items():
-                if value not in (None, "", 0) and not data.get(key):
-                    data[key] = value
-    finally:
-        client.close()
+                await asyncio.sleep(2)
+                try:
+                    again = await asyncio.to_thread(client.topup, ref_id, code, amount)
+                except SekalipayResellerError as exc:
+                    if str(exc.code or "").upper() == "REF_ID_ALREADY_EXIST":
+                        break
+                    raise
+                if not isinstance(again, dict):
+                    continue
+                for key, value in again.items():
+                    if value not in (None, "", 0) and not data.get(key):
+                        data[key] = value
+        finally:
+            client.close()
+        now = utc_iso()
+        link = str(data.get("payment_link") or data.get("payment_url") or "")
+        qr_link = str(data.get("qr_link") or "")
+        await db.execute(
+            "INSERT INTO skp_topups(ref_id, invoice, code, amount, price, fees, "
+            "status, payment_link, qr_link, expired_at, order_id, created_by, "
+            "created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                ref_id,
+                clean_text(data.get("invoice") or "", 80),
+                code,
+                _int(data.get("amount"), amount),
+                _int(data.get("price"), amount),
+                _int(data.get("fees")),
+                clean_text(data.get("status") or "pending", 20),
+                link,
+                qr_link,
+                clean_text(
+                    data.get("expired_at") or data.get("expires_at") or "", 40
+                ),
+                int(order_id) if order_id else None,
+                int(actor_id) if actor_id else None,
+                now,
+                now,
+            ),
+        )
+        await db.audit(actor_id, "skp_topup", f"{code} {amount} {ref_id}")
+        row = await get_topup(db, ref_id)
+        return row or {}
+
+
+def _topup_entries(data: Mapping[str, Any]) -> "list[dict[str, Any]]":
+    rows = data.get("data") if isinstance(data, Mapping) else None
+    return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+
+
+def _matches_credit(entries: "list[dict[str, Any]]", row: Mapping[str, Any]) -> bool:
+    """Cocokkan mutasi kredit topup dengan invoice/ref_id lokal."""
+
+    invoice = str(row.get("invoice") or "").strip()
+    ref_id = str(row.get("ref_id") or "").strip()
+    for entry in entries:
+        if invoice and str(entry.get("invoice") or "").strip() == invoice:
+            return True
+        if ref_id and str(entry.get("ref_id") or "").strip() == ref_id:
+            return True
+    return False
+
+
+async def _mark_order_paid(db: Database, order_id: int) -> None:
     now = utc_iso()
-    link = str(data.get("payment_link") or data.get("payment_url") or "")
-    qr_link = str(data.get("qr_link") or "")
     await db.execute(
-        "INSERT INTO skp_topups(ref_id, invoice, code, amount, price, fees, status, "
-        "payment_link, qr_link, expired_at, order_id, created_by, created_at, "
-        "updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (
-            ref_id,
-            clean_text(data.get("invoice") or "", 80),
-            code,
-            _int(data.get("amount"), amount),
-            _int(data.get("price"), amount),
-            _int(data.get("fees")),
-            clean_text(data.get("status") or "pending", 20),
-            link,
-            qr_link,
-            clean_text(data.get("expired_at") or data.get("expires_at") or "", 40),
-            int(order_id) if order_id else None,
-            int(actor_id) if actor_id else None,
-            now,
-            now,
-        ),
+        "UPDATE skp_orders SET status = 'paid', paid_at = ?, updated_at = ? "
+        "WHERE id = ? AND status IN ('waiting_payment', 'waiting_verification')",
+        (now, now, int(order_id)),
     )
-    await db.audit(actor_id, "skp_topup", f"{code} {amount} {ref_id}")
-    row = await get_topup(db, ref_id)
-    return row or {}
+
+
+async def _credit_topup(db: Database, bot: Any, row: Mapping[str, Any]) -> bool:
+    """Klaim kredit top up sekali, lalu kirim pesanan terkait otomatis."""
+
+    now = utc_iso()
+    ref_id = str(row.get("ref_id") or "")
+    won = await db.execute(
+        "UPDATE skp_topups SET status = 'paid', credited_at = ?, updated_at = ? "
+        "WHERE ref_id = ? AND status IN ('pending', 'awaiting_payment')",
+        (now, now, ref_id),
+    )
+    if not won:
+        return False
+    if bot is not None:
+        await notify.notify_admins(
+            bot,
+            "✅ <b>Top up SekaliPay masuk</b>\n"
+            f"ref_id: <code>{ref_id}</code>\n"
+            f"Saldo masuk: {format_rupiah(row.get('price'))}",
+        )
+    order_id = _int(row.get("order_id"))
+    if order_id:
+        await _mark_order_paid(db, order_id)
+        if bot is not None:
+            await submit_order(bot, db, order_id)
+    return True
+
+
+async def _expire_topup(db: Database, row: Mapping[str, Any]) -> None:
+    await db.execute(
+        "UPDATE skp_topups SET status = 'expired', updated_at = ? "
+        "WHERE ref_id = ? AND status IN ('pending', 'awaiting_payment')",
+        (utc_iso(), str(row.get("ref_id") or "")),
+    )
 
 
 async def check_topup(
@@ -1538,68 +1636,57 @@ async def check_topup(
     status = str(row.get("status") or "pending").lower()
     if status in {"paid", "credited"}:
         return "paid", "Top up sudah masuk saldo."
+    if status in {"expired", "canceled", "cancelled", "failed"}:
+        return status, "Invoice top up sudah tidak aktif. Pilih channel lagi."
     client = await build_client(db)
     try:
         data = await asyncio.to_thread(client.mutations, 1, 100, "credit", "topup")
     finally:
         client.close()
-    invoice = str(row.get("invoice") or "")
-    found = False
-    for entry in data.get("data") or []:
-        if not isinstance(entry, dict):
-            continue
-        if invoice and str(entry.get("invoice") or "") == invoice:
-            found = True
-            break
-        if str(entry.get("ref_id") or "") == ref_id:
-            found = True
-            break
-    if found:
-        await db.execute(
-            "UPDATE skp_topups SET status = 'paid', credited_at = ?, updated_at = ? "
-            "WHERE ref_id = ?",
-            (utc_iso(), utc_iso(), ref_id),
+    if _matches_credit(_topup_entries(data), row):
+        claimed = await _credit_topup(db, bot, row)
+        return (
+            "paid",
+            "Top up masuk saldo. Pesanan dikirim otomatis."
+            if claimed
+            else "Top up sudah tercatat.",
         )
-        order_id = _int(row.get("order_id"))
-        message = "Top up masuk saldo."
-        if bot is not None:
-            await notify.notify_admins(
-                bot,
-                "✅ <b>Top up SekaliPay masuk</b>\n"
-                f"ref_id: <code>{ref_id}</code>\n"
-                f"Saldo masuk: {format_rupiah(row.get('price'))}",
-            )
-        if order_id and bot is not None:
-            ok, detail = await submit_order(bot, db, order_id)
-            message += " " + ("Pesanan dikirim." if ok else detail)
-        return "paid", message
     expired = parse_dt(row.get("expired_at"))
     if expired is not None and expired <= now_utc():
-        await db.execute(
-            "UPDATE skp_topups SET status = 'expired', updated_at = ? WHERE ref_id = ?",
-            (utc_iso(), ref_id),
-        )
-        return "expired", "Invoice top up sudah kedaluwarsa."
-    return "pending", "Pembayaran belum masuk."
+        await _expire_topup(db, row)
+        return "expired", "Invoice top up sudah kedaluwarsa. Pilih channel lagi."
+    return "pending", "Pembayaran belum masuk. Tunggu sebentar lalu cek lagi."
 
 
-async def poll_topups(bot: Any, db: Database) -> int:
-    """Polling kredit top up yang masih terbuka (maksimal 5 per putaran)."""
+async def poll_topups(bot: Any, db: Database, limit: int = 15) -> int:
+    """Polling kredit top up terbuka dengan satu panggilan mutasi."""
 
     cutoff = utc_iso(now_utc() - timedelta(days=2))
     rows = await db.fetchall(
-        "SELECT ref_id FROM skp_topups WHERE status IN ('pending', 'awaiting_payment') "
-        "AND created_at >= ? ORDER BY created_at ASC LIMIT 5",
-        (cutoff,),
+        "SELECT * FROM skp_topups WHERE status IN ('pending', 'awaiting_payment') "
+        "AND created_at >= ? ORDER BY created_at ASC LIMIT ?",
+        (cutoff, int(limit)),
     )
+    if not rows:
+        return 0
+    client = await build_client(db)
+    try:
+        data = await asyncio.to_thread(client.mutations, 1, 100, "credit", "topup")
+    finally:
+        client.close()
+    entries = _topup_entries(data)
     changed = 0
     for row in rows:
         try:
-            status, _ = await check_topup(db, str(row["ref_id"]), bot)
-            if status == "paid":
-                changed += 1
+            if _matches_credit(entries, row):
+                if await _credit_topup(db, bot, row):
+                    changed += 1
+                continue
+            expired = parse_dt(row.get("expired_at"))
+            if expired is not None and expired <= now_utc():
+                await _expire_topup(db, row)
         except Exception:  # noqa: BLE001 - satu invoice gagal, lanjut
-            logger.exception("Cek top up SKP %s gagal.", row["ref_id"])
+            logger.exception("Cek top up SKP %s gagal.", row.get("ref_id"))
     return changed
 
 
