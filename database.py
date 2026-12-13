@@ -701,6 +701,11 @@ DEFAULT_SETTINGS = {
     "deposit_auto_enabled": "0",
     "deposit_min": "10000",
     "deposit_max": "10000000",
+    # Deposit terbuka tanpa bukti otomatis kedaluwarsa setelah N menit.
+    # 0 = tanpa batas waktu.
+    "deposit_expire_minutes": "60",
+    # Jumlah deposit terbuka yang boleh dimiliki satu pengguna (1 - 10).
+    "deposit_max_open": "2",
     "deposit_instructions": "",
     "nokos_enabled": "1",
     "nokos_api_key": "",

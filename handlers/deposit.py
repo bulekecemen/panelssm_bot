@@ -28,6 +28,7 @@ _STEPS = {
     deposits.STATUS_APPROVED: "dep_st_approved",
     deposits.STATUS_REJECTED: "dep_st_rejected",
     deposits.STATUS_CANCELED: "dep_st_canceled",
+    deposits.STATUS_EXPIRED: "dep_st_expired",
 }
 
 
@@ -53,6 +54,26 @@ def _limits(settings: Mapping[str, Any]) -> "tuple[int, int]":
     low = max(deposits.MIN_AMOUNT, read("deposit_min", 10_000))
     high = min(deposits.MAX_AMOUNT, read("deposit_max", 10_000_000))
     return low, max(low, high)
+
+
+def _expire_minutes(settings: Mapping[str, Any]) -> int:
+    """Batas waktu deposit terbuka dalam menit. 0 = tanpa batas."""
+
+    try:
+        value = int(str(settings.get("deposit_expire_minutes") or 60))
+    except (TypeError, ValueError):
+        return 60
+    return max(0, min(1_440, value))
+
+
+def _max_open(settings: Mapping[str, Any]) -> int:
+    """Jumlah deposit terbuka yang boleh dimiliki satu pengguna."""
+
+    try:
+        value = int(str(settings.get("deposit_max_open") or 2))
+    except (TypeError, ValueError):
+        return 2
+    return max(1, min(10, value))
 
 
 def _presets(low: int, high: int) -> "list[int]":
@@ -197,6 +218,9 @@ async def _show_request(
         amount=format_rupiah(deposit["amount"]),
         instructions=_instructions(settings, str(deposit["code"])),
     )
+    minutes = _expire_minutes(settings)
+    if minutes > 0:
+        text += "\n\n" + i18n.t(lang, "dep_deadline", minutes=minutes)
     await _screen(
         update,
         context,
@@ -275,7 +299,16 @@ async def _start_auto(
         )
         return
     try:
-        deposit = await deposits.create(db, tg_id, amount, method=kind)
+        deposit = await deposits.create(
+            db, tg_id, amount, method=kind, max_open=_max_open(settings)
+        )
+    except deposits.OpenLimitError as exc:
+        await show_deposit(
+            update,
+            context,
+            i18n.t(lang, "dep_open_limit", max=exc.max_open),
+        )
+        return
     except Exception:  # noqa: BLE001 - tampilkan pesan jelas, bukan error umum
         logger.exception("Gagal membuat deposit otomatis untuk %s", tg_id)
         await _fail_create(update, context, lang)
@@ -368,7 +401,14 @@ async def _new_deposit(
         )
         return
     try:
-        deposit = await deposits.create(db, tg_id, amount)
+        deposit = await deposits.create(db, tg_id, amount, max_open=_max_open(settings))
+    except deposits.OpenLimitError as exc:
+        await show_deposit(
+            update,
+            context,
+            i18n.t(lang, "dep_open_limit", max=exc.max_open),
+        )
+        return
     except Exception:  # noqa: BLE001 - tampilkan pesan jelas, bukan error umum
         logger.exception("Gagal membuat deposit untuk %s", tg_id)
         await _fail_create(update, context, lang)
@@ -607,6 +647,15 @@ async def cb_deposit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         deposit = await deposits.get(db, int(parts[2]))
         if deposit is None or int(deposit["telegram_id"]) != tg_id:
             await show_deposit(update, context, i18n.t(lang, "dep_taken"))
+            return
+        minutes = _expire_minutes(settings)
+        if (
+            str(deposit["status"]) == deposits.STATUS_PENDING
+            and not deposit.get("proof_file_id")
+            and deposits.is_overdue(deposit, minutes)
+        ):
+            await deposits.expire_one(db, int(deposit["id"]))
+            await show_deposit(update, context, i18n.t(lang, "dep_expired_note"))
             return
         if str(deposit["status"]) != deposits.STATUS_PENDING:
             state = i18n.t(

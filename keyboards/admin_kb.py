@@ -743,6 +743,18 @@ def settings_menu() -> InlineKeyboardMarkup:
             ],
             [
                 btn(
+                    "⏱️ Batas Waktu Deposit",
+                    "adm:set:k:deposit_expire_minutes",
+                    style="primary",
+                ),
+                btn(
+                    "🔢 Maks Deposit Terbuka",
+                    "adm:set:k:deposit_max_open",
+                    style="primary",
+                ),
+            ],
+            [
+                btn(
                     "💳 Instruksi Deposit Manual",
                     "adm:set:k:deposit_instructions",
                     style="primary",

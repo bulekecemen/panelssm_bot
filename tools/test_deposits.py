@@ -160,6 +160,50 @@ async def main():
     ok3, _ = await order_service.refund_balance(None, db, order_id, 1, "Uji")
     check("pesanan selesai tidak direfund", not ok3)
 
+    # Batas deposit terbuka per pengguna.
+    await db.execute(
+        "INSERT INTO users(telegram_id, full_name, created_at, balance, lang) "
+        "VALUES(?, ?, ?, 0, 'en')",
+        (222, "Batas", utc_iso()),
+    )
+    open1 = await deposits.create(db, 222, 10_000, max_open=1)
+    try:
+        await deposits.create(db, 222, 10_000, max_open=1)
+        check("batas deposit terbuka ditolak", False)
+    except deposits.OpenLimitError as exc:
+        check("batas deposit terbuka ditolak", exc.max_open == 1)
+    check("hitung deposit terbuka", await deposits.count_open(db, 222) == 1)
+
+    # Deposit tanpa bukti kedaluwarsa; deposit berbuksi tidak disentuh.
+    old = "2020-01-01T00:00:00+00:00"
+    await db.execute(
+        "UPDATE deposits SET created_at = ? WHERE id = ?", (old, open1["id"])
+    )
+    fresh = await deposits.create(db, 222, 10_000)
+    await deposits.set_proof(db, fresh["id"], 222, "FILEID")
+    await db.execute(
+        "UPDATE deposits SET created_at = ? WHERE id = ?", (old, fresh["id"])
+    )
+    expired_rows = await deposits.expire_stale(db, 60)
+    check(
+        "deposit lama kedaluwarsa",
+        any(int(row["id"]) == int(open1["id"]) for row in expired_rows),
+    )
+    check(
+        "deposit berbuksi tidak kedaluwarsa",
+        (await deposits.get(db, fresh["id"]))["status"] == "pending",
+    )
+    check(
+        "status jadi expired",
+        (await deposits.get(db, open1["id"]))["status"] == "expired",
+    )
+    check(
+        "deposit kedaluwarsa tak bisa disetujui",
+        await deposits.approve(db, open1["id"], 1) is None,
+    )
+    check("expired tidak dihitung terbuka", await deposits.count_open(db, 222) == 1)
+    check("TTL 0 tidak mengubah apa pun", await deposits.expire_stale(db, 0) == [])
+
     # Nominal tidak sah.
     check("nominal nol ditolak", deposits.clean_amount("0") is None)
     check("nominal teks ditolak", deposits.clean_amount("abc") is None)

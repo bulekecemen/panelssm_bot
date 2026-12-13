@@ -13,9 +13,10 @@ from __future__ import annotations
 
 import logging
 import secrets
+from datetime import timedelta
 from typing import Any
 
-from utils.helpers import utc_iso
+from utils.helpers import now_utc, parse_dt, utc_iso
 
 logger = logging.getLogger(__name__)
 
@@ -23,8 +24,28 @@ STATUS_PENDING = "pending"
 STATUS_APPROVED = "approved"
 STATUS_REJECTED = "rejected"
 STATUS_CANCELED = "canceled"
+STATUS_EXPIRED = "expired"
 
-STATUSES = (STATUS_PENDING, STATUS_APPROVED, STATUS_REJECTED, STATUS_CANCELED)
+STATUSES = (
+    STATUS_PENDING,
+    STATUS_APPROVED,
+    STATUS_REJECTED,
+    STATUS_CANCELED,
+    STATUS_EXPIRED,
+)
+
+EXPIRED_NOTE = "Kedaluwarsa otomatis"
+
+
+class OpenLimitError(Exception):
+    """Deposit terbuka pengguna sudah mencapai batas."""
+
+    def __init__(self, open_count: int, max_open: int) -> None:
+        super().__init__(
+            f"Deposit terbuka {open_count} dari batas {max_open}."
+        )
+        self.open_count = int(open_count)
+        self.max_open = int(max_open)
 
 PENDING_STATUSES = {STATUS_PENDING}
 
@@ -52,14 +73,33 @@ def clean_amount(value: Any) -> "int | None":
 
 
 async def create(
-    db, telegram_id: int, amount: int, method: str = "manual"
+    db,
+    telegram_id: int,
+    amount: int,
+    method: str = "manual",
+    max_open: int = 0,
 ) -> "dict[str, Any]":
-    """Buat permintaan deposit baru berstatus pending (saldo belum berubah)."""
+    """Buat permintaan deposit baru berstatus pending (saldo belum berubah).
+
+    ``max_open`` > 0 menolak pembuatan deposit baru bila deposit pengguna yang
+    masih terbuka sudah mencapai batas. Pemeriksaan dan insert berada dalam
+    satu transaksi supaya batas tidak bisa ditembus dua klik cepat.
+    """
 
     now = utc_iso()
     code = new_code()
     kind = str(method or "manual").strip().lower()[:20] or "manual"
     async with db.transaction() as conn:
+        if int(max_open or 0) > 0:
+            cursor = await conn.execute(
+                "SELECT COUNT(*) FROM deposits WHERE telegram_id = ? AND status = ?",
+                (int(telegram_id), STATUS_PENDING),
+            )
+            row = await cursor.fetchone()
+            await cursor.close()
+            open_count = int((row or [0])[0] or 0)
+            if open_count >= int(max_open):
+                raise OpenLimitError(open_count, int(max_open))
         cursor = await conn.execute(
             "INSERT INTO deposits(code, telegram_id, amount, method, status, "
             "created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?)",
@@ -92,6 +132,65 @@ async def list_pending(db, limit: int = 10) -> "list[dict[str, Any]]":
         (STATUS_PENDING, int(limit)),
     )
     return [dict(row) for row in rows]
+
+
+async def count_open(db, telegram_id: int) -> int:
+    """Jumlah deposit pengguna yang masih menunggu."""
+
+    return int(
+        await db.scalar(
+            "SELECT COUNT(*) FROM deposits WHERE telegram_id = ? AND status = ?",
+            (int(telegram_id), STATUS_PENDING),
+            default=0,
+        )
+    )
+
+
+def is_overdue(deposit: Any, minutes: int) -> bool:
+    """True bila deposit tanpa bukti sudah melewati batas waktu."""
+
+    if int(minutes or 0) <= 0:
+        return False
+    created = parse_dt((deposit or {}).get("created_at"))
+    if created is None:
+        return False
+    return now_utc() - created >= timedelta(minutes=int(minutes))
+
+
+async def expire_one(db, deposit_id: int) -> bool:
+    """Tandai satu deposit kedaluwarsa bila masih pending dan tanpa bukti."""
+
+    changed = await db.execute(
+        "UPDATE deposits SET status = ?, note = ?, updated_at = ? "
+        "WHERE id = ? AND status = ? AND (proof_file_id IS NULL OR proof_file_id = '')",
+        (STATUS_EXPIRED, EXPIRED_NOTE, utc_iso(), int(deposit_id), STATUS_PENDING),
+    )
+    return int(changed or 0) == 1
+
+
+async def expire_stale(db, minutes: int, limit: int = 50) -> "list[dict[str, Any]]":
+    """Kedaluwarsakan deposit pending tanpa bukti yang lebih tua dari batas.
+
+    Deposit yang sudah punya bukti TIDAK disentuh karena masih menunggu
+    persetujuan admin. Kembalikan baris yang baru saja kedaluwarsa.
+    """
+
+    if int(minutes or 0) <= 0:
+        return []
+    cutoff = utc_iso(now_utc() - timedelta(minutes=int(minutes)))
+    rows = await db.fetchall(
+        "SELECT * FROM deposits WHERE status = ? "
+        "AND (proof_file_id IS NULL OR proof_file_id = '') "
+        "AND created_at < ? ORDER BY id ASC LIMIT ?",
+        (STATUS_PENDING, cutoff, int(limit)),
+    )
+    expired: "list[dict[str, Any]]" = []
+    for row in rows:
+        if await expire_one(db, int(row["id"])):
+            item = dict(row)
+            item["status"] = STATUS_EXPIRED
+            expired.append(item)
+    return expired
 
 
 async def count_pending(db) -> int:
@@ -249,14 +348,21 @@ __all__ = [
     "STATUSES",
     "STATUS_APPROVED",
     "STATUS_CANCELED",
+    "STATUS_EXPIRED",
     "STATUS_PENDING",
     "STATUS_REJECTED",
+    "EXPIRED_NOTE",
+    "OpenLimitError",
     "approve",
     "cancel",
     "clean_amount",
+    "count_open",
     "count_pending",
     "create",
+    "expire_one",
+    "expire_stale",
     "get",
+    "is_overdue",
     "list_pending",
     "list_user",
     "new_code",

@@ -121,6 +121,15 @@ SETTING_HINTS = {
     ),
     "deposit_min": "Kirim nominal deposit terkecil dalam rupiah (contoh: 10000).",
     "deposit_max": "Kirim nominal deposit terbesar dalam rupiah (contoh: 10000000).",
+    "deposit_expire_minutes": (
+        "Kirim batas waktu deposit terbuka dalam menit (0 = tanpa batas, "
+        "1 - 1440). Deposit tanpa bukti ditutup otomatis. Deposit yang sudah "
+        "mengirim bukti tidak disentuh."
+    ),
+    "deposit_max_open": (
+        "Kirim jumlah maksimum deposit terbuka per pengguna (1 - 10). "
+        "Pengguna harus menyelesaikan atau membatalkan deposit lama dulu."
+    ),
     "deposit_instructions": (
         "Kirim instruksi transfer manual (rekening/QRIS milik owner). Boleh "
         "memakai {code} untuk kode deposit. Kirim - untuk memakai data "
@@ -3758,6 +3767,18 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                 return True
             if key == "deposit_max" and value < low:
                 await fail("Nominal maksimum tidak boleh di bawah minimum.")
+                return True
+            await db.set_setting(key, str(value))
+        elif key in ("deposit_expire_minutes", "deposit_max_open"):
+            try:
+                value = int(text)
+            except (TypeError, ValueError):
+                value = -1
+            if key == "deposit_expire_minutes" and not 0 <= value <= 1440:
+                await fail("Batas waktu harus angka 0 - 1440 menit.")
+                return True
+            if key == "deposit_max_open" and not 1 <= value <= 10:
+                await fail("Maks deposit terbuka harus angka 1 - 10.")
                 return True
             await db.set_setting(key, str(value))
         elif key == "deposit_instructions":

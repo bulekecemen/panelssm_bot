@@ -265,6 +265,30 @@ STRINGS: "dict[str, dict[str, str]]" = {
         "ms": "Deposit dibatalkan.",
         "zh": "充值已取消。",
     },
+    "dep_expired_note": {
+        "id": "⌛ Deposit ini sudah kedaluwarsa karena tidak ada bukti pembayaran sampai batas waktu. Silakan buat deposit baru.",
+        "en": "⌛ This deposit has expired because no payment proof arrived in time. Please create a new deposit.",
+        "ms": "⌛ Deposit ini telah tamat tempoh kerana tiada bukti pembayaran sehingga had masa. Sila buat deposit baharu.",
+        "zh": "⌛ 该充值已过期，因为未在期限内发送付款凭证。请重新创建充值。",
+    },
+    "dep_expired": {
+        "id": "⌛ Deposit <code>{code}</code> kedaluwarsa setelah {minutes} menit tanpa bukti pembayaran. Buat deposit baru bila masih ingin mengisi saldo.",
+        "en": "⌛ Deposit <code>{code}</code> expired after {minutes} minutes without payment proof. Create a new deposit if you still want to top up.",
+        "ms": "⌛ Deposit <code>{code}</code> tamat tempoh selepas {minutes} minit tanpa bukti pembayaran. Buat deposit baharu jika masih mahu menambah baki.",
+        "zh": "⌛ 充值 <code>{code}</code> 在 {minutes} 分钟内未收到付款凭证，已过期。如需充值请重新创建。",
+    },
+    "dep_deadline": {
+        "id": "⏱️ Batas waktu: {minutes} menit. Deposit tanpa bukti akan ditutup otomatis.",
+        "en": "⏱️ Deadline: {minutes} minutes. Deposits without proof are closed automatically.",
+        "ms": "⏱️ Had masa: {minutes} minit. Deposit tanpa bukti ditutup secara automatik.",
+        "zh": "⏱️ 期限：{minutes} 分钟。未提交凭证的充值将自动关闭。",
+    },
+    "dep_open_limit": {
+        "id": "⚠️ Kamu masih punya {max} deposit terbuka. Selesaikan atau batalkan dulu sebelum membuat deposit baru.",
+        "en": "⚠️ You still have {max} open deposits. Finish or cancel one before creating a new deposit.",
+        "ms": "⚠️ Anda masih mempunyai {max} deposit terbuka. Selesaikan atau batalkan dahulu sebelum membuat deposit baharu.",
+        "zh": "⚠️ 你还有 {max} 个未完成的充值。请先完成或取消，再创建新的充值。",
+    },
     "dep_history": {
         "id": "Riwayat deposit:",
         "en": "Deposit history:",
@@ -312,6 +336,12 @@ STRINGS: "dict[str, dict[str, str]]" = {
         "en": "🚫 Canceled",
         "ms": "🚫 Dibatalkan",
         "zh": "🚫 已取消",
+    },
+    "dep_st_expired": {
+        "id": "⌛ Kedaluwarsa",
+        "en": "⌛ Expired",
+        "ms": "⌛ Tamat tempoh",
+        "zh": "⌛ 已过期",
     },
     "dep_admin_new": {
         "id": "💳 <b>Deposit Baru</b>\n\nKode: <code>{code}</code>\nPengguna: <b>{name}</b> (<code>{user_id}</code>)\nNominal: <b>{amount}</b>\nStatus: bukti diterima, menunggu persetujuan.",

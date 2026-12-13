@@ -10,7 +10,9 @@ from telegram.ext import ContextTypes
 from config import ADMIN_IDS, BACKUP_INTERVAL_HOURS, BACKUP_SEND_TO_ADMIN
 from services import (
     chatlog,
+    deposits,
     deposit_pay as deposit_pay_service,
+    notify,
     mutations,
     skp as skp_service,
     skp_pay as skp_pay_service,
@@ -22,7 +24,8 @@ from services import (
     receipts,
     stock_alerts,
 )
-from utils.helpers import utc_iso
+from utils import i18n
+from utils.helpers import esc, utc_iso
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +48,8 @@ SKP_CATALOG_INTERVAL = 6 * 3600
 SKP_PAY_INTERVAL = 20
 # Tagihan deposit otomatis diperiksa tiap 20 detik; webhook tetap jalur utama.
 DEPOSIT_SYNC_INTERVAL = 20
+# Deposit terbuka tanpa bukti ditutup agar antrean admin tidak menumpuk.
+DEPOSIT_EXPIRE_INTERVAL = 60
 
 
 async def skp_poll_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -81,6 +86,48 @@ async def deposit_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
             logger.info("%s deposit otomatis terverifikasi.", settled)
     except Exception:  # noqa: BLE001 - job tidak boleh mematikan bot
         logger.exception("Job sinkronisasi deposit otomatis gagal.")
+
+
+async def expire_deposits_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Kedaluwarsakan deposit terbuka yang tidak pernah dikirim buktinya."""
+
+    db = context.application.bot_data["db"]
+    try:
+        minutes = await db.int_setting("deposit_expire_minutes", 60)
+        expired = await deposits.expire_stale(db, minutes, 50)
+        if not expired:
+            return
+        logger.info("%s deposit kedaluwarsa ditutup.", len(expired))
+        for row in expired:
+            deposit_id = int(row["id"])
+            try:
+                # Tutup juga tagihan gateway-nya bila ada.
+                await deposit_pay_service.close(db, deposit_id)
+            except Exception:  # noqa: BLE001 - satu tagihan gagal, lanjut
+                logger.exception("Gagal menutup tagihan deposit %s.", deposit_id)
+            try:
+                user = await db.fetchone(
+                    "SELECT lang FROM users WHERE telegram_id = ?",
+                    (int(row["telegram_id"]),),
+                )
+                lang = i18n.normalize((user or {}).get("lang"))
+                await notify.send(
+                    context.bot,
+                    int(row["telegram_id"]),
+                    i18n.t(
+                        lang,
+                        "dep_expired",
+                        code=esc(row["code"]),
+                        minutes=int(minutes),
+                    ),
+                )
+            except Exception:  # noqa: BLE001 - notifikasi gagal tidak fatal
+                logger.warning(
+                    "Gagal memberi tahu pengguna deposit %s kedaluwarsa.",
+                    deposit_id,
+                )
+    except Exception:  # noqa: BLE001 - job tidak boleh mematikan bot
+        logger.exception("Job kedaluwarsa deposit gagal.")
 
 
 async def skp_catalog_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -381,6 +428,12 @@ def setup_jobs(application, sync_interval: int = 300) -> None:
         interval=DEPOSIT_SYNC_INTERVAL,
         first=70,
         name="deposit_sync",
+    )
+    job_queue.run_repeating(
+        expire_deposits_job,
+        interval=DEPOSIT_EXPIRE_INTERVAL,
+        first=120,
+        name="expire_deposits",
     )
     job_queue.run_repeating(
         skp_catalog_job,
