@@ -16,9 +16,12 @@ log), jadi harga dan saldo tetap konsisten.
 
 from __future__ import annotations
 
+import asyncio
+import html
 import logging
 from typing import Any
 
+from config import ADMIN_IDS
 from services import notify, orders as order_service, pricing, wallet
 from utils.helpers import format_rupiah, utc_iso
 
@@ -38,6 +41,12 @@ HELP_TEXT = (
     "   filter: proses, selesai, gagal, batal\n"
     ".selesai <id> — tandai pesanan selesai\n"
     ".gagal <id> [alasan] — tandai gagal (saldo dikembalikan)\n"
+    ".pesan <@user|id> <teks> — kirim pesan ke pengguna\n"
+    ".broadcast <teks> — kirim pesan ke semua pengguna aktif\n"
+    ".notif — status notifikasi pesanan (on/off)\n"
+    ".admin — daftar admin bot\n"
+    ".provider [id] — daftar / pilih API SMM utama\n"
+    ".deposit — deposit menunggu verifikasi\n"
     ".help — menu ini"
 )
 
@@ -144,7 +153,159 @@ async def dispatch(db, bot, owner_id: int, text: str) -> str:
     if command in ("selesai", "gagal"):
         return await _set_order(db, bot, owner_id, command, args)
 
+    if command == "notif":
+        current = str(settings.get("userbot_notify", "1")) != "0"
+        if args and args[0].lower() in ("on", "off"):
+            new_value = "1" if args[0].lower() == "on" else "0"
+            await db.set_setting("userbot_notify", new_value)
+            await db.audit(int(owner_id), "userbot_notify", new_value)
+            current = new_value == "1"
+        return (
+            f"🔔 Notifikasi pesanan: {'AKTIF' if current else 'MATI'}\n\n"
+            "Ubah: .notif on atau .notif off"
+        )
+
+    if command == "admin":
+        if not ADMIN_IDS:
+            return "Belum ada admin terdaftar di ADMIN_IDS."
+        lines = ["👥 Admin bot"]
+        for admin_id in ADMIN_IDS:
+            row = await db.fetchone(
+                "SELECT full_name, username FROM users WHERE telegram_id = ?",
+                (int(admin_id),),
+            )
+            name = (
+                str(row["full_name"] or row["username"]) if row else "belum pernah chat"
+            )
+            lines.append(f"• {int(admin_id)} — {name}")
+        return "\n".join(lines)
+
+    if command == "provider":
+        return await _providers(db, owner_id, args)
+
+    if command == "deposit":
+        rows = await db.fetchall(
+            "SELECT id, code, telegram_id, amount, created_at FROM deposits "
+            "WHERE status = 'pending' ORDER BY id DESC LIMIT 10"
+        )
+        if not rows:
+            return "💳 Tidak ada deposit menunggu verifikasi."
+        lines = [f"💳 Deposit menunggu verifikasi ({len(rows)} terbaru)"]
+        for row in rows:
+            lines.append(
+                f"• #{int(row['id'])} {format_rupiah(row['amount'])} — "
+                f"{int(row['telegram_id'])} • {row['code']}"
+            )
+        lines.append("\nBuka menu Admin → Deposit Masuk untuk memverifikasi.")
+        return "\n".join(lines)
+
+    if command == "pesan":
+        return await _message_user(db, bot, owner_id, args)
+
+    if command == "broadcast":
+        return await _broadcast(db, bot, owner_id, " ".join(args).strip())
+
     return f"❓ Perintah tidak dikenal: .{command}\n\n{HELP_TEXT}"
+
+
+async def _providers(db, owner_id: int, args: "list[str]") -> str:
+    """Daftar API SMM; ``.provider <id>`` memilih provider utama."""
+
+    if args and args[0].isdigit():
+        provider_id = int(args[0])
+        row = await db.fetchone(
+            "SELECT name FROM providers WHERE id = ?", (provider_id,)
+        )
+        if not row:
+            return "Provider tidak ditemukan."
+        await db.execute("UPDATE providers SET is_default = 0")
+        await db.execute(
+            "UPDATE providers SET is_default = 1, is_active = 1 WHERE id = ?",
+            (provider_id,),
+        )
+        await db.audit(
+            int(owner_id), "userbot_provider_default", str(provider_id)
+        )
+        return f"✅ Provider utama sekarang: {provider_id} — {row['name']}"
+
+    rows = await db.fetchall(
+        "SELECT id, name, is_active, is_default, balance, currency FROM providers "
+        "ORDER BY is_default DESC, id"
+    )
+    if not rows:
+        return "Belum ada API SMM terdaftar."
+    lines = ["🔗 API SMM"]
+    for row in rows:
+        marks = []
+        if int(row["is_default"] or 0):
+            marks.append("utama")
+        if not int(row["is_active"] or 0):
+            marks.append("nonaktif")
+        suffix = f" ({', '.join(marks)})" if marks else ""
+        balance = row.get("balance")
+        saldo = f" • saldo {balance}" if balance else ""
+        lines.append(f"• {int(row['id'])} {row['name']}{suffix}{saldo}")
+    lines.append("\nPilih utama: .provider <id>")
+    return "\n".join(lines)
+
+
+async def _message_user(db, bot, owner_id: int, args: "list[str]") -> str:
+    """Kirim satu pesan dari bot ke pengguna."""
+
+    if len(args) < 2:
+        return "Format: .pesan <@user|id> <teks>"
+    user = await _resolve_user(db, args[0])
+    if not user:
+        return "Pengguna tidak ditemukan."
+    if bot is None:
+        return "Bot utama tidak tersedia."
+    text = " ".join(args[1:]).strip()
+    sent = await notify.notify_user(
+        bot,
+        int(user["telegram_id"]),
+        "📩 <b>Pesan dari Admin</b>\n\n" + html.escape(text[:3500]),
+    )
+    await db.audit(
+        int(owner_id),
+        "userbot_message",
+        f"to={int(user['telegram_id'])} sent={int(bool(sent))}",
+    )
+    return (
+        f"{'✅ Pesan terkirim' if sent else '❌ Pesan gagal dikirim'}\n"
+        f"Penerima: {int(user['telegram_id'])}"
+    )
+
+
+async def _broadcast(db, bot, owner_id: int, text: str) -> str:
+    """Kirim pesan ke semua pengguna yang tidak diblokir."""
+
+    if not text:
+        return "Format: .broadcast <teks>"
+    if bot is None:
+        return "Bot utama tidak tersedia."
+    rows = await db.fetchall(
+        "SELECT telegram_id FROM users WHERE is_blocked = 0"
+    )
+    body = "📢 <b>Pengumuman</b>\n\n" + html.escape(text[:3000])
+    sent = 0
+    failed = 0
+    for row in rows:
+        ok = await notify.notify_user(bot, int(row["telegram_id"]), body)
+        if ok:
+            sent += 1
+        else:
+            failed += 1
+        await asyncio.sleep(0.05)
+    await db.audit(
+        int(owner_id),
+        "userbot_broadcast",
+        f"sent={sent} failed={failed} total={len(rows)}",
+    )
+    return (
+        "📢 Broadcast selesai\n\n"
+        f"Terkirim: {sent}\n"
+        f"Gagal: {failed}"
+    )
 
 
 async def _services(db, settings, keyword: str) -> str:

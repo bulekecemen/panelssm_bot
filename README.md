@@ -1880,6 +1880,12 @@ Putuskan** menghapus session dari database; akun Telegram tidak dihapus.
 | `.pesanan [filter]` | Pesanan terbaru; filter `proses`, `selesai`, `gagal`, `batal` |
 | `.selesai <id>` | Tandai pesanan selesai (+ struk) |
 | `.gagal <id> [alasan]` | Tandai gagal; saldo pembeli dikembalikan otomatis |
+| `.pesan <@user\|id> <teks>` | Kirim pesan dari bot ke satu pengguna |
+| `.broadcast <teks>` | Kirim pengumuman ke semua pengguna aktif |
+| `.notif [on\|off]` | Lihat atau ubah notifikasi pesanan |
+| `.admin` | Daftar admin bot |
+| `.provider [id]` | Daftar API SMM / pilih provider utama |
+| `.deposit` | Deposit yang menunggu verifikasi |
 | `.help` | Daftar perintah |
 
 Semua perubahan tercatat di `audit_log` dengan awalan `userbot_`. Perintah hanya
@@ -1916,3 +1922,42 @@ Mati**. Nilai disimpan di pengaturan `userbot_notify`; aksi ubah tercatat di
 ```
 PYTHONPATH=. .venv/bin/python tools/test_userbot.py
 ```
+
+## 30. Saldo, log, banner, dan hak admin
+
+### 30.1 Saldo nokos
+
+Pesanan nokos dapat dibayar dengan saldo bila saldo cukup. Potongan saldo,
+status lunas, dan pembelian nomor berjalan dalam satu alur. Saldo hanya
+dipotong sekali karena mutasi dicatat di `balance_logs` dengan `ref =
+nokos:<id>`. Tombol **💰 Bayar dengan Saldo** hanya muncul bila saldo cukup.
+
+### 30.2 Perintah `/saldo` dan `/riwayat`
+
+- `/saldo` — saldo tersedia dan 10 mutasi terakhir.
+- `/riwayat` — ringkasan transaksi SMM dan nokos terbaru, dengan tombol ke
+  riwayat lengkap.
+
+### 30.3 Riwayat penyesuaian saldo dan Log Sistem
+
+Menu Admin → **💰 Riwayat Saldo** menampilkan semua mutasi saldo (nominal,
+pengguna, admin, catatan, waktu) serta **📊 Rekap per Admin**: jumlah mutasi,
+total masuk, dan total keluar per admin.
+
+Menu Admin → **🗂️ Log Sistem** menampilkan `audit_log` terbaru: waktu, aksi,
+aktor, dan detail. Halaman dibagi 12 catatan.
+
+### 30.4 Banner per layanan
+
+Halaman detail layanan menampilkan banner 16:9 yang dibuat otomatis dari nama
+layanan, kategori, harga jual per 1K, batas minimal/maksimal, estimasi, dan
+deskripsi. Gambar disimpan di `data/banners` agar tidak dibuat ulang. Bila
+Pillow tidak tersedia, layar tetap tampil sebagai teks.
+
+### 30.5 Hak admin
+
+Menu Admin → **👥 Hak Admin** (khusus owner) mengatur bagian menu yang boleh
+dibuka tiap admin di `ADMIN_IDS`. Bagian yang bisa diatur: pesanan & pembayaran,
+saldo & deposit, layanan/API SMM, payment gateway, kelola pengguna, pengaturan
+bot, broadcast, dan log sistem. Owner selalu punya semua hak. Admin tanpa baris
+di tabel `admin_roles` memakai semua hak, jadi perilaku lama tidak berubah.

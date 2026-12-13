@@ -58,6 +58,8 @@ COMMANDS = [
     BotCommand("search", "Cari layanan"),
     BotCommand("nokos", "Nokos / nomor virtual"),
     BotCommand("panduan", "Panduan pembelian"),
+    BotCommand("saldo", "Saldo dan mutasi terakhir"),
+    BotCommand("riwayat", "Riwayat transaksi"),
     BotCommand("addsaldo", "Tambah saldo pengguna (admin)"),
     BotCommand("id", "Lihat Telegram ID saya"),
     BotCommand("cancel", "Batalkan proses berjalan"),
@@ -165,6 +167,8 @@ def register_handlers(application: Application) -> None:
     application.add_handler(CommandHandler("start", user_handlers.start))
     application.add_handler(CommandHandler("menu", user_handlers.start))
     application.add_handler(CommandHandler(["panduan", "help"], user_handlers.guide_command))
+    application.add_handler(CommandHandler("saldo", user_handlers.saldo_command))
+    application.add_handler(CommandHandler("riwayat", user_handlers.riwayat_command))
     application.add_handler(CommandHandler("search", user_handlers.search_command))
     application.add_handler(CommandHandler("nokos", nokos_handlers.nokos_command))
     application.add_handler(CommandHandler("admin", admin_entry))

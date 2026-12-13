@@ -22,7 +22,7 @@ from telegram.ext import ContextTypes
 from config import is_admin
 from keyboards import admin_kb
 from keyboards.menus import btn, kb
-from services import notify, wallet
+from services import admins as admins_service, notify, wallet
 from utils.helpers import esc, format_rupiah
 
 logger = logging.getLogger(__name__)
@@ -105,6 +105,12 @@ async def addsaldo_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return
     if not is_admin(user.id):
         await message.reply_text("⛔ Perintah ini khusus admin.")
+        return
+    db = context.application.bot_data["db"]
+    if not await admins_service.has(db, user.id, "balance"):
+        await message.reply_text(
+            "⛔ Kamu tidak punya hak untuk mengubah saldo pengguna."
+        )
         return
 
     args = list(context.args or [])

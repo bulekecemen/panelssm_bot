@@ -24,6 +24,7 @@ from services import (
     tokoshopp_flow as tokoshopp_service,
     zannpay_flow as zannpay_service,
     receipts,
+    wallet as wallet_service,
 )
 from services.nokos_api import NokosError
 from utils import helpers
@@ -686,7 +687,17 @@ async def _show_payment_card(
             "Belum ada metode pembayaran aktif. Tekan <b>📞 Hubungi Admin</b>."
         )
     text = "\n".join(lines)
-    kb = nokos_kb.payment_options(int(order["id"]), bool(automatic), bool(manual))
+    balance = await wallet_service.balance(db, int(update.effective_user.id))
+    can_saldo = bool(manual) and balance >= _pay_amount(order)
+    if can_saldo:
+        lines.insert(
+            len(lines) - 1,
+            f"💰 Saldo kamu: {format_rupiah(balance)}. Bisa dipakai untuk membayar.",
+        )
+        text = "\n".join(lines)
+    kb = nokos_kb.payment_options(
+        int(order["id"]), bool(automatic), bool(manual), can_saldo
+    )
     message = await _render(update, text, kb)
     schedule_countdown(
         context,
@@ -1445,6 +1456,10 @@ async def cb_nokos(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await _show_nokos_pay(update, context, int(parts[2]))
         return
 
+    if action == "paysaldo" and len(parts) > 2 and parts[2].isdigit():
+        await _pay_with_balance(update, context, int(parts[2]))
+        return
+
     if action == "paydone" and len(parts) > 2 and parts[2].isdigit():
         await _mark_transfer_claimed(update, context, int(parts[2]))
         return
@@ -1525,6 +1540,24 @@ async def cb_nokos(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     await _show_home(update, context, settings, 0)
+
+
+async def _pay_with_balance(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, order_id: int
+) -> None:
+    """Bayar invoice nokos memakai saldo pengguna."""
+
+    query = update.callback_query
+    db = get_db(context)
+    await helpers.safe_answer(query, "Memproses pembayaran saldo…")
+    ok, message = await nokos_service.pay_with_balance(
+        context.bot, db, order_id, int(update.effective_user.id)
+    )
+    if not ok:
+        await helpers.safe_answer(query, message, True)
+        return
+    await helpers.safe_answer(query, message)
+    await _show_order_detail(update, context, order_id)
 
 
 async def _show_nokos_card(

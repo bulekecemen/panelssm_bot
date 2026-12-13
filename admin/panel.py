@@ -16,10 +16,11 @@ from telegram import Update
 from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
-from config import BACKUP_DIR, is_admin, is_owner
+from config import ADMIN_IDS, BACKUP_DIR, is_admin, is_owner
 from database import Database
 from keyboards import admin_kb
 from services import (
+    admins as admins_service,
     animations as animations_service,
     catalog,
     forcejoin,
@@ -1711,6 +1712,124 @@ async def _show_user(
     await helpers.render(update.callback_query, text, admin_kb.user_actions(user))
 
 
+async def _admin_label(db: Database, admin_id: Any) -> str:
+    """Nama admin dari ID Telegram, atau label sistem."""
+
+    if not admin_id:
+        return "Sistem / pembayaran"
+    row = await db.fetchone(
+        "SELECT full_name, username FROM users WHERE telegram_id = ?",
+        (int(admin_id),),
+    )
+    if row:
+        return str(row["full_name"] or row["username"] or admin_id)
+    return f"Admin {admin_id}"
+
+
+async def _show_balance_history(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    page: int = 0,
+    view: str = "list",
+) -> None:
+    """Riwayat penyesuaian saldo dan rekap per admin."""
+
+    db = get_db(context)
+    per_page = 10
+    total = int(await db.scalar("SELECT COUNT(*) FROM balance_logs", default=0))
+    if view == "rekap":
+        rows = await db.fetchall(
+            "SELECT admin_id, COUNT(*) AS jumlah, "
+            "COALESCE(SUM(CASE WHEN amount > 0 THEN amount ELSE 0 END),0) AS masuk, "
+            "COALESCE(SUM(CASE WHEN amount < 0 THEN -amount ELSE 0 END),0) AS keluar "
+            "FROM balance_logs GROUP BY admin_id ORDER BY jumlah DESC"
+        )
+        lines = [
+            "💰 <b>Rekap Penyesuaian Saldo per Admin</b>",
+            "",
+            f"Total mutasi: <b>{total}</b>",
+            "",
+        ]
+        if not rows:
+            lines.append("Belum ada mutasi saldo.")
+        for row in rows:
+            who = await _admin_label(db, row["admin_id"])
+            lines.append(
+                f"• <b>{esc(who)}</b> — {int(row['jumlah'])} mutasi\n"
+                f"  Masuk {format_rupiah(row['masuk'])} • "
+                f"Keluar {format_rupiah(row['keluar'])}"
+            )
+        text = "\n".join(lines)
+        kb = admin_kb.balance_history_list(0, 1, "rekap")
+    else:
+        pages = max(1, math.ceil(total / per_page)) if total else 1
+        page = max(0, min(page, pages - 1))
+        rows = await db.fetchall(
+            "SELECT b.*, u.full_name, u.username FROM balance_logs b "
+            "LEFT JOIN users u ON u.telegram_id = b.telegram_id "
+            "ORDER BY b.id DESC LIMIT ? OFFSET ?",
+            (per_page, page * per_page),
+        )
+        lines = [
+            "💰 <b>Riwayat Penyesuaian Saldo</b>",
+            "",
+            f"Total mutasi: <b>{total}</b>",
+            "",
+        ]
+        if not rows:
+            lines.append("Belum ada mutasi saldo.")
+        for row in rows:
+            user_name = str(
+                row["full_name"] or row["username"] or row["telegram_id"]
+            )
+            who = await _admin_label(db, row["admin_id"])
+            note = str(row["note"] or "").strip()
+            lines.append(
+                f"• <b>{esc(wallet_service.format_signed(int(row['amount'] or 0)))}</b>"
+                f" — {esc(user_name)} (<code>{row['telegram_id']}</code>)\n"
+                f"  Oleh: {esc(who)} • {esc(fmt_dt(row['created_at']))}"
+                + (f"\n  <i>{esc(note[:120])}</i>" if note else "")
+            )
+        text = "\n".join(lines)
+        kb = admin_kb.balance_history_list(page, pages, "list")
+    await helpers.render(update.callback_query, text, kb)
+
+
+async def _show_system_logs(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, page: int = 0
+) -> None:
+    """Log sistem dari tabel audit_log."""
+
+    db = get_db(context)
+    per_page = 12
+    total = int(await db.scalar("SELECT COUNT(*) FROM audit_log", default=0))
+    pages = max(1, math.ceil(total / per_page)) if total else 1
+    page = max(0, min(page, pages - 1))
+    rows = await db.fetchall(
+        "SELECT * FROM audit_log ORDER BY id DESC LIMIT ? OFFSET ?",
+        (per_page, page * per_page),
+    )
+    lines = [
+        "🗂️ <b>Log Sistem</b>",
+        "",
+        f"Total catatan: <b>{total}</b>",
+        "",
+    ]
+    if not rows:
+        lines.append("Belum ada catatan.")
+    for row in rows:
+        detail = str(row["detail"] or "").strip()
+        actor = f" • <code>{row['actor_id']}</code>" if row["actor_id"] else ""
+        lines.append(
+            f"<code>{esc(fmt_dt(row['created_at'], '%d/%m %H:%M'))}</code> "
+            f"<b>{esc(row['action'])}</b>{actor}"
+            + (f"\n  {esc(detail[:160])}" if detail else "")
+        )
+    await helpers.render(
+        update.callback_query, "\n".join(lines), admin_kb.system_logs_list(page, pages)
+    )
+
+
 # ---------------------------------------------------------------- pengaturan
 async def _show_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     db = get_db(context)
@@ -2102,6 +2221,95 @@ async def _route_userbot(
     await _show_userbot(update, context)
 
 
+ADMIN_SECTION_PERMS = {
+    "orders": "orders",
+    "order": "orders",
+    "pay": "orders",
+    "proof": "orders",
+    "nks": "orders",
+    "addsaldo": "balance",
+    "bal": "balance",
+    "balhist": "balance",
+    "users": "users",
+    "user": "users",
+    "svc": "services",
+    "cats": "services",
+    "price": "services",
+    "prov": "services",
+    "pk": "payments",
+    "pm": "payments",
+    "tks": "payments",
+    "znp": "payments",
+    "skp": "payments",
+    "set": "settings",
+    "ch": "settings",
+    "chat": "settings",
+    "mut": "settings",
+    "rbf": "settings",
+    "backup": "settings",
+    "bcast": "broadcast",
+    "logs": "logs",
+}
+
+
+async def _show_roles(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Daftar admin dan ringkasan haknya (khusus owner)."""
+
+    db = get_db(context)
+    rows = []
+    for admin_id in ADMIN_IDS:
+        perms = await admins_service.get_perms(db, int(admin_id))
+        rows.append(
+            {
+                "telegram_id": int(admin_id),
+                "name": await _admin_label(db, admin_id),
+                "summary": admins_service.summary(perms),
+            }
+        )
+    text = (
+        "👥 <b>Hak Admin</b>\n\n"
+        f"Admin terdaftar: <b>{len(rows)}</b>\n"
+        "Pilih admin untuk mengatur bagian menu yang boleh dibuka.\n"
+        "Owner selalu punya semua hak."
+    )
+    await helpers.render(update.callback_query, text, admin_kb.roles_list(rows))
+
+
+async def _show_role(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, telegram_id: int
+) -> None:
+    """Atur hak satu admin dengan tombol aktif/mati."""
+
+    db = get_db(context)
+    perms = await admins_service.get_perms(db, telegram_id)
+    name = await _admin_label(db, telegram_id)
+    is_owner_row = is_owner(telegram_id)
+    if is_owner_row:
+        lines = [
+            "👑 <b>Hak Admin</b>",
+            "",
+            f"Admin: <b>{esc(name)}</b> (<code>{telegram_id}</code>)",
+            "",
+            "Owner selalu punya semua hak dan tidak dapat dibatasi.",
+        ]
+        kb = admin_kb.back_admin("adm:roles", "⬅️ Daftar Admin")
+    else:
+        lines = [
+            "👤 <b>Hak Admin</b>",
+            "",
+            f"Admin: <b>{esc(name)}</b> (<code>{telegram_id}</code>)",
+            f"Hak aktif: <b>{admins_service.summary(perms)}</b>",
+            "",
+            "Tekan tombol untuk mengaktifkan atau mematikan bagian menu.",
+        ]
+        items = [
+            (key, label, key in perms)
+            for key, label in admins_service.PERMS.items()
+        ]
+        kb = admin_kb.role_actions(telegram_id, items)
+    await helpers.render(update.callback_query, "\n".join(lines), kb)
+
+
 async def _route(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -2110,6 +2318,39 @@ async def _route(
 ) -> None:
     db = get_db(context)
     uid = int(update.effective_user.id)
+
+    if section in ("roles", "ub") and not is_owner(uid):
+        await helpers.render(
+            update.callback_query,
+            "⛔ Menu ini hanya untuk owner.",
+            admin_kb.back_admin(),
+        )
+        return
+
+    required = ADMIN_SECTION_PERMS.get(section)
+    if required and not await admins_service.has(db, uid, required):
+        await helpers.render(
+            update.callback_query,
+            "⛔ Kamu tidak punya hak untuk membuka menu ini.\n"
+            "Hubungi owner untuk mengatur hak admin.",
+            admin_kb.back_admin(),
+        )
+        return
+
+    if section == "roles":
+        if args and args[0].isdigit():
+            telegram_id = int(args[0])
+            if len(args) >= 2:
+                ok, message = await admins_service.set_perm(
+                    db, uid, telegram_id, args[1], args[1] not in await admins_service.get_perms(db, telegram_id)
+                )
+                await helpers.safe_answer(
+                    update.callback_query, message, show_alert=not ok
+                )
+            await _show_role(update, context, telegram_id)
+            return
+        await _show_roles(update, context)
+        return
 
     if section == "ub":
         await _route_userbot(update, context, args)
@@ -2421,6 +2662,17 @@ async def _route(
     if section == "users":
         page = int(args[0]) if args and args[0].isdigit() else 0
         await _show_users(update, context, page)
+        return
+
+    if section == "balhist":
+        page = int(args[0]) if args and args[0].isdigit() else 0
+        view = args[1] if len(args) > 1 and args[1] in ("list", "rekap") else "list"
+        await _show_balance_history(update, context, page, view)
+        return
+
+    if section == "logs":
+        page = int(args[0]) if args and args[0].isdigit() else 0
+        await _show_system_logs(update, context, page)
         return
 
     if section == "user" and args and args[0].isdigit():

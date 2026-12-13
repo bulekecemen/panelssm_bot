@@ -74,6 +74,11 @@ def admin_home(show_userbot: bool = False, userbot_active: bool = False) -> Inli
                 btn("🧹 Kelola Chat Bot", "adm:chat"),
                 btn("📉 Laporan Transaksi", "adm:report:30"),
             ],
+            [
+                btn("💰 Riwayat Saldo", "adm:balhist", style="primary"),
+                btn("🗂️ Log Sistem", "adm:logs", style="primary"),
+            ],
+            [btn("👥 Hak Admin", "adm:roles", style="primary")],
             [btn("🗄️ Backup Database", "adm:backup")],
             userbot_row,
             [btn("🏠 Menu Utama", "m:home")],
@@ -685,6 +690,82 @@ def user_actions(user: Mapping[str, Any]) -> InlineKeyboardMarkup:
             [btn("⬅️ Daftar Pengguna", "adm:users:0", style="primary")],
         ]
     )
+
+
+def roles_list(rows_data: Sequence[Mapping[str, Any]]) -> InlineKeyboardMarkup:
+    """Daftar admin untuk pengaturan hak akses."""
+
+    rows = [
+        [
+            btn(
+                f"👤 {row['name'][:30]} — {row['summary']}",
+                f"adm:roles:{row['telegram_id']}",
+                style="primary",
+            )
+        ]
+        for row in rows_data
+    ]
+    rows.append([btn("⬅️ Admin", "adm:home", style="primary")])
+    return kb(rows)
+
+
+def role_actions(
+    telegram_id: int, items: Sequence["tuple[str, str, bool]"]
+) -> InlineKeyboardMarkup:
+    """Tombol aktif/mati untuk setiap bagian menu admin."""
+
+    rows = [
+        [
+            btn(
+                f"{'✅' if enabled else '⬜'} {label}",
+                f"adm:roles:{telegram_id}:{key}",
+                style="success" if enabled else "danger",
+            )
+        ]
+        for key, label, enabled in items
+    ]
+    rows.append([btn("⬅️ Daftar Admin", "adm:roles", style="primary")])
+    return kb(rows)
+
+
+def balance_history_list(
+    page: int, pages: int, view: str = "list"
+) -> InlineKeyboardMarkup:
+    """Navigasi riwayat saldo: daftar mutasi dan rekap per admin."""
+
+    rows: list[list[InlineKeyboardButton]] = []
+    if view == "rekap":
+        rows.append(
+            [btn("📋 Daftar Mutasi", "adm:balhist:0:list", style="primary")]
+        )
+    else:
+        rows.append(
+            [btn("📊 Rekap per Admin", "adm:balhist:0:rekap", style="primary")]
+        )
+        nav: list[InlineKeyboardButton] = []
+        if page > 0:
+            nav.append(btn("⬅️", f"adm:balhist:{page - 1}:list", style="primary"))
+        if page < pages - 1:
+            nav.append(btn("➡️", f"adm:balhist:{page + 1}:list", style="primary"))
+        if nav:
+            rows.append(nav)
+    rows.append([btn("⬅️ Admin", "adm:home", style="primary")])
+    return kb(rows)
+
+
+def system_logs_list(page: int, pages: int) -> InlineKeyboardMarkup:
+    """Navigasi Log Sistem."""
+
+    rows: list[list[InlineKeyboardButton]] = []
+    nav: list[InlineKeyboardButton] = []
+    if page > 0:
+        nav.append(btn("⬅️", f"adm:logs:{page - 1}", style="primary"))
+    if page < pages - 1:
+        nav.append(btn("➡️", f"adm:logs:{page + 1}", style="primary"))
+    if nav:
+        rows.append(nav)
+    rows.append([btn("⬅️ Admin", "adm:home", style="primary")])
+    return kb(rows)
 
 
 def settings_menu() -> InlineKeyboardMarkup:

@@ -113,11 +113,15 @@ def summary() -> InlineKeyboardMarkup:
 
 
 def payment_options(
-    order_id: int, has_automatic: bool, has_manual: bool
+    order_id: int, has_automatic: bool, has_manual: bool, saldo: bool = False
 ) -> InlineKeyboardMarkup:
-    """Dua pilihan pembayaran nokos: otomatis lebih dulu, manual di bawahnya."""
+    """Pilihan pembayaran nokos: saldo, otomatis, lalu manual."""
 
     rows: "list[list[InlineKeyboardButton]]" = []
+    if saldo:
+        rows.append(
+            [btn("💰 BAYAR DENGAN SALDO", f"nks:paysaldo:{order_id}", style="success")]
+        )
     if has_automatic:
         rows.append([btn("💳 PEMBAYARAN OTOMATIS", f"nks:pmo:{order_id}:a", style="success")])
     if has_manual:

@@ -586,6 +586,15 @@ CREATE TABLE IF NOT EXISTS settings (
     value  TEXT NOT NULL
 );
 
+-- Hak akses admin per bagian menu. Baris kosong berarti semua hak (bawaan
+-- lama). Owner selalu punya semua hak.
+CREATE TABLE IF NOT EXISTS admin_roles (
+    telegram_id  INTEGER PRIMARY KEY,
+    perms        TEXT NOT NULL DEFAULT '',
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL
+);
+
 -- Struk pembelian (PNG) yang dibuat otomatis setelah pesanan selesai.
 -- UNIQUE(order_kind, order_id) menjamin satu transaksi hanya punya satu struk,
 -- dan kolom *_status menyimpan status pengiriman agar aman di-retry.

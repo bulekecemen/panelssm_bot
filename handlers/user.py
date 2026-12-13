@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from telegram import Update
+from telegram import InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
 from telegram.error import BadRequest, RetryAfter
 from telegram.ext import ContextTypes
@@ -25,6 +25,7 @@ from database import Database
 from keyboards import admin_kb, menus
 from services import (
     animations,
+    banners as banner_service,
     catalog,
     channel,
     chatlog,
@@ -1443,7 +1444,8 @@ async def _show_service_detail(
         back_cb,
         lang,
     )
-    await helpers.render(update.callback_query, text, kb)
+    banner = banner_service.service_banner(service, settings)
+    await helpers.render(update.callback_query, text, kb, photo=banner)
 
 
 async def _show_search(
@@ -3047,6 +3049,90 @@ async def _show_balance(
         lines.append(i18n.t(lang, "bal_empty"))
     lines.extend(["", f"<i>{i18n.t(lang, 'bal_note')}</i>"])
     await helpers.render(update.callback_query, "\n".join(lines), menus.wallet_menu(lang))
+
+
+async def saldo_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Perintah /saldo: saldo tersedia dan mutasi terakhir."""
+
+    db = get_db(context)
+    user = await upsert_user(db, update.effective_user)
+    tg_id = int(user["telegram_id"])
+    amount = await wallet.balance(db, tg_id)
+    rows = await wallet.history(db, tg_id, 10)
+    lines = [
+        "💰 <b>Saldo Saya</b>",
+        "",
+        f"Saldo tersedia: <b>{format_rupiah(amount)}</b>",
+        "",
+    ]
+    if rows:
+        lines.append("<b>Mutasi terakhir</b>")
+        for row in rows:
+            note = str(row.get("note") or "").strip()
+            lines.append(
+                f"• <b>{esc(wallet.format_signed(int(row['amount'] or 0)))}</b> — "
+                f"{esc(fmt_dt(row.get('created_at'), '%d/%m/%Y %H:%M'))}"
+            )
+            if note:
+                lines.append(f"  <i>{esc(note)}</i>")
+    else:
+        lines.append("Belum ada mutasi saldo.")
+    lines.extend(["", "Isi saldo lewat tombol di bawah."])
+    await update.effective_message.reply_text(
+        "\n".join(lines),
+        reply_markup=menus.wallet_menu(_lang(user)),
+        parse_mode=ParseMode.HTML,
+        disable_web_page_preview=True,
+    )
+
+
+async def riwayat_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Perintah /riwayat: ringkasan transaksi SMM dan nokos terakhir."""
+
+    db = get_db(context)
+    uid = int(update.effective_user.id)
+    smm = await db.fetchall(
+        "SELECT invoice, service_name AS name, total_price, payment_status, "
+        "order_status, created_at FROM orders WHERE user_telegram_id = ? "
+        "ORDER BY created_at DESC LIMIT 6",
+        (uid,),
+    )
+    nokos = await db.fetchall(
+        "SELECT invoice, product_text AS name, total_price, payment_status, "
+        "order_status, created_at FROM nokos_orders WHERE user_telegram_id = ? "
+        "ORDER BY created_at DESC LIMIT 4",
+        (uid,),
+    )
+    items = [dict(row) for row in smm] + [dict(row) for row in nokos]
+    items.sort(key=lambda row: str(row.get("created_at") or ""), reverse=True)
+    lines = ["🧾 <b>Riwayat Transaksi</b>", ""]
+    if items:
+        for row in items:
+            lines.append(
+                f"• <code>{esc(row['invoice'])}</code> — {esc(row['name'])[:40]}\n"
+                f"  {format_rupiah(row['total_price'])} • "
+                f"{payment_label(row['payment_status'])} / "
+                f"{order_label(row['order_status'])}\n"
+                f"  <i>{esc(fmt_dt(row['created_at']))}</i>"
+            )
+    else:
+        lines.append("Belum ada transaksi.")
+    lines.extend(["", "Pilih tombol di bawah untuk riwayat lengkap."])
+    keyboard = InlineKeyboardMarkup(
+        [
+            [
+                menus.primary("🧾 Riwayat SMM", "m:hist"),
+                menus.primary("📱 Riwayat Nokos", "nks:hist"),
+            ],
+            [menus.neutral("🏠 Menu Utama", "m:home")],
+        ]
+    )
+    await update.effective_message.reply_text(
+        "\n".join(lines),
+        reply_markup=keyboard,
+        parse_mode=ParseMode.HTML,
+        disable_web_page_preview=True,
+    )
 
 
 async def cb_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
