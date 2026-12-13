@@ -368,6 +368,38 @@ async def notify_owner(
         return False
 
 
+async def notify_message(db, text: str, key: str = "") -> bool:
+    """Kirim teks bebas ke chat userbot owner (mis. deposit baru).
+
+    Diam bila userbot tidak tersambung atau notifikasi dimatikan. ``key``
+    mencegah teks yang sama terkirim dua kali.
+    """
+
+    client = _client
+    if client is None or not getattr(client, "is_connected", lambda: False)():
+        return False
+    try:
+        settings = await db.get_settings()
+        if str(settings.get(NOTIFY_SETTING, "1")).strip() == "0":
+            return False
+        if key:
+            if key in _SEEN:
+                return False
+            _SEEN[key] = time.time()
+            if len(_SEEN) > _SEEN_MAX:
+                for old in list(_SEEN)[:100]:
+                    _SEEN.pop(old, None)
+        await asyncio.wait_for(
+            client.send_message("me", str(text)[:3500]), TIMEOUT
+        )
+        return True
+    except Exception:  # noqa: BLE001 - notifikasi tidak boleh mengganggu alur
+        logger.warning("Notifikasi teks userbot gagal dikirim.", exc_info=True)
+        if key:
+            _SEEN.pop(key, None)
+        return False
+
+
 async def notifications_enabled(db) -> bool:
     try:
         settings = await db.get_settings()
@@ -460,6 +492,7 @@ __all__ = [
     "cancel_login",
     "configured",
     "notifications_enabled",
+    "notify_message",
     "notify_owner",
     "has_pending_login",
     "get_row",

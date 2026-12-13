@@ -2022,6 +2022,25 @@ async def cb_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     if not is_admin(update.effective_user.id if update.effective_user else None):
         await helpers.safe_answer(query, "Akses ditolak. Menu ini hanya untuk admin.", True)
+        # Akses mencurigakan: beri tahu owner lewat userbot (maks. sekali/jam).
+        try:
+            uid = int(update.effective_user.id) if update.effective_user else 0
+            if uid:
+                db = get_db(context)
+                name = (
+                    update.effective_user.full_name
+                    or update.effective_user.username
+                    or str(uid)
+                )
+                await userbot_service.notify_message(
+                    db,
+                    "🚨 AKSES ADMIN DITOLAK\n\n"
+                    f"Pengguna: {name} ({uid})\n"
+                    "Aksi: " + str(query.data)[:200],
+                    key=f"suspicious:{uid}:{int(time.time() // 3600)}",
+                )
+        except Exception:  # noqa: BLE001 - peringatan tidak boleh mengganggu
+            logger.debug("Peringatan akses admin gagal dikirim.", exc_info=True)
         return
     await helpers.safe_answer(query)
     context.user_data.pop("admin_input", None)

@@ -1886,6 +1886,7 @@ Putuskan** menghapus session dari database; akun Telegram tidak dihapus.
 | `.admin` | Daftar admin bot |
 | `.provider [id]` | Daftar API SMM / pilih provider utama |
 | `.deposit` | Deposit yang menunggu verifikasi |
+| `.banner <id>` | Hapus cache banner layanan agar dibuat ulang |
 | `.help` | Daftar perintah |
 
 Semua perubahan tercatat di `audit_log` dengan awalan `userbot_`. Perintah hanya
@@ -1912,6 +1913,10 @@ Notifikasi nokos memakai mute yang sama:
 
 Pesan ganda untuk pesanan yang sama diabaikan. Bila userbot mati, notifikasi
 dilewati tanpa menggangu alur pesanan.
+
+Notifikasi tambahan: **deposit baru** (kode, pengguna, nominal) dan
+**akses admin ditolak** (pengguna yang menekan tombol admin tanpa hak, maksimal
+sekali per jam per pengguna). Keduanya memakai mute yang sama.
 
 Mute: Menu Admin → **🤖 Userbot** → **🔔 Notifikasi: Aktif** / **🔕 Notifikasi:
 Mati**. Nilai disimpan di pengaturan `userbot_notify`; aksi ubah tercatat di

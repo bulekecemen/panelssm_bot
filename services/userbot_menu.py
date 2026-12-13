@@ -22,7 +22,7 @@ import logging
 from typing import Any
 
 from config import ADMIN_IDS
-from services import notify, orders as order_service, pricing, wallet
+from services import banners, notify, orders as order_service, pricing, wallet
 from utils.helpers import format_rupiah, utc_iso
 
 logger = logging.getLogger(__name__)
@@ -47,6 +47,7 @@ HELP_TEXT = (
     ".admin — daftar admin bot\n"
     ".provider [id] — daftar / pilih API SMM utama\n"
     ".deposit — deposit menunggu verifikasi\n"
+    ".banner <id> — buat ulang banner layanan\n"
     ".help — menu ini"
 )
 
@@ -205,7 +206,38 @@ async def dispatch(db, bot, owner_id: int, text: str) -> str:
     if command == "broadcast":
         return await _broadcast(db, bot, owner_id, " ".join(args).strip())
 
+    if command == "banner":
+        return await _banner(db, owner_id, args)
+
     return f"❓ Perintah tidak dikenal: .{command}\n\n{HELP_TEXT}"
+
+
+async def _banner(db, owner_id: int, args: "list[str]") -> str:
+    """Buat ulang banner 16:9 satu layanan (hapus cache lama)."""
+
+    if not args or not args[0].isdigit():
+        return "Format: .banner <id layanan>"
+    service_id = int(args[0])
+    row = await db.fetchone(
+        "SELECT name FROM services WHERE id = ?", (service_id,)
+    )
+    if not row:
+        return "Layanan tidak ditemukan."
+    removed = 0
+    for path in banners.BANNER_DIR.glob(f"svc_{service_id}_*.png"):
+        try:
+            path.unlink()
+            removed += 1
+        except OSError:
+            logger.debug("Banner lama gagal dihapus: %s", path)
+    await db.audit(
+        int(owner_id), "userbot_banner", f"{service_id} removed={removed}"
+    )
+    return (
+        f"✅ Banner layanan {service_id} akan dibuat ulang saat dibuka.\n"
+        f"{row['name']}\n"
+        f"File lama dihapus: {removed}"
+    )
 
 
 async def _providers(db, owner_id: int, args: "list[str]") -> str:
