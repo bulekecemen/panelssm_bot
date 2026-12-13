@@ -1753,10 +1753,15 @@ Perbaikan:
 - Log memuat nama metode, chat, dan lama tunggu. Token bot tidak pernah
   dicatat.
 
-## 28. Deposit Saldo Manual
+## 28. Deposit Saldo (Manual & Otomatis)
 
-Alur: pengguna memilih nominal → transfer ke rekening owner → mengirim foto
-bukti → admin menyetujui → saldo bertambah tepat satu kali.
+Alur manual: pengguna memilih nominal → transfer ke rekening owner → mengirim
+foto bukti → admin menyetujui → saldo bertambah tepat satu kali.
+
+Alur otomatis: pengguna memilih nominal → memilih gateway (ZANNPAY, SekaliPay,
+TOKOSHOPP) → bot membuat QRIS/tagihan → webhook atau job `deposit_sync` (20
+detik) memeriksa pembayaran → saldo bertambah tepat satu kali. Saldo hanya dari
+pembayaran gateway yang nominalnya sesuai; bukti foto tidak dipakai.
 
 - Tabel baru `deposits` (kode unik `DEP…`, nominal, status, bukti, admin,
   waktu). Tabel dibuat otomatis saat bot start, termasuk pada database lama.
@@ -1775,6 +1780,14 @@ bukti → admin menyetujui → saldo bertambah tepat satu kali.
 Pengaturan owner (**Menu Admin → Pengaturan Bot**):
 
 - `deposit_manual_enabled` — `1` aktif, `0` mati (bawaan mati).
+- `deposit_auto_enabled` — `1` untuk menampilkan deposit otomatis. Metode hanya
+  muncul bila kredensial gateway sudah diisi. Bawaan mati.
+- Tabel `deposit_payments` menyimpan tagihan gateway per deposit. Satu deposit
+  hanya punya satu tagihan aktif; baris diklaim dengan `status = 'pending'`,
+  jadi webhook dan polling tidak bisa mengkredit dua kali.
+- Nominal gateway yang kurang dari nominal deposit ditandai `mismatch`, tidak
+  menambah saldo, dan admin diberi tahu.
+- Tagihan kedaluwarsa/dibatalkan menutup depositnya (`canceled`).
 - `deposit_min` dan `deposit_max` — batas nominal rupiah.
 - `deposit_instructions` — instruksi transfer manual. Boleh memakai `{code}`.
   Kosongkan dengan `-` untuk memakai data **Rekening Transfer**.
@@ -1789,6 +1802,14 @@ Pengaturan owner (**Menu Admin → Pengaturan Bot**):
    bertambah satu kali dan pengguna menerima pesan.
 5. Tekan Setujui lagi (atau minta admin lain) → ditolak, saldo tidak berubah.
 6. Tolak deposit lain → saldo tidak berubah dan pengguna diberi tahu.
+
+Uji deposit otomatis (butuh kredensial gateway asli):
+
+1. Admin → Pengaturan Bot → **⚡ Deposit Otomatis** → kirim `1`.
+2. Menu → 💰 Saldo Saya → 💳 Isi Saldo → pilih nominal → pilih gateway.
+3. Bayar QRIS/link yang tampil. Tunggu job atau tekan **🔄 Cek Pembayaran**.
+4. Pastikan saldo bertambah satu kali dan pengguna menerima pesan.
+5. Kirim webhook yang sama lagi → saldo tidak bertambah lagi.
 
 ### 28.2 Uji otomatis
 

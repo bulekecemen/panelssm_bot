@@ -114,6 +114,11 @@ SETTING_HINTS = {
         "Kirim 1 untuk mengaktifkan deposit manual pengguna, atau 0 untuk "
         "mematikan. Saldo hanya masuk setelah admin menyetujui bukti."
     ),
+    "deposit_auto_enabled": (
+        "Kirim 1 untuk mengaktifkan deposit otomatis QRIS, atau 0 untuk "
+        "mematikan. Metode hanya muncul bila gateway (ZANNPAY/SekaliPay/"
+        "TOKOSHOPP) sudah diatur dan webhook/polling siap."
+    ),
     "deposit_min": "Kirim nominal deposit terkecil dalam rupiah (contoh: 10000).",
     "deposit_max": "Kirim nominal deposit terbesar dalam rupiah (contoh: 10000000).",
     "deposit_instructions": (
@@ -3723,7 +3728,7 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                     await fail("Tautan harus https://t.me/namachannel.")
                     return True
             await db.set_setting(key, value)
-        elif key == "deposit_manual_enabled":
+        elif key in ("deposit_manual_enabled", "deposit_auto_enabled"):
             if text not in ("0", "1"):
                 await fail("Kirim 1 untuk aktif atau 0 untuk mati.")
                 return True

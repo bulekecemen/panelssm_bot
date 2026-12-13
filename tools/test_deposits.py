@@ -6,7 +6,7 @@ import tempfile
 import time
 
 from database import Database
-from services import deposits, wallet
+from services import deposit_pay, deposits, wallet
 from utils import i18n
 from utils.helpers import utc_iso
 from utils.telegram_request import ThrottledRequest, block_for, pace
@@ -32,6 +32,13 @@ async def main():
     check("balance_logs punya ref & kind", {"ref", "kind"} <= cols)
     cols = {r["name"] for r in await db.fetchall("PRAGMA table_info(deposits)")}
     check("tabel deposits lengkap", {"code", "telegram_id", "amount", "status"} <= cols)
+    cols = {
+        r["name"] for r in await db.fetchall("PRAGMA table_info(deposit_payments)")
+    }
+    check(
+        "tabel deposit_payments lengkap",
+        {"deposit_id", "provider", "reference", "status", "expires_at"} <= cols,
+    )
 
     now = utc_iso()
     await db.execute(
@@ -88,6 +95,36 @@ async def main():
     except ValueError:
         check("ref ganda ditolak", True)
     check("saldo tetap 70.000 setelah rollback", await wallet.balance(db, 111) == 70_000)
+
+    # Deposit otomatis: tagihan lunas menambah saldo tepat sekali.
+    dep4 = await deposits.create(db, 111, 30_000, method="zannpay")
+    await db.execute(
+        "INSERT INTO deposit_payments(deposit_id, provider, reference, amount, "
+        "pay_amount, status, created_at, updated_at) "
+        "VALUES(?, 'zannpay', ?, 30000, 30000, 'pending', ?, ?)",
+        (dep4["id"], "DEP-TEST-1", utc_iso(), utc_iso()),
+    )
+    payment = await deposit_pay.get_payment(db, dep4["id"])
+    check("tagihan otomatis tersimpan", bool(payment) and payment["status"] == "pending")
+    check("referensi tak dikenal bukan deposit",
+          await deposit_pay.settle_reference(db, None, "zannpay", "NOPE", "paid", 0) is None)
+    check("lunas pertama menambah saldo", await deposit_pay.settle(db, None, payment, 30_000))
+    check("saldo 100.000", await wallet.balance(db, 111) == 100_000)
+    payment = await deposit_pay.get_payment(db, dep4["id"])
+    check("lunas kedua tidak menambah saldo", not await deposit_pay.settle(db, None, payment, 30_000))
+    check("saldo tetap 100.000", await wallet.balance(db, 111) == 100_000)
+
+    # Tagihan yang ditutup membatalkan depositnya.
+    dep5 = await deposits.create(db, 111, 10_000, method="sekalipay")
+    await db.execute(
+        "INSERT INTO deposit_payments(deposit_id, provider, reference, amount, "
+        "pay_amount, status, created_at, updated_at) "
+        "VALUES(?, 'sekalipay', ?, 10000, 10000, 'pending', ?, ?)",
+        (dep5["id"], "DEP-TEST-2", utc_iso(), utc_iso()),
+    )
+    await deposit_pay.close(db, dep5["id"])
+    closed = await deposits.get(db, dep5["id"])
+    check("tagihan tutup membatalkan deposit", closed["status"] == "canceled")
 
     # Nominal tidak sah.
     check("nominal nol ditolak", deposits.clean_amount("0") is None)

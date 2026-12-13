@@ -307,6 +307,38 @@ def deposit_menu(
     return kb(rows)
 
 
+def deposit_methods(
+    lang: str,
+    amount: int,
+    auto_kinds: Sequence[str] = (),
+    manual: bool = True,
+) -> InlineKeyboardMarkup:
+    """Pilih cara deposit untuk satu nominal."""
+
+    rows = [
+        [success(f"⚡ {kind.upper()}", f"dep:pay:{int(amount)}:{kind}")]
+        for kind in auto_kinds
+    ]
+    if manual:
+        rows.append([primary(i18n.t(lang, "dep_manual_btn"), f"dep:manual:{int(amount)}")])
+    rows.append([neutral(i18n.t(lang, "btn_menu"), "m:home")])
+    return kb(rows)
+
+
+def deposit_payment(
+    lang: str, deposit_id: int, cancel_label: str = "❌ Batalkan Deposit"
+) -> InlineKeyboardMarkup:
+    """Tombol untuk tagihan deposit otomatis yang menunggu pembayaran."""
+
+    return kb(
+        [
+            [success(i18n.t(lang, "dep_auto_check"), f"dep:check:{int(deposit_id)}")],
+            [danger(cancel_label, f"dep:cancel:{int(deposit_id)}")],
+            [neutral(i18n.t(lang, "menu_home"), "m:home")],
+        ]
+    )
+
+
 def deposit_request(
     lang: str, deposit_id: int, cancel_label: str = "❌ Batalkan Deposit"
 ) -> InlineKeyboardMarkup:

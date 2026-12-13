@@ -51,16 +51,19 @@ def clean_amount(value: Any) -> "int | None":
     return amount
 
 
-async def create(db, telegram_id: int, amount: int) -> "dict[str, Any]":
+async def create(
+    db, telegram_id: int, amount: int, method: str = "manual"
+) -> "dict[str, Any]":
     """Buat permintaan deposit baru berstatus pending (saldo belum berubah)."""
 
     now = utc_iso()
     code = new_code()
+    kind = str(method or "manual").strip().lower()[:20] or "manual"
     async with db.transaction() as conn:
         cursor = await conn.execute(
             "INSERT INTO deposits(code, telegram_id, amount, method, status, "
-            "created_at, updated_at) VALUES(?, ?, ?, 'manual', ?, ?, ?)",
-            (code, int(telegram_id), int(amount), STATUS_PENDING, now, now),
+            "created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?)",
+            (code, int(telegram_id), int(amount), kind, STATUS_PENDING, now, now),
         )
         deposit_id = int(cursor.lastrowid or 0)
         await cursor.close()

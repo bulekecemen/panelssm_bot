@@ -714,6 +714,13 @@ def settings_menu() -> InlineKeyboardMarkup:
             ],
             [
                 btn(
+                    "⚡ Deposit Otomatis (aktif/mati)",
+                    "adm:set:k:deposit_auto_enabled",
+                    style="primary",
+                )
+            ],
+            [
+                btn(
                     "💳 Nominal Min Deposit",
                     "adm:set:k:deposit_min",
                     style="primary",

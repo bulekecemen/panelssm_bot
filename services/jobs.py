@@ -10,6 +10,7 @@ from telegram.ext import ContextTypes
 from config import ADMIN_IDS, BACKUP_INTERVAL_HOURS, BACKUP_SEND_TO_ADMIN
 from services import (
     chatlog,
+    deposit_pay as deposit_pay_service,
     mutations,
     skp as skp_service,
     skp_pay as skp_pay_service,
@@ -42,6 +43,8 @@ SKP_POLL_INTERVAL = 60
 SKP_CATALOG_INTERVAL = 6 * 3600
 # Tagihan QRIS otomatis pesanan katalog diperiksa tiap 20 detik.
 SKP_PAY_INTERVAL = 20
+# Tagihan deposit otomatis diperiksa tiap 20 detik; webhook tetap jalur utama.
+DEPOSIT_SYNC_INTERVAL = 20
 
 
 async def skp_poll_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -66,6 +69,18 @@ async def skp_pay_job(context: ContextTypes.DEFAULT_TYPE) -> None:
             logger.info("%s pembayaran QRIS SKP terverifikasi.", settled)
     except Exception:  # noqa: BLE001 - job tidak boleh mematikan bot
         logger.exception("Job pembayaran QRIS SKP gagal.")
+
+
+async def deposit_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Verifikasi otomatis tagihan deposit yang masih menunggu pembayaran."""
+
+    db = context.application.bot_data["db"]
+    try:
+        settled = await deposit_pay_service.poll_pending(context.bot, db)
+        if settled:
+            logger.info("%s deposit otomatis terverifikasi.", settled)
+    except Exception:  # noqa: BLE001 - job tidak boleh mematikan bot
+        logger.exception("Job sinkronisasi deposit otomatis gagal.")
 
 
 async def skp_catalog_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -360,6 +375,12 @@ def setup_jobs(application, sync_interval: int = 300) -> None:
     )
     job_queue.run_repeating(
         skp_pay_job, interval=SKP_PAY_INTERVAL, first=40, name="skp_pay"
+    )
+    job_queue.run_repeating(
+        deposit_sync_job,
+        interval=DEPOSIT_SYNC_INTERVAL,
+        first=70,
+        name="deposit_sync",
     )
     job_queue.run_repeating(
         skp_catalog_job,

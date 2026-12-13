@@ -82,6 +82,28 @@ CREATE TABLE IF NOT EXISTS deposits (
     reviewed_at        TEXT
 );
 
+-- Tagihan deposit otomatis lewat gateway (ZANNPAY/SekaliPay/TOKOSHOPP).
+-- Saldo tetap bertambah lewat services.deposits.approve, bukan dari tabel ini.
+CREATE TABLE IF NOT EXISTS deposit_payments (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    deposit_id         INTEGER NOT NULL UNIQUE,
+    provider           TEXT NOT NULL,
+    reference          TEXT NOT NULL,
+    external_id        TEXT NOT NULL DEFAULT '',
+    amount             INTEGER NOT NULL,
+    pay_amount         INTEGER NOT NULL DEFAULT 0,
+    payment_link       TEXT NOT NULL DEFAULT '',
+    qr_content         TEXT NOT NULL DEFAULT '',
+    qr_url             TEXT NOT NULL DEFAULT '',
+    checkout_url       TEXT NOT NULL DEFAULT '',
+    status             TEXT NOT NULL DEFAULT 'pending',
+    gateway_status     TEXT NOT NULL DEFAULT '',
+    expires_at         TEXT,
+    paid_at            TEXT,
+    created_at         TEXT NOT NULL,
+    updated_at         TEXT NOT NULL
+);
+
 -- Pendaftar notifikasi stok (kini dipakai katalog SekaliPay).
 CREATE TABLE IF NOT EXISTS stock_alerts (
     telegram_id        INTEGER NOT NULL,
@@ -642,6 +664,8 @@ CREATE INDEX IF NOT EXISTS idx_chat_logs_created  ON chat_logs(created_at);
 CREATE INDEX IF NOT EXISTS idx_balance_logs_user  ON balance_logs(telegram_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_deposits_user     ON deposits(telegram_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_deposits_status   ON deposits(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_deposit_pay_ref   ON deposit_payments(provider, reference);
+CREATE INDEX IF NOT EXISTS idx_deposit_pay_state ON deposit_payments(status);
 CREATE INDEX IF NOT EXISTS idx_stock_alerts_ref   ON stock_alerts(kind, ref_id);
 """
 
@@ -673,6 +697,9 @@ DEFAULT_SETTINGS = {
     # Deposit saldo manual oleh pengguna. Saldo hanya masuk setelah admin
     # menyetujui bukti pembayaran. Nominal dalam rupiah.
     "deposit_manual_enabled": "0",
+    # Deposit otomatis lewat gateway yang sudah siap (QRIS/VA). Hanya tampil
+    # bila kredensial gateway benar-benar sudah diisi admin.
+    "deposit_auto_enabled": "0",
     "deposit_min": "10000",
     "deposit_max": "10000000",
     "deposit_instructions": "",

@@ -325,6 +325,78 @@ STRINGS: "dict[str, dict[str, str]]" = {
         "ms": "Deposit ini sudah diproses sebelum ini.",
         "zh": "该充值已处理。",
     },
+    "dep_intro_auto": {
+        "id": "Isi saldo lewat transfer manual atau bayar otomatis QRIS. Saldo masuk setelah admin menyetujui bukti, atau otomatis setelah pembayaran lunas.",
+        "en": "Top up by manual transfer or automatic QRIS payment. The balance is credited after the admin approves the proof, or automatically when the payment is paid.",
+        "ms": "Tambah baki melalui pemindahan manual atau bayaran QRIS automatik. Baki masuk selepas admin meluluskan bukti, atau secara automatik selepas pembayaran lunas.",
+        "zh": "可通过手动转账或 QRIS 自动付款充值。管理员批准凭证后到账，或付款成功后自动到账。",
+    },
+    "dep_manual_amount": {
+        "id": "Nominal: <b>{amount}</b>",
+        "en": "Amount: <b>{amount}</b>",
+        "ms": "Jumlah: <b>{amount}</b>",
+        "zh": "金额：<b>{amount}</b>",
+    },
+    "dep_total_fee": {
+        "id": "Total Bayar: <b>{total}</b> (termasuk biaya)",
+        "en": "Total to pay: <b>{total}</b> (including fees)",
+        "ms": "Jumlah bayaran: <b>{total}</b> (termasuk caj)",
+        "zh": "应付总额：<b>{total}</b>（含手续费）",
+    },
+    "dep_auto_intro": {
+        "id": "Bayar otomatis lewat QRIS gateway. Saldo masuk sendiri setelah pembayaran lunas.",
+        "en": "Pay automatically with a gateway QRIS. The balance is added as soon as the payment is paid.",
+        "ms": "Bayar secara automatik melalui QRIS gateway. Baki masuk sendiri selepas pembayaran lunas.",
+        "zh": "通过网关 QRIS 自动付款。付款成功后余额自动到账。",
+    },
+    "dep_methods_title": {
+        "id": "Pilih metode deposit:",
+        "en": "Choose a deposit method:",
+        "ms": "Pilih kaedah deposit:",
+        "zh": "选择充值方式：",
+    },
+    "dep_manual_btn": {
+        "id": "🏦 Transfer Manual",
+        "en": "🏦 Manual Transfer",
+        "ms": "🏦 Pemindahan Manual",
+        "zh": "🏦 手动转账",
+    },
+    "dep_auto_created": {
+        "id": "⚡ <b>{gateway}</b>\n\nKode: <code>{code}</code>\nNominal: <b>{amount}</b>\nBatas: {deadline}\n\nSaldo otomatis bertambah setelah pembayaran lunas.",
+        "en": "⚡ <b>{gateway}</b>\n\nCode: <code>{code}</code>\nAmount: <b>{amount}</b>\nDeadline: {deadline}\n\nThe balance is added automatically after the payment is paid.",
+        "ms": "⚡ <b>{gateway}</b>\n\nKod: <code>{code}</code>\nJumlah: <b>{amount}</b>\nHad: {deadline}\n\nBaki ditambah secara automatik selepas pembayaran lunas.",
+        "zh": "⚡ <b>{gateway}</b>\n\n编号：<code>{code}</code>\n金额：<b>{amount}</b>\n截止：{deadline}\n\n付款成功后余额自动到账。",
+    },
+    "dep_auto_check": {
+        "id": "🔄 Cek Pembayaran",
+        "en": "🔄 Check Payment",
+        "ms": "🔄 Semak Pembayaran",
+        "zh": "🔄 检查付款",
+    },
+    "dep_auto_paid": {
+        "id": "✅ Deposit <code>{code}</code> lunas. Saldo bertambah <b>{amount}</b>. Saldo sekarang <b>{balance}</b>.",
+        "en": "✅ Deposit <code>{code}</code> paid. Balance increased by <b>{amount}</b>. Current balance <b>{balance}</b>.",
+        "ms": "✅ Deposit <code>{code}</code> lunas. Baki ditambah <b>{amount}</b>. Baki sekarang <b>{balance}</b>.",
+        "zh": "✅ 充值 <code>{code}</code> 已付款。余额增加 <b>{amount}</b>。当前余额 <b>{balance}</b>。",
+    },
+    "dep_auto_wait": {
+        "id": "⏳ Pembayaran belum terdeteksi. Tunggu sebentar, lalu cek lagi.",
+        "en": "⏳ Payment not detected yet. Wait a moment, then check again.",
+        "ms": "⏳ Pembayaran belum dikesan. Tunggu sebentar, kemudian semak semula.",
+        "zh": "⏳ 尚未检测到付款。请稍等后再次检查。",
+    },
+    "dep_auto_expired": {
+        "id": "⌛ Tagihan kedaluwarsa. Silakan buat deposit baru.",
+        "en": "⌛ The bill expired. Please create a new deposit.",
+        "ms": "⌛ Bil telah tamat tempoh. Sila buat deposit baharu.",
+        "zh": "⌛ 账单已过期。请重新充值。",
+    },
+    "dep_auto_failed": {
+        "id": "❌ Pembayaran otomatis gagal dibuat: {error}",
+        "en": "❌ Automatic payment could not be created: {error}",
+        "ms": "❌ Pembayaran automatik gagal dibuat: {error}",
+        "zh": "❌ 无法创建自动付款：{error}",
+    },
     # -------------------------------------------------- notifikasi stok
     "stock_btn": {
         "id": "🔔 Beri Tahu Saya",

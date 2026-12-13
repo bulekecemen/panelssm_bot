@@ -411,6 +411,21 @@ async def process(
 ) -> "tuple[int, str]":
     """Proses satu event webhook pembayaran."""
 
+    # Deposit otomatis dicocokkan lebih dulu lewat referensi gateway.
+    from services import deposit_pay
+
+    deposit_result = await deposit_pay.settle_reference(
+        db,
+        bot,
+        parsed["provider"],
+        parsed["reference"],
+        parsed["status"],
+        parsed["amount"],
+    )
+    if deposit_result is not None:
+        ok, message = deposit_result
+        return (PROCESSED_OK if ok else PROCESSED_ERROR), message
+
     group = status_group(parsed["status"])
     order = await _find_order(db, parsed["reference"])
     if order is None:
@@ -517,6 +532,17 @@ async def _ingest_zannpay(
         await _mark(db, log_id, PROCESSED_OK if ok else PROCESSED_ERROR, None if ok else message)
         return 200, log_id, message
 
+    # Tagihan deposit otomatis memakai tabelnya sendiri.
+    from services import deposit_pay
+
+    deposit_result = await deposit_pay.settle_reference(
+        db, bot, "zannpay", trx_id, status, amount
+    )
+    if deposit_result is not None:
+        ok, message = deposit_result
+        await _mark(db, log_id, PROCESSED_OK if ok else PROCESSED_ERROR, None if ok else message)
+        return 200, log_id, message
+
     group = status_group(status)
     if group == "paid":
         ok, message = await zannpay_flow.settle_webhook(
@@ -603,6 +629,19 @@ async def _ingest_sekalipay(
     )
     if skp_result is not None:
         ok, message = skp_result
+        await _mark(
+            db, log_id, PROCESSED_OK if ok else PROCESSED_ERROR, None if ok else message
+        )
+        return 200, log_id, message
+
+    # Tagihan deposit otomatis memakai tabelnya sendiri.
+    from services import deposit_pay
+
+    deposit_result = await deposit_pay.settle_reference(
+        db, bot, "sekalipay", reference, status, amount
+    )
+    if deposit_result is not None:
+        ok, message = deposit_result
         await _mark(
             db, log_id, PROCESSED_OK if ok else PROCESSED_ERROR, None if ok else message
         )

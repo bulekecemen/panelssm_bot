@@ -16,7 +16,7 @@ from telegram.ext import ContextTypes
 
 from config import ADMIN_IDS, is_admin
 from keyboards import menus
-from services import deposits, notify, wallet
+from services import deposit_pay, deposits, notify, wallet
 from utils import helpers, i18n
 from utils.helpers import esc, format_rupiah
 
@@ -75,12 +75,18 @@ def _instructions(settings: Mapping[str, Any], code: str) -> str:
     )
 
 
-async def _screen(update: Update, context: ContextTypes.DEFAULT_TYPE, text: str, kb) -> None:
+async def _screen(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    text: str,
+    kb,
+    photo=None,
+) -> None:
     """Tampilkan layar di pesan aktif (edit) atau kirim baru bila perlu."""
 
     query = getattr(update, "callback_query", None)
     if query is not None:
-        await helpers.render(query, text, kb)
+        await helpers.render(query, text, kb, photo=photo)
         return
     chat = getattr(update, "effective_chat", None)
     chat_id = getattr(chat, "id", None)
@@ -88,7 +94,9 @@ async def _screen(update: Update, context: ContextTypes.DEFAULT_TYPE, text: str,
         message_id = helpers.active_message_id(int(chat_id))
         if message_id:
             try:
-                await helpers.render_to(context.bot, int(chat_id), message_id, text, kb)
+                await helpers.render_to(
+                    context.bot, int(chat_id), message_id, text, kb, photo=photo
+                )
                 return
             except Exception:  # noqa: BLE001 - pesan lama boleh hilang
                 logger.debug("Layar deposit tidak bisa mengedit pesan lama.")
@@ -111,7 +119,9 @@ async def show_deposit(
     tg_id = int(update.effective_user.id)
     lang = await _lang_for(db, tg_id)
     settings = await db.get_settings()
-    enabled = str(settings.get("deposit_manual_enabled") or "0").strip() == "1"
+    manual = str(settings.get("deposit_manual_enabled") or "0").strip() == "1"
+    auto_kinds = _auto_kinds(settings)
+    enabled = manual or bool(auto_kinds)
     balance = await wallet.balance(db, tg_id)
     lines = [i18n.t(lang, "dep_title"), ""]
     if note:
@@ -136,9 +146,12 @@ async def show_deposit(
         return
 
     low, high = _limits(settings)
+    intro = "dep_intro" if manual else "dep_auto_intro"
+    if manual and auto_kinds:
+        intro = "dep_intro_auto"
     lines.extend(
         [
-            i18n.t(lang, "dep_intro"),
+            i18n.t(lang, intro),
             "",
             i18n.t(lang, "dep_minmax", min=format_rupiah(low), max=format_rupiah(high)),
             "",
@@ -184,6 +197,142 @@ async def _show_request(
         context,
         text,
         menus.deposit_request(lang, int(deposit["id"]), i18n.t(lang, "dep_cancel")),
+    )
+
+
+def _auto_kinds(settings: Mapping[str, Any]) -> "list[str]":
+    """Gateway otomatis yang boleh tampil untuk deposit."""
+
+    if str(settings.get("deposit_auto_enabled") or "0").strip() != "1":
+        return []
+    return deposit_pay.ready_kinds(settings)
+
+
+async def _show_auto(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    deposit: Mapping[str, Any],
+    payment: Mapping[str, Any],
+    lang: str,
+) -> None:
+    """Layar tagihan deposit otomatis (QRIS/link + tombol cek)."""
+
+    amount = int(payment.get("amount") or deposit["amount"])
+    total = int(payment.get("pay_amount") or 0)
+    text = i18n.t(
+        lang,
+        "dep_auto_created",
+        gateway=esc(deposit_pay.label(str(payment.get("provider")))),
+        code=esc(deposit["code"]),
+        amount=format_rupiah(amount),
+        deadline=helpers.fmt_deadline(payment.get("expires_at")),
+    )
+    if total and total != amount:
+        text += "\n" + i18n.t(
+            lang, "dep_total_fee", total=format_rupiah(total)
+        )
+    link = str(payment.get("payment_link") or payment.get("checkout_url") or "")
+    if link:
+        text += f"\n\n🔗 {esc(link)}"
+    photo = deposit_pay.qr_path(deposit["code"], payment)
+    await _screen(
+        update,
+        context,
+        text,
+        menus.deposit_payment(lang, int(deposit["id"])),
+        photo=photo,
+    )
+
+
+async def _start_auto(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    amount: int,
+    kind: str,
+) -> None:
+    """Buat deposit lalu tagihan gateway-nya."""
+
+    db = _get_db(context)
+    tg_id = int(update.effective_user.id)
+    lang = await _lang_for(db, tg_id)
+    settings = await db.get_settings()
+    low, high = _limits(settings)
+    if amount < low or amount > high or kind not in _auto_kinds(settings):
+        await helpers.safe_answer(
+            getattr(update, "callback_query", None) or _Noop(),
+            i18n.t(
+                lang,
+                "dep_amount_invalid",
+                min=format_rupiah(low),
+                max=format_rupiah(high),
+            ),
+            True,
+        )
+        return
+    deposit = await deposits.create(db, tg_id, amount, method=kind)
+    try:
+        payment = await deposit_pay.create_payment(db, deposit, kind, settings)
+    except deposit_pay.DepositPayError as exc:
+        await deposits.cancel(db, int(deposit["id"]), tg_id)
+        await _screen(
+            update,
+            context,
+            i18n.t(lang, "dep_auto_failed", error=esc(str(exc)))
+            + "\n\n"
+            + i18n.t(lang, "dep_methods_title"),
+            menus.deposit_methods(
+                lang, amount, _auto_kinds(settings), _manual_on(settings)
+            ),
+        )
+        return
+    await _show_auto(update, context, deposit, payment, lang)
+
+
+def _manual_on(settings: Mapping[str, Any]) -> bool:
+    return str(settings.get("deposit_manual_enabled") or "0").strip() == "1"
+
+
+async def _choose_method(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, amount: int
+) -> None:
+    """Pilih gateway otomatis atau transfer manual untuk satu nominal."""
+
+    db = _get_db(context)
+    tg_id = int(update.effective_user.id)
+    lang = await _lang_for(db, tg_id)
+    settings = await db.get_settings()
+    low, high = _limits(settings)
+    if amount < low or amount > high:
+        await helpers.safe_answer(
+            getattr(update, "callback_query", None) or _Noop(),
+            i18n.t(
+                lang,
+                "dep_amount_invalid",
+                min=format_rupiah(low),
+                max=format_rupiah(high),
+            ),
+            True,
+        )
+        return
+    kinds = _auto_kinds(settings)
+    manual = _manual_on(settings)
+    if not kinds:
+        if manual:
+            await _new_deposit(update, context, amount)
+        else:
+            await show_deposit(update, context, i18n.t(lang, "dep_disabled"))
+        return
+    await _screen(
+        update,
+        context,
+        i18n.t(lang, "dep_title")
+        + "\n\n"
+        + i18n.t(lang, "dep_manual_amount", amount=format_rupiah(amount))
+        + "\n\n"
+        + i18n.t(lang, "dep_auto_intro")
+        + "\n\n"
+        + i18n.t(lang, "dep_methods_title"),
+        menus.deposit_methods(lang, amount, kinds, manual),
     )
 
 
@@ -252,8 +401,7 @@ async def handle_amount_text(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
     context.user_data.pop("state", None)
     context.user_data.pop("dep_amount", None)
-    deposit = await deposits.create(db, tg_id, amount)
-    await _show_request(update, context, deposit, lang)
+    await _choose_method(update, context, amount)
     return True
 
 
@@ -339,6 +487,56 @@ async def _notify_admins(
             logger.warning("Gagal mengirim deposit ke admin %s", admin_id, exc_info=True)
 
 
+async def _check_auto(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, deposit_id: int
+) -> None:
+    """Cek tagihan deposit otomatis sekarang."""
+
+    query = update.callback_query
+    db = _get_db(context)
+    tg_id = int(update.effective_user.id)
+    lang = await _lang_for(db, tg_id)
+    deposit = await deposits.get(db, int(deposit_id))
+    if deposit is None or int(deposit["telegram_id"]) != tg_id:
+        await helpers.safe_answer(query, i18n.t(lang, "dep_taken"), True)
+        return
+    await helpers.safe_answer(query, "Memeriksa pembayaran…")
+    ok, message = await deposit_pay.check(db, context.bot, int(deposit_id))
+    deposit = await deposits.get(db, int(deposit_id))
+    if deposit is None:
+        await helpers.render(query, i18n.t(lang, "dep_taken"), None)
+        return
+    if str(deposit["status"]) == deposits.STATUS_APPROVED:
+        balance = await wallet.balance(db, tg_id)
+        await _screen(
+            update,
+            context,
+            i18n.t(
+                lang,
+                "dep_user_approved",
+                code=esc(deposit["code"]),
+                balance=format_rupiah(balance),
+            ),
+            menus.back_menu(i18n.t(lang, "menu_home"), "m:home"),
+        )
+        return
+    payment = await deposit_pay.get_payment(db, int(deposit_id))
+    if payment is not None and str(payment["status"]) == "pending":
+        await helpers.render(
+            query,
+            i18n.t(lang, "dep_title")
+            + "\n\n"
+            + (
+                i18n.t(lang, "dep_auto_wait")
+                if not ok
+                else i18n.t(lang, "dep_st_approved")
+            ),
+            menus.deposit_payment(lang, int(deposit_id)),
+        )
+        return
+    await show_deposit(update, context, message)
+
+
 async def cb_deposit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Router tombol pengguna: ``dep:*``."""
 
@@ -359,12 +557,30 @@ async def cb_deposit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     action = parts[1] if len(parts) > 1 else ""
 
     settings = await db.get_settings()
-    if str(settings.get("deposit_manual_enabled") or "0").strip() != "1":
+    kinds = _auto_kinds(settings)
+    if not _manual_on(settings) and not kinds:
         await show_deposit(update, context, i18n.t(lang, "dep_disabled"))
         return
 
     if action == "amt" and len(parts) >= 3 and parts[2].isdigit():
+        await _choose_method(update, context, int(parts[2]))
+        return
+
+    if action == "manual" and len(parts) >= 3 and parts[2].isdigit():
         await _new_deposit(update, context, int(parts[2]))
+        return
+
+    if (
+        action == "pay"
+        and len(parts) >= 4
+        and parts[2].isdigit()
+        and parts[3] in kinds
+    ):
+        await _start_auto(update, context, int(parts[2]), parts[3])
+        return
+
+    if action == "check" and len(parts) >= 3 and parts[2].isdigit():
+        await _check_auto(update, context, int(parts[2]))
         return
 
     if action == "custom":
@@ -399,7 +615,16 @@ async def cb_deposit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         return
 
     if action == "cancel" and len(parts) >= 3 and parts[2].isdigit():
+        target = await deposits.get(db, int(parts[2]))
+        if target is None or int(target["telegram_id"]) != tg_id:
+            await show_deposit(update, context, i18n.t(lang, "dep_taken"))
+            return
+        await deposit_pay.close(db, int(parts[2]))
         ok = await deposits.cancel(db, int(parts[2]), tg_id)
+        if not ok:
+            ok = str((await deposits.get(db, int(parts[2]))) or {}).get(
+                "status"
+            ) == deposits.STATUS_CANCELED
         note = i18n.t(lang, "dep_canceled") if ok else i18n.t(lang, "dep_taken")
         await show_deposit(update, context, note)
         return
@@ -492,14 +717,24 @@ async def cb_admin_deposit(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             )
             return
         proof = "✅ ada" if deposit.get("proof_file_id") else "❌ belum ada"
+        method = str(deposit.get("method") or "manual")
+        method_text = "manual (transfer)" if method == "manual" else f"otomatis {method.upper()}"
+        payment = await deposit_pay.get_payment(db, int(deposit["id"]))
+        gateway_line = ""
+        if payment is not None:
+            gateway_line = (
+                f"\nStatus gateway: <b>{esc(payment['status'])}</b>"
+                f"{'/' + esc(payment.get('gateway_status')) if payment.get('gateway_status') else ''}"
+            )
         await helpers.render(
             query,
             "💳 <b>Detail Deposit</b>\n\n"
             f"Kode: <code>{esc(deposit['code'])}</code>\n"
             f"Pengguna: <code>{int(deposit['telegram_id'])}</code>\n"
             f"Nominal: <b>{format_rupiah(deposit['amount'])}</b>\n"
+            f"Metode: {esc(method_text)}\n"
             f"Status: <b>{esc(deposit['status'])}</b>\n"
-            f"Bukti: {proof}\n"
+            f"Bukti: {proof}{gateway_line}\n"
             f"Dibuat: {helpers.fmt_dt(deposit.get('created_at'))}",
             menus.deposit_admin(int(deposit["id"])),
         )
@@ -513,8 +748,10 @@ async def cb_admin_deposit(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return
     lines = ["💳 <b>Deposit Masuk</b>", ""]
     for row in rows:
+        method = str(row.get("method") or "manual")
+        tag = "🏦" if method == "manual" else "⚡"
         lines.append(
-            f"<code>{esc(row['code'])}</code> — {format_rupiah(row['amount'])}\n"
+            f"{tag} <code>{esc(row['code'])}</code> — {format_rupiah(row['amount'])}\n"
             f"  👤 <code>{int(row['telegram_id'])}</code> · {helpers.fmt_dt(row.get('created_at'))}"
         )
     lines.extend(["", "Pilih deposit untuk diperiksa bukti dan nominalnya."])
