@@ -302,21 +302,29 @@ async def _activate(
         return False, f"❌ Gagal menyimpan session: {_friendly_error(exc)}"
 
 
+_ALERT_TITLES = {
+    "new": "🆕 PESANAN BARU",
+    "paid": "💰 PEMBAYARAN SUKSES",
+    "failed": "❌ PESANAN GAGAL",
+    "nokos_new": "🆕 PESANAN NOKOS BARU",
+    "nokos_paid": "💰 PEMBAYARAN NOKOS SUKSES",
+    "nokos_failed": "❌ PEMBELIAN NOMOR GAGAL",
+}
+
+
 def _alert_text(kind: str, order: Mapping[str, Any], reason: str = "") -> str:
     """Teks notifikasi pesanan untuk chat userbot (tanpa HTML)."""
 
     total = int(order.get("total_price") or 0)
-    lines = []
-    if kind == "new":
-        lines = ["🆕 PESANAN BARU", ""]
-    elif kind == "paid":
-        lines = ["💰 PEMBAYARAN SUKSES", ""]
-    else:
-        lines = ["❌ PESANAN GAGAL", ""]
+    lines = [_ALERT_TITLES.get(kind, "🔔 NOTIFIKASI PESANAN"), ""]
     lines.extend([
         f"Invoice: {order.get('invoice') or '-'}",
         f"Layanan: {order.get('service_name') or '-'}",
         f"Target: {order.get('target') or '-'}",
+    ])
+    if order.get("phone"):
+        lines.append(f"Nomor: {order['phone']}")
+    lines.extend([
         f"Jumlah: {int(order.get('quantity') or 0)}",
         f"Total: Rp {total:,}".replace(",", "."),
         f"Pembeli: {int(order.get('user_telegram_id') or 0)}",

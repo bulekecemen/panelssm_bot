@@ -1888,14 +1888,21 @@ diabaikan.
 
 ### 29.4 Notifikasi otomatis
 
-Saat userbot tersambung, pesanan SMM mengirim pemberitahuan ke chat userbot
-(Saved Messages):
+Saat userbot tersambung, pesanan SMM dan nokos mengirim pemberitahuan ke chat
+userbot (Saved Messages):
 
 - **Pesanan baru** — invoice, layanan, target, jumlah, total, ID pembeli.
 - **Pembayaran sukses** — setelah verifikasi admin, pembayaran saldo, atau
   pembayaran gateway.
 - **Pesanan gagal** — saat gagal dikirim ke provider atau ditandai gagal admin,
   lengkap dengan alasan.
+
+Notifikasi nokos memakai mute yang sama:
+
+- **Pesanan nokos baru** — invoice, layanan/negara, operator, total, ID pembeli.
+- **Pembayaran nokos sukses** — setelah bukti diverifikasi admin atau gateway.
+- **Gagal membeli nomor** — saat provider gagal membeli nomor, lengkap dengan
+  alasannya.
 
 Pesan ganda untuk pesanan yang sama diabaikan. Bila userbot mati, notifikasi
 dilewati tanpa menggangu alur pesanan.

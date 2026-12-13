@@ -5,6 +5,7 @@ import os
 import tempfile
 
 from database import Database
+from services import nokos as nokos_service
 from services import orders as order_service, userbot, userbot_menu
 from utils import secretbox
 from utils.helpers import utc_iso
@@ -332,6 +333,35 @@ async def main():
     )
     check("order baru memicu notifikasi userbot", len(client.sent) == before + 1)
     check("isi notifikasi order baru", "PESANAN BARU" in client.sent[-1][1])
+
+    # Pesanan nokos memakai jalur notifikasi yang sama (kunci terpisah).
+    n_before = len(client.sent)
+    nokos_order = await nokos_service.create_order(
+        db,
+        user_row_full,
+        country="id",
+        country_text="Indonesia",
+        operator="any",
+        product="wa",
+        product_text="WhatsApp",
+        cost_usd="0.10",
+        settings=settings,
+    )
+    check("order nokos baru memicu notifikasi", len(client.sent) == n_before + 1)
+    check("judul notifikasi nokos", "PESANAN NOKOS BARU" in client.sent[-1][1])
+    check("invoice nokos di notifikasi", str(nokos_order["invoice"]) in client.sent[-1][1])
+    nokos_row = nokos_service._notify_row(nokos_order)
+    check("notifikasi nokos lunas", await userbot.notify_owner(db, "nokos_paid", nokos_row))
+    check("judul nokos lunas", "PEMBAYARAN NOKOS SUKSES" in client.sent[-1][1])
+    check(
+        "notifikasi nokos gagal",
+        await userbot.notify_owner(db, "nokos_failed", nokos_row, "stok habis"),
+    )
+    check("alasan gagal nokos tampil", "stok habis" in client.sent[-1][1])
+    check(
+        "id sama beda jenis tidak bentrok",
+        "PEMBELIAN NOMOR GAGAL" in client.sent[-1][1],
+    )
 
     out = await userbot_menu.dispatch(db, None, 111, ".status")
     check("menu status menampilkan ringkasan", "Saldo beredar" in out)
