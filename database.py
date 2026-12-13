@@ -393,6 +393,32 @@ CREATE TABLE IF NOT EXISTS skp_webhook_events (
 
 CREATE INDEX IF NOT EXISTS idx_skp_webhook_ref ON skp_webhook_events(ref_id);
 
+-- Invoice top up saldo reseller SekaliPay (POST /v1/balance). ``ref_id`` unik
+-- agar percobaan ulang tidak menggandakan tagihan. ``order_id`` diisi bila
+-- top up dibuat untuk pesanan yang tertahan karena saldo kurang; setelah
+-- kredit masuk, pesanan itu dikirim otomatis.
+CREATE TABLE IF NOT EXISTS skp_topups (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    ref_id         TEXT NOT NULL UNIQUE,
+    invoice        TEXT,
+    code           TEXT NOT NULL,
+    amount         INTEGER NOT NULL DEFAULT 0,
+    price          INTEGER NOT NULL DEFAULT 0,
+    fees           INTEGER NOT NULL DEFAULT 0,
+    status         TEXT NOT NULL DEFAULT 'pending',
+    payment_link   TEXT,
+    qr_link        TEXT,
+    expired_at     TEXT,
+    order_id       INTEGER,
+    created_by     INTEGER,
+    credited_at    TEXT,
+    created_at     TEXT NOT NULL,
+    updated_at     TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_skp_topups_status ON skp_topups(status);
+CREATE INDEX IF NOT EXISTS idx_skp_topups_order ON skp_topups(order_id);
+
 -- Tagihan QRIS otomatis untuk pesanan katalog SKP (SekaliPay merchant,
 -- ZANNPAY, atau TOKOSHOPP). Satu pesanan hanya punya satu baris aktif.
 CREATE TABLE IF NOT EXISTS skp_gateway_orders (

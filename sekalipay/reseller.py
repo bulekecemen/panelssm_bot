@@ -202,10 +202,19 @@ class SekalipayResellerClient:
         data = self.request("POST", "/v1/balance", payload=payload)
         return data.get("data") if isinstance(data.get("data"), dict) else data
 
-    def mutations(self, page: int = 1, per_page: int = 10) -> "dict[str, Any]":
-        data = self.request(
-            "GET", "/v1/balance/mutations", {"page": page, "per_page": per_page}
-        )
+    def mutations(
+        self,
+        page: int = 1,
+        per_page: int = 10,
+        direction: str = "",
+        type_: str = "",
+    ) -> "dict[str, Any]":
+        params: "dict[str, Any]" = {"page": page, "per_page": per_page}
+        if direction:
+            params["direction"] = direction
+        if type_:
+            params["type"] = type_
+        data = self.request("GET", "/v1/balance/mutations", params)
         return data
 
     # -------------------------------------------------------------- webhook

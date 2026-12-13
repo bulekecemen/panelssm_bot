@@ -715,6 +715,17 @@ Catatan:
 - Harga modal tidak pernah ditampilkan ke pembeli. Markup kategori mengalahkan
   markup global; snapshot modal/harga jual disimpan di `skp_orders`.
 - Saldo reseller, channel top up, dan mutasi bisa dilihat di panel admin.
+- Top up saldo: pilih channel aktif di **💰 Saldo & Mutasi → ➕ Top Up**,
+  kirim nominal, lalu bayar lewat link/QR. Tagihan disimpan di `skp_topups`
+  dengan `ref_id` unik (tidak diganti saat gagal/timeout). Job tiap 60 detik
+  mencocokkan kredit di `GET /v1/balance/mutations` (type=topup,
+  direction=credit) dengan invoice lokal, lalu menandai `paid`.
+- Bila pesanan tertahan karena saldo kurang (`submit_failed`), buka detail
+  pesanan → **💳 Top Up Saldo**. Setelah kredit masuk, pesanan itu dikirim
+  otomatis dengan `ref_id` yang sama (tidak dobel).
+- Tagihan top up memakai `amount` dari respons `POST /v1/balance` (bukan
+  hitungan sendiri); `expired_at` dari respons menjadi batas bayar. Bila link
+  belum siap, cek status beberapa saat lagi.
 - Tagihan QRIS SKP disimpan di `skp_gateway_orders` (bukan tabel gateway SMM)
   agar job lama tidak memprosesnya. Pembeli bisa menekan **🔄 Cek Pembayaran**.
 - Webhook SekaliPay/ZANNPAY dikenali dari `ref_id` tagihan SKP; TOKOSHOPP
@@ -731,7 +742,7 @@ Catatan:
   lalu mengirim `inquiry_token` ke `POST /v1/trx`. Bila nominal tagihan dari
   server lebih besar dari yang dibayar, pesanan ditahan (`submit_failed`) dan
   admin diberi tahu untuk refund.
-- Batasan: top up saldo, stock lock, dan leaderboard belum punya menu bot.
+- Batasan: stock lock dan leaderboard belum punya menu bot.
   Endpoint tersebut bisa dipanggil dari dashboard SekaliPay.
 
 ### Webhook pembayaran generik

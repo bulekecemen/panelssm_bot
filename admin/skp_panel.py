@@ -330,37 +330,71 @@ async def route(update: Update, context: ContextTypes.DEFAULT_TYPE, args: "list[
                 admin_kb.back_admin("adm:skpc:saldo", "⬅️ SALDO"),
             )
             return
+        order_id = args[1] if len(args) > 1 and args[1].isdigit() else ""
         buttons: "list[list[Any]]" = []
         for row in channels:
             if str(row.get("status")) != "on":
                 continue
+            data = f"adm:skpc:tuc:{row.get('service')}"
+            if order_id:
+                data += f":{order_id}"
             buttons.append(
                 [
                     admin_kb.btn(
                         f"{row.get('name')} (min {format_rupiah(row.get('minimum') or 0)})"[:60],
-                        f"adm:skpc:tuc:{row.get('service')}",
+                        data,
                         style="primary",
                     )
                 ]
             )
-        buttons.append([admin_kb.btn("⬅️ SALDO", "adm:skpc:saldo", style="primary")])
-        await helpers.render(
-            query,
-            "➕ <b>Top Up Saldo Reseller</b>\n\nPilih channel pembayaran yang aktif:",
-            admin_kb.kb(buttons),
-        )
+        back = f"adm:skpc:od:{order_id}" if order_id else "adm:skpc:saldo"
+        back_label = "⬅️ PESANAN" if order_id else "⬅️ SALDO"
+        buttons.append([admin_kb.btn(back_label, back, style="primary")])
+        text = "➕ <b>Top Up Saldo Reseller</b>\n\nPilih channel pembayaran yang aktif:"
+        if order_id:
+            text += (
+                f"\n\nUntuk pesanan #{esc(order_id)}. Setelah saldo masuk, "
+                "pesanan dikirim otomatis."
+            )
+        await helpers.render(query, text, admin_kb.kb(buttons))
         return
 
     if action == "tuc" and len(args) >= 2:
         code = args[1]
-        context.user_data["admin_input"] = {"kind": "skp_topup", "code": code}
+        order_id = args[2] if len(args) > 2 and args[2].isdigit() else ""
+        context.user_data["admin_input"] = {
+            "kind": "skp_topup",
+            "code": code,
+            "order_id": int(order_id) if order_id else None,
+        }
         context.user_data["state"] = "admin_input"
+        back = f"adm:skpc:tu:{order_id}" if order_id else "adm:skpc:saldo"
         await helpers.render(
             query,
             "➕ <b>Top Up Saldo Reseller</b>\n\n"
             f"Channel: <code>{esc(code)}</code>\n"
             "Kirim nominal top up rupiah, contoh <b>100000</b>.",
-            admin_kb.back_admin("adm:skpc:saldo", "⬅️ SALDO"),
+            admin_kb.back_admin(back, "⬅️ KEMBALI"),
+        )
+        return
+
+    if action == "tus" and len(args) >= 2:
+        await helpers.safe_answer(query, "Memeriksa pembayaran…")
+        try:
+            status, message = await skp.check_topup(db, args[1])
+        except Exception as exc:  # noqa: BLE001
+            status, message = "error", skp.error_message(exc)
+        icon = "✅" if status == "paid" else ("❌" if status != "pending" else "⏳")
+        await helpers.render(
+            query,
+            f"{icon} <b>Status Top Up</b>\n\nref_id: <code>{esc(args[1])}</code>\n"
+            f"{esc(message)}",
+            admin_kb.kb(
+                [
+                    [admin_kb.btn("🔄 Cek Lagi", f"adm:skpc:tus:{args[1]}", style="primary")],
+                    [admin_kb.btn("⬅️ SALDO", "adm:skpc:saldo", style="primary")],
+                ]
+            ),
         )
         return
 
@@ -572,6 +606,9 @@ async def _show_order(query, db, order_id: int) -> None:
         rows.append([admin_kb.btn("🔄 Cek Status", f"adm:skpc:cek:{order_id}", style="primary")])
     if order["status"] == "submit_failed":
         rows.append([admin_kb.btn("📤 Kirim Ulang", f"adm:skpc:kirim:{order_id}", style="success")])
+        rows.append(
+            [admin_kb.btn("💳 Top Up Saldo", f"adm:skpc:tu:{order_id}", style="primary")]
+        )
     if order["status"] not in skp.FINAL_STATUSES:
         rows.append([admin_kb.btn("❌ Batalkan", f"adm:skpc:batal:{order_id}", style="danger")])
     rows.append([admin_kb.btn("⬅️ PESANAN", "adm:skpc:o", style="primary")])
@@ -651,15 +688,9 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> boo
             await update.effective_message.reply_text("❌ Nominal minimal Rp1.000.")
             return True
         code = str(pending.get("code") or "")
-        reference = (
-            f"PENELSSMSTORE-TOPUP-{utc_iso().replace('-', '').replace(':', '')[:14]}"
-        )
+        order_id = pending.get("order_id")
         try:
-            client = await skp.build_client(db)
-            try:
-                data = await asyncio.to_thread(client.topup, reference, code, amount)
-            finally:
-                client.close()
+            data = await skp.create_topup(db, code, amount, order_id, uid)
         except Exception as exc:  # noqa: BLE001
             await update.effective_message.reply_text(
                 "❌ Top up gagal: " + skp.error_message(exc)
@@ -667,7 +698,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> boo
             return True
         context.user_data.pop("admin_input", None)
         context.user_data.pop("state", None)
-        await db.audit(uid, "skp_topup", f"{code} {amount}")
+        reference = str(data.get("ref_id") or "")
         lines = [
             "✅ <b>Tagihan top up dibuat</b>",
             "",
@@ -675,15 +706,25 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> boo
             f"Total bayar: <b>{format_rupiah(data.get('amount') or amount)}</b>",
             f"Masuk saldo: {format_rupiah(data.get('price') or amount)}",
             f"Biaya: {format_rupiah(data.get('fees') or 0)}",
-            f"Kedaluwarsa: {esc(data.get('expired_at') or data.get('expires_at') or '-')}",
+            f"Kedaluwarsa: {esc(data.get('expired_at') or '-')}",
         ]
-        link = data.get("payment_link") or data.get("payment_url") or data.get("qr_link")
+        link = data.get("payment_link") or data.get("qr_link")
         if link:
             lines.append(f"Link bayar: {esc(link)}")
+        else:
+            lines.append("Link bayar belum siap. Cek status beberapa saat lagi.")
+        if order_id:
+            lines.append(
+                f"Pesanan #{order_id} dikirim otomatis setelah saldo masuk."
+            )
+        rows = [[admin_kb.btn("🔄 Cek Pembayaran", f"adm:skpc:tus:{reference}", style="primary")]]
+        back = f"adm:skpc:od:{order_id}" if order_id else "adm:skpc:saldo"
+        rows.append([admin_kb.btn("⬅️ KEMBALI", back, style="primary")])
         await update.effective_message.reply_text(
             "\n".join(lines),
-            reply_markup=admin_kb.back_admin("adm:skpc:saldo", "⬅️ SALDO"),
+            reply_markup=admin_kb.kb(rows),
             parse_mode="HTML",
+            disable_web_page_preview=True,
         )
         return True
 

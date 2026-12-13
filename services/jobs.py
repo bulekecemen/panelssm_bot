@@ -64,6 +64,18 @@ async def skp_poll_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         logger.exception("Job sinkronisasi pesanan SKP gagal.")
 
 
+async def skp_topup_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Cocokkan kredit top up saldo reseller; kirim pesanan tertahan otomatis."""
+
+    db = context.application.bot_data["db"]
+    try:
+        changed = await skp_service.poll_topups(context.bot, db)
+        if changed:
+            logger.info("%s top up SKP terverifikasi.", changed)
+    except Exception:  # noqa: BLE001 - job tidak boleh mematikan bot
+        logger.exception("Job top up SKP gagal.")
+
+
 async def skp_pay_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     """Cek tagihan QRIS otomatis pesanan katalog SKP."""
 
@@ -422,6 +434,9 @@ def setup_jobs(application, sync_interval: int = 300) -> None:
     )
     job_queue.run_repeating(
         skp_pay_job, interval=SKP_PAY_INTERVAL, first=40, name="skp_pay"
+    )
+    job_queue.run_repeating(
+        skp_topup_job, interval=60, first=95, name="skp_topup"
     )
     job_queue.run_repeating(
         deposit_sync_job,
