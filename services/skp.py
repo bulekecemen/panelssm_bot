@@ -57,8 +57,9 @@ CATALOG_GROUPS: "dict[str, dict[str, Any]]" = {
         "emoji": "🛍️",
         "order": 1,
         "keywords": (
-            "apk premium,aplikasi premium,aplikasi,premium,streaming,netflix,"
-            "spotify,canva,gemini,editor,lisensi,akun premium"
+            "apk premium,aplikasi premium,aplikasi,apk,premium,streaming,netflix,"
+            "spotify,canva,capcut,adobe,gemini,chatgpt,windows,office,editor,"
+            "lisensi,akun premium,vpn,idm,vidio,viu,disney,prime video"
         ),
     },
     "game": {
@@ -67,7 +68,8 @@ CATALOG_GROUPS: "dict[str, dict[str, Any]]" = {
         "order": 2,
         "keywords": (
             "top up game,topup game,game,diamond,mlbb,mobile legends,free fire,"
-            "pubg,genshin,uc,valorant"
+            "pubg,genshin,uc,valorant,honor of kings,codm,roblox,point blank,"
+            "clash of clans,clash royale,steam wallet,epep"
         ),
     },
     "ewallet": {
@@ -75,8 +77,8 @@ CATALOG_GROUPS: "dict[str, dict[str, Any]]" = {
         "emoji": "💳",
         "order": 3,
         "keywords": (
-            "e-wallet,ewallet,e wallet,dana,ovo,gopay,shopeepay,linkaja,astra,"
-            "brizzi,flazz,e-money,tapcash"
+            "e-wallet,ewallet,e wallet,dana,ovo,gopay,grab,shopeepay,"
+            "linkaja,astra,brizzi,flazz,e-money,tapcash,kartu uang elektronik"
         ),
     },
     "digital": {
@@ -85,29 +87,38 @@ CATALOG_GROUPS: "dict[str, dict[str, Any]]" = {
         "order": 4,
         "keywords": (
             "pulsa,paket data,paket,data,kuota,internet,sms,telepon,digital,"
-            "top up,telkomsel,indosat,xl,axis,tri,smartfren"
+            "top up,telkomsel,indosat,xl,axis,tri,smartfren,by.u,byu,esim,"
+            "nomor virtual,nokos,nomor kosong"
         ),
     },
     "voucher": {
         "label": "🎟️ VOUCHER",
         "emoji": "🎟️",
         "order": 5,
-        "keywords": "voucher,gift card,google play,steam",
+        "keywords": (
+            "voucher,gift card,giftcard,google play,itunes,steam,garena,moonton,"
+            "unipin,redeem,kode voucher"
+        ),
     },
     "smm": {
         "label": "📈 SMM",
         "emoji": "📈",
         "order": 6,
         "keywords": (
-            "smm,social media,instagram,tiktok,facebook,youtube,followers,"
-            "likes,views,saves,story"
+            "smm,social media,sosial media,instagram,tiktok,facebook,youtube,"
+            "followers,follower,likes,views,saves,story,subscriber,comment,share,"
+            "telegram member"
         ),
     },
     "tagihan": {
         "label": "🧾 TAGIHAN (PPOB)",
         "emoji": "🧾",
         "order": 7,
-        "keywords": "ppob,pln,pdam,bpjs,tagihan,pascabayar,pajak,air,tv kabel",
+        "keywords": (
+            "ppob,tagihan,pascabayar,postpaid,pln,pdam,bpjs,indihome,first media,"
+            "biznet,cbn,iconnet,gas pgn,pajak,pbb,air,tv kabel,tv berlangganan,"
+            "internet & tv,internet tv"
+        ),
     },
 }
 
@@ -479,6 +490,19 @@ def _iter_catalog(payload: Any) -> "tuple[list[dict], list[dict], list[dict]]":
             or "Produk",
             120,
         )
+        # Kategori dengan nama tak dikenal tetap bisa dikelompokkan dari nama
+        # produk/variannya (mis. "Netflix", "Mobile Legends", "DANA").
+        category = categories.get(category_key)
+        if category is not None and not category.get("group_key"):
+            detected = group_key(prod_name) or group_key(
+                clean_text(item.get("name") or item.get("variant_name") or "", 120)
+            )
+            if detected:
+                label, emoji, order = group_label(prod_name)
+                category["group_key"] = detected
+                category["button_label"] = label
+                category["emoji"] = emoji
+                category["sort_order"] = order
         image = (product or {}).get("image") or item.get("image") or ""
         if prod_id not in products:
             products[prod_id] = {
@@ -715,6 +739,17 @@ async def catalog_groups(db: Database) -> "list[dict[str, Any]]":
     )
     for row in blanks:
         key = group_key(str(row.get("name") or ""))
+        if not key:
+            # Nama kategori tidak dikenal: pakai nama produknya sebagai petunjuk.
+            names = await db.fetchall(
+                "SELECT name FROM skp_products WHERE category_key = "
+                "(SELECT api_id FROM skp_categories WHERE id = ?) AND is_active = 1 LIMIT 20",
+                (int(row["id"]),),
+            )
+            for entry in names:
+                key = group_key(str(entry.get("name") or ""))
+                if key:
+                    break
         if key:
             await db.execute(
                 "UPDATE skp_categories SET group_key = ? WHERE id = ?",

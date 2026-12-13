@@ -32,6 +32,7 @@ def _menu() -> "Any":
             [admin_kb.btn("🔄 Sinkronkan Katalog", "adm:skpc:sync", style="success")],
             [admin_kb.btn("💲 Markup Harga", "adm:skpc:markup", style="primary")],
             [admin_kb.btn("📂 Kategori & Tombol", "adm:skpc:kat", style="primary")],
+            [admin_kb.btn("🧩 Kelompok Katalog", "adm:skpc:grup", style="primary")],
             [admin_kb.btn("💰 Saldo & Mutasi", "adm:skpc:saldo", style="primary")],
             [admin_kb.btn("🧾 Pesanan SKP", "adm:skpc:o", style="primary")],
             [admin_kb.btn("🪝 Webhook API", "adm:skpc:web", style="primary")],
@@ -178,6 +179,53 @@ async def route(update: Update, context: ContextTypes.DEFAULT_TYPE, args: "list[
         )
         return
 
+    if action == "grup":
+        rows_data = await db.fetchall(
+            "SELECT c.id, c.name, c.group_key, c.is_active, "
+            "COUNT(v.id) AS total FROM skp_categories c "
+            "LEFT JOIN skp_products p ON p.category_key = c.api_id "
+            "LEFT JOIN skp_variants v ON v.product_id = p.id "
+            "AND v.status = 'active' GROUP BY c.id "
+            "ORDER BY CASE WHEN c.group_key = '' OR c.group_key IS NULL "
+            "THEN 1 ELSE 0 END, c.group_key, c.name"
+        )
+        lines = ["🧩 <b>Kelompok Katalog</b>", ""]
+        if not rows_data:
+            lines.append("Belum ada kategori. Tekan Sinkronkan Katalog.")
+        unmapped = 0
+        for row in rows_data:
+            info = skp.group_info(str(row.get("group_key") or ""))
+            if info:
+                lines.append(
+                    f"✅ {esc(row['name'])} → {esc(info['label'])} "
+                    f"({int(row.get('total') or 0)})"
+                )
+            else:
+                unmapped += 1
+                lines.append(
+                    f"❗ {esc(row['name'])} → <b>LAINNYA</b> "
+                    f"({int(row.get('total') or 0)})"
+                )
+        lines.append("")
+        if unmapped:
+            lines.append(
+                f"{unmapped} kategori belum terpetakan. Kirim daftar nama di atas "
+                "agar kata kunci kelompok ditambah."
+            )
+        else:
+            lines.append("Semua kategori sudah masuk 7 kelompok.")
+        await helpers.render(
+            query,
+            "\n".join(lines)[:3900],
+            admin_kb.kb(
+                [
+                    [admin_kb.btn("🔄 Sinkronkan", "adm:skpc:sync", style="success")],
+                    [admin_kb.btn("⬅️ SEKALIPAY RESELLER", "adm:skpc", style="primary")],
+                ]
+            ),
+        )
+        return
+
     if action == "kat":
         rows_data = await db.fetchall(
             "SELECT * FROM skp_categories ORDER BY sort_order ASC, name ASC LIMIT 20"
@@ -202,8 +250,9 @@ async def route(update: Update, context: ContextTypes.DEFAULT_TYPE, args: "list[
             query,
             "📂 <b>Kategori & Tombol</b>\n\n"
             "Tekan nama untuk aktif/nonaktif. Tekan ✏️ untuk mengubah teks tombol.\n"
-            "Urutan mengikuti kelompok bawaan (APK, Game, Voucher, Pulsa, "
-            "E-Wallet, PPOB, Sosial Media).",
+            "Urutan mengikuti 7 kelompok: Aplikasi Premium, Game, E-Wallet, "
+            "Top Up & Digital Services, Voucher, SMM, Tagihan (PPOB).\n"
+            "Lihat pemetaan di tombol 🧩 Kelompok Katalog.",
             admin_kb.kb(buttons),
         )
         return

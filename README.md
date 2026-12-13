@@ -720,8 +720,13 @@ Catatan:
 - Webhook SekaliPay/ZANNPAY dikenali dari `ref_id` tagihan SKP; TOKOSHOPP
   memakai polling karena tidak punya webhook.
 - Kategori API dipetakan ke kolom `skp_categories.group_key` (7 kelompok
-  tetap). Kategori lama tanpa `group_key` diisi otomatis saat menu katalog
+  tetap). Bila nama kategori tidak dikenal, kelompok ditentukan dari nama
+  produknya. Kategori lama tanpa `group_key` diisi otomatis saat menu katalog
   dibuka. Urutan item A–Z dan warna tombol berulang tetap (tidak acak).
+- Periksa pemetaan dari Telegram: Menu Admin → 🛒 SEKALIPAY RESELLER →
+  **🧩 Kelompok Katalog**. Dari terminal server, jalankan
+  `PYTHONPATH=. python tools/skp_groups.py`; kategori bertanda LAINNYA perlu
+  tambahan kata kunci.
 - Tagihan pascabayar menjalankan `POST /v1/trx/inquiry` saat pesanan lunas,
   lalu mengirim `inquiry_token` ke `POST /v1/trx`. Bila nominal tagihan dari
   server lebih besar dari yang dibayar, pesanan ditahan (`submit_failed`) dan
