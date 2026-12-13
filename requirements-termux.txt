@@ -16,3 +16,4 @@ python-dotenv==1.0.1
 tzdata==2024.2
 qrcode==8.0
 flask==3.0.3
+telethon==1.36.0

@@ -354,6 +354,25 @@ BACKUP_KEEP: int = _env_int("BACKUP_KEEP", 14)
 BACKUP_SEND_TO_ADMIN: bool = _clean(os.getenv("BACKUP_SEND_TO_ADMIN"), "1") == "1"
 
 
+# ------------------------------------------------------------- userbot owner
+# Kredensial aplikasi Telegram untuk userbot, dibuat di https://my.telegram.org
+# (API development tools). Kosong = fitur userbot nonaktif, bot tetap jalan.
+USERBOT_API_ID: int = _env_int("USERBOT_API_ID", 0)
+USERBOT_API_HASH: str = _clean(os.getenv("USERBOT_API_HASH"))
+# Hanya ID ini yang boleh membuka userbot. Kosong = admin pertama di ADMIN_IDS.
+USERBOT_OWNER_ID: int = _env_int(
+    "USERBOT_OWNER_ID", ADMIN_IDS[0] if ADMIN_IDS else 0
+)
+
+
+def is_owner(telegram_id: "int | None") -> bool:
+    """True jika ID adalah admin dan pemilik yang boleh memakai userbot."""
+
+    if not is_admin(telegram_id):
+        return False
+    return not USERBOT_OWNER_ID or int(telegram_id) == int(USERBOT_OWNER_ID)
+
+
 def is_admin(telegram_id: "int | None") -> bool:
     """True jika telegram_id terdaftar sebagai admin di .env."""
 

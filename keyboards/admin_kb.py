@@ -22,8 +22,19 @@ def _grid(buttons: Sequence[InlineKeyboardButton], per_row: int = 2) -> list[lis
     return [list(buttons[i : i + per_row]) for i in range(0, len(buttons), per_row)]
 
 
-def admin_home() -> InlineKeyboardMarkup:
-    """Panel admin: aksi utama hijau, navigasi biru, alat bantu tanpa warna."""
+def admin_home(show_userbot: bool = False, userbot_active: bool = False) -> InlineKeyboardMarkup:
+    """Panel admin: aksi utama hijau, navigasi biru, alat bantu tanpa warna.
+
+    ``show_userbot`` hanya untuk owner: menampilkan tombol JADI USERBOT dengan
+    status Aktif/Nonaktif.
+    """
+
+    userbot_row = []
+    if show_userbot:
+        if userbot_active:
+            userbot_row = [btn("🤖 Userbot: Aktif", "adm:ub", style="success")]
+        else:
+            userbot_row = [btn("🤖 JADI USERBOT", "adm:ub", style="success")]
 
     return kb(
         [
@@ -64,6 +75,7 @@ def admin_home() -> InlineKeyboardMarkup:
                 btn("📉 Laporan Transaksi", "adm:report:30"),
             ],
             [btn("🗄️ Backup Database", "adm:backup")],
+            userbot_row,
             [btn("🏠 Menu Utama", "m:home")],
         ]
     )
@@ -71,6 +83,45 @@ def admin_home() -> InlineKeyboardMarkup:
 
 def back_admin(data: str = "adm:home", label: str = "⬅️ Admin") -> InlineKeyboardMarkup:
     return kb([[btn(label, data, style="primary")]])
+
+
+def userbot_menu(active: bool) -> InlineKeyboardMarkup:
+    """Layar status userbot owner."""
+
+    rows = []
+    if active:
+        rows.append([btn("🔄 Cek Koneksi", "adm:ub:check", style="primary")])
+        rows.append([btn("🔌 Logout / Putuskan", "adm:ub:logout", style="danger")])
+    else:
+        rows.append([btn("🤖 JADI USERBOT", "adm:ub:rules", style="success")])
+        rows.append([btn("🔄 Cek Koneksi", "adm:ub:check", style="primary")])
+    rows.append([btn("⬅️ Admin", "adm:home", style="primary")])
+    return kb(rows)
+
+
+def userbot_rules() -> InlineKeyboardMarkup:
+    """Halaman syarat & peringatan sebelum login userbot."""
+
+    return kb(
+        [
+            [btn("✅ Saya Mengerti, Lanjutkan", "adm:ub:go", style="success")],
+            [btn("❌ Batal", "adm:ub", style="danger")],
+        ]
+    )
+
+
+def userbot_logout(sure: bool = False) -> InlineKeyboardMarkup:
+    if sure:
+        return kb(
+            [
+                [btn("🔌 Ya, Putuskan Userbot", "adm:ub:logout:yes", style="danger")],
+                [btn("⬅️ Batal", "adm:ub", style="primary")],
+            ]
+        )
+    return kb([
+        [btn("🔌 Logout / Putuskan", "adm:ub:logout", style="danger")],
+        [btn("⬅️ Admin", "adm:home", style="primary")],
+    ])
 
 
 def receipt_backfill(count: int, confirm: bool = True) -> InlineKeyboardMarkup:

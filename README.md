@@ -371,6 +371,9 @@ webhook lama dihapus otomatis.
 | `BACKUP_INTERVAL_HOURS` | — | `24` | Interval backup otomatis |
 | `BACKUP_KEEP` | — | `14` | Jumlah file backup yang disimpan |
 | `MENU_BANNER` | — | `assets/banner.jpg` | Banner menu utama: URL `https://`, `file_id` Telegram, atau path file lokal. Bisa juga diganti dari **Menu Admin → ⚙️ Pengaturan Bot → 🖼️ Banner Menu** (kirim foto) |
+| `USERBOT_API_ID` | — | — | `App api_id` dari https://my.telegram.org → API development tools. Kosong = userbot nonaktif |
+| `USERBOT_API_HASH` | — | — | `App api_hash` dari halaman yang sama. Simpan hanya di `.env` |
+| `USERBOT_OWNER_ID` | — | admin pertama | Satu-satunya Telegram ID yang boleh membuka userbot |
 
 **Penting:** nilai `DEFAULT_MARKUP_*`, `PAYMENT_EXPIRE_MINUTES`, dan `STATUS_SYNC_INTERVAL` hanya dipakai saat database **pertama kali** dibuat. Setelah itu ubah melalui menu admin.
 

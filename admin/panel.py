@@ -16,7 +16,7 @@ from telegram import Update
 from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
-from config import BACKUP_DIR, is_admin
+from config import BACKUP_DIR, is_admin, is_owner
 from database import Database
 from keyboards import admin_kb
 from services import (
@@ -31,6 +31,7 @@ from services import (
     pricing,
     receipts,
     sekalipay_pay as sekalipay_service,
+    userbot as userbot_service,
     tokoshopp_pay as tokoshopp_service,
     wallet as wallet_service,
     zannpay_pay as zannpay_service,
@@ -417,7 +418,15 @@ async def _show_dashboard(
     if warnings:
         text += "\n" + "\n".join(warnings)
 
-    kb = admin_kb.admin_home()
+    uid = int(update.effective_user.id) if update.effective_user else 0
+    show_userbot = is_owner(uid)
+    active = False
+    if show_userbot:
+        try:
+            active = (await userbot_service.status(db))["status"] == userbot_service.STATUS_ACTIVE
+        except Exception:  # noqa: BLE001 - dashboard tetap tampil
+            logger.debug("Status userbot gagal dibaca.", exc_info=True)
+    kb = admin_kb.admin_home(show_userbot, active)
     if query and update.callback_query:
         await helpers.render(update.callback_query, text, kb)
     else:
@@ -1924,6 +1933,151 @@ async def cb_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
 
 
+USERBOT_RULES_TEXT = (
+    "🤖 <b>JADI USERBOT — Syarat &amp; Peringatan</b>\n\n"
+    "Userbot adalah akun Telegram pribadi (bukan akun bot) yang dihubungkan ke "
+    "bot lewat session, khusus untuk <b>owner</b> mengurus layanan dan admin."
+    "\n\n<b>Yang perlu disiapkan</b>\n"
+    "1. Nomor Telegram aktif yang bisa menerima kode login.\n"
+    "2. Server/VPS yang menyala 24 jam; userbot mati bila server mati.\n"
+    "3. Password 2FA bila akun memakainya.\n"
+    "4. Beberapa menit untuk proses login.\n\n"
+    "<b>Peringatan</b>\n"
+    "⚠️ Userbot memakai akun Telegram asli. Spam, join grup otomatis, atau "
+    "klik berlebihan bisa membuat akun dibatasi atau diblokir Telegram.\n"
+    "⚠️ Session string adalah kunci penuh akun. Jangan bagikan ke siapa pun. "
+    "Bot menyimpannya terenkripsi dan tidak pernah menampilkannya di chat.\n"
+    "⚠️ Login di perangkat lain menggantikan session lama; logout menghapus "
+    "session dan userbot berhenti.\n"
+    "⚠️ Hanya owner yang boleh memakai fitur ini.\n"
+    "⚠️ Gunakan sesuai ketentuan Telegram; risiko pembatasan akun ditanggung "
+    "pemilik nomor.\n"
+    "⚠️ Cadangkan data bot secara berkala. Userbot hanya alat bantu, bukan "
+    "penyimpanan data.\n\n"
+    "Dengan menekan tombol di bawah, kamu menyatakan sudah membaca dan setuju."
+)
+
+
+def _mask_phone(phone: str) -> str:
+    text = str(phone or "").strip()
+    if len(text) <= 7:
+        return text or "-"
+    return f"{text[:5]}••••{text[-2:]}"
+
+
+async def _show_userbot(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    db = get_db(context)
+    data = await userbot_service.status(db)
+    status = data["status"]
+    if status == userbot_service.STATUS_ACTIVE:
+        label = "🟢 Aktif"
+    elif status == userbot_service.STATUS_ERROR:
+        label = "🔴 Error"
+    else:
+        label = "⚪ Nonaktif"
+
+    lines = ["🤖 <b>Userbot Owner</b>", "", f"Status: <b>{label}</b>"]
+    if data["phone"]:
+        lines.append(f"Nomor: <code>{esc(_mask_phone(data['phone']))}</code>")
+    if data["device"]:
+        lines.append(f"Perangkat: {esc(data['device'])}")
+    if data["updated_at"]:
+        lines.append(f"Terakhir: {esc(fmt_dt(data['updated_at']))}")
+    if data["last_error"]:
+        lines.append(f"Pesan terakhir: {esc(helpers.clip(data['last_error'], 200))}")
+    if not data["configured"]:
+        lines.append(
+            "\n⚠️ Isi <code>USERBOT_API_ID</code> dan <code>USERBOT_API_HASH</code> "
+            "di .env (buat di my.telegram.org), lalu restart bot."
+        )
+    if not data["telethon"]:
+        lines.append(
+            "\n⚠️ Paket Telethon belum terpasang. Jalankan "
+            "<code>pip install -r requirements.txt</code> lalu restart."
+        )
+    lines.append("\nSession disimpan terenkripsi dan tidak pernah dikirim ke chat.")
+
+    active = status == userbot_service.STATUS_ACTIVE
+    if update.callback_query:
+        await helpers.render(update.callback_query, "\n".join(lines), admin_kb.userbot_menu(active))
+    else:
+        await _reply(update, "\n".join(lines), admin_kb.userbot_menu(active))
+
+
+async def _route_userbot(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, args: "list[str]"
+) -> None:
+    user = update.effective_user
+    uid = int(user.id) if user else 0
+    db = get_db(context)
+    action = args[0] if args else ""
+
+    if not is_owner(uid):
+        await helpers.render(
+            update.callback_query,
+            "⛔ Userbot hanya untuk owner.",
+            admin_kb.back_admin("adm:home", "⬅️ Admin"),
+        )
+        return
+
+    if action == "rules":
+        await helpers.render(
+            update.callback_query, USERBOT_RULES_TEXT, admin_kb.userbot_rules()
+        )
+        return
+
+    if action == "go":
+        data = await userbot_service.status(db)
+        if not data["configured"] or not data["telethon"]:
+            missing = (
+                "USERBOT_API_ID / USERBOT_API_HASH belum diisi di .env."
+                if not data["configured"]
+                else "Paket Telethon belum terpasang; jalankan pip install -r requirements.txt."
+            )
+            await helpers.render(
+                update.callback_query,
+                f"⚠️ <b>Userbot belum siap</b>\n\n{esc(missing)}",
+                admin_kb.back_admin("adm:ub", "⬅️ Userbot"),
+            )
+            return
+        context.user_data["admin_input"] = {"kind": "ub_phone"}
+        context.user_data["state"] = "admin_input"
+        await helpers.render(
+            update.callback_query,
+            "📱 <b>Login Userbot — Langkah 1</b>\n\n"
+            "Kirim nomor Telegram akun owner dengan format internasional.\n"
+            "Contoh: <code>+628123456789</code>\n\n"
+            "Kode OTP dikirim ke aplikasi Telegram nomor itu.",
+            admin_kb.back_admin("adm:ub", "❌ Batal"),
+        )
+        return
+
+    if action == "check":
+        await userbot_service.resume(context.bot, db)
+        await _show_userbot(update, context)
+        return
+
+    if action == "logout":
+        if len(args) >= 2 and args[1] == "yes":
+            ok, message = await userbot_service.logout(db, uid)
+            await helpers.render(
+                update.callback_query,
+                ("✅ " if ok else "❌ ") + esc(message),
+                admin_kb.userbot_menu(False),
+            )
+            return
+        await helpers.render(
+            update.callback_query,
+            "🔌 <b>Putuskan Userbot?</b>\n\n"
+            "Session dihapus dari database dan userbot berhenti. "
+            "Data transaksi tetap aman di bot utama.",
+            admin_kb.userbot_logout(True),
+        )
+        return
+
+    await _show_userbot(update, context)
+
+
 async def _route(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -1932,6 +2086,10 @@ async def _route(
 ) -> None:
     db = get_db(context)
     uid = int(update.effective_user.id)
+
+    if section == "ub":
+        await _route_userbot(update, context, args)
+        return
 
     if section == "addsaldo":
         context.user_data.pop("addsaldo_draft", None)
@@ -2960,6 +3118,89 @@ async def _route_methods(
     await _show_methods(update, context, 0)
 
 
+async def _userbot_input(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, kind: str, text: str
+) -> None:
+    """Terima nomor, kode OTP, atau password 2FA untuk login userbot."""
+
+    db = get_db(context)
+    uid = int(update.effective_user.id)
+    back = admin_kb.back_admin("adm:ub", "⬅️ Userbot")
+
+    if kind == "ub_phone":
+        phone = "".join(ch for ch in text if ch.isdigit() or ch == "+")
+        if not (
+            phone.startswith("+")
+            and phone[1:].isdigit()
+            and 8 <= len(phone[1:]) <= 15
+        ):
+            await _reply(
+                update,
+                "❌ Nomor tidak valid. Pakai format internasional, contoh "
+                "<code>+628123456789</code>.",
+                back,
+            )
+            return
+        await _delete_secret_input(update)
+        ok, message = await userbot_service.request_code(db, uid, phone)
+        if not ok:
+            await _reply(update, f"❌ {esc(message)}", back)
+            return
+        context.user_data["ub_phone"] = phone
+        context.user_data["admin_input"] = {"kind": "ub_code"}
+        context.user_data["state"] = "admin_input"
+        await _reply(
+            update,
+            "✅ "
+            + esc(message)
+            + "\n\n📨 <b>Langkah 2</b>\nKirim kode OTP dari aplikasi Telegram.",
+            back,
+        )
+        return
+
+    if kind == "ub_code":
+        code = "".join(ch for ch in text if ch.isdigit())
+        await _delete_secret_input(update)
+        if not 3 <= len(code) <= 10:
+            await _reply(update, "❌ Kode OTP tidak valid. Coba lagi.", back)
+            return
+        state, message = await userbot_service.submit_code(db, uid, code)
+        if state == "password":
+            context.user_data["admin_input"] = {"kind": "ub_pass"}
+            context.user_data["state"] = "admin_input"
+            await _reply(
+                update,
+                "🔐 <b>Langkah 3</b>\n\n"
+                + esc(message)
+                + "\nKirim password 2FA akun tersebut.",
+                back,
+            )
+            return
+        if state == "active":
+            context.user_data.pop("admin_input", None)
+            context.user_data.pop("state", None)
+            context.user_data.pop("ub_phone", None)
+            await _reply(update, esc(message), admin_kb.userbot_menu(True))
+            return
+        await _reply(update, "❌ " + esc(message), back)
+        return
+
+    if kind == "ub_pass":
+        password = text
+        await _delete_secret_input(update)
+        if not password:
+            await _reply(update, "❌ Password kosong. Coba lagi.", back)
+            return
+        state, message = await userbot_service.submit_password(db, uid, password)
+        context.user_data.pop("admin_input", None)
+        context.user_data.pop("state", None)
+        context.user_data.pop("ub_phone", None)
+        if state == "active":
+            await _reply(update, esc(message), admin_kb.userbot_menu(True))
+            return
+        await _reply(update, "❌ " + esc(message), admin_kb.userbot_menu(False))
+
+
 # --------------------------------------------------------- input teks admin
 async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
     pending = context.user_data.get("admin_input") or {}
@@ -2987,6 +3228,13 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
     async def fail(message: str, kb=None) -> None:
         await _reply(update, f"❌ {message}", kb or admin_kb.back_admin())
+
+    if kind in ("ub_phone", "ub_code", "ub_pass"):
+        if not is_owner(uid):
+            await fail("Userbot hanya untuk owner.")
+            return True
+        await _userbot_input(update, context, kind, text)
+        return True
 
     # Input khusus layanan nokos (API key, kurs, markup, alasan).
     from admin import nokos_panel

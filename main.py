@@ -44,7 +44,7 @@ from handlers import (
     skp as skp_handlers,
     user as user_handlers,
 )
-from services import chatlog, receipts as receipts_service
+from services import chatlog, receipts as receipts_service, userbot as userbot_service
 from services.jobs import setup_jobs
 from utils import helpers
 from utils.logger import setup_logging
@@ -123,6 +123,12 @@ async def post_init(application: Application) -> None:
         sync_interval = 300
     setup_jobs(application, sync_interval)
 
+    # Sambungkan ulang userbot owner dari session terenkripsi (bila ada).
+    # Dijalankan di latar agar koneksi Telethon tidak menunda startup bot.
+    application.bot_data["userbot_task"] = asyncio.create_task(
+        userbot_service.resume(application.bot, db)
+    )
+
     logger.info("%s aktif. Admin terdaftar: %s", BOT_NAME, ADMIN_IDS or "(kosong)")
 
     for admin_id in ADMIN_IDS:
@@ -141,6 +147,7 @@ async def post_init(application: Application) -> None:
 
 
 async def post_shutdown(application: Application) -> None:
+    await userbot_service.stop()
     db = application.bot_data.get("db")
     if db is not None:
         await db.close()
