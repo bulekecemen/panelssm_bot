@@ -225,6 +225,61 @@ async def main():
         ) = original
         await userbot.stop()
 
+    # Login QR: tanpa kode OTP, tautan dikirim, session disimpan setelah disetujui.
+    class FakeQR:
+        url = "tg://login?token=abc"
+
+        def __init__(self, parent):
+            self.parent = parent
+
+        async def wait(self, timeout=None):
+            self.parent.approved = True
+            return None
+
+        async def recreate(self):
+            return self
+
+    class FakeQRClient:
+        def __init__(self):
+            self.session = FakeSession()
+            self.approved = False
+            self.disconnected = False
+
+        async def connect(self):
+            return None
+
+        async def qr_login(self):
+            return FakeQR(self)
+
+        async def get_me(self):
+            return FakeMe()
+
+        async def disconnect(self):
+            self.disconnected = True
+
+    qr_client = FakeQRClient()
+    userbot._client = None
+    userbot.get_credentials = fake_credentials
+    userbot.telethon_available = lambda: True
+    userbot._new_client = lambda session="", api_id=0, api_hash="": qr_client
+    try:
+        ok, link = await userbot.request_qr(db, 111, None)
+        check("login QR menerima tautan", ok and link.startswith("tg://login"))
+        check("login QR tercatat pending", userbot.has_pending_login(111))
+        task = userbot._qr_tasks.get(111)
+        for _ in range(50):
+            if task is None or task.done():
+                break
+            await asyncio.sleep(0.01)
+        row = await userbot.get_row(db)
+        check("QR disetujui menyimpan session", row is not None and bool(row["session_enc"]))
+        check("QR memakai kredensial aktif", userbot._client is qr_client)
+    finally:
+        userbot.get_credentials = original[1]
+        userbot.telethon_available = original[2]
+        userbot._new_client = original[3]
+        await userbot.stop()
+
     if not await userbot.configured(db):
         ok, message = await userbot.request_code(db, 111, "+628123456789")
         check("login ditolak bila kredensial kosong", not ok)

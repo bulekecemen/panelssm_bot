@@ -2277,7 +2277,73 @@ async def _route_userbot(
             "📱 <b>Login Userbot — Langkah 1</b>\n\n"
             "Kirim nomor Telegram akun owner dengan format internasional.\n"
             "Contoh: <code>+628123456789</code>\n\n"
-            "Kode OTP dikirim ke aplikasi Telegram nomor itu.",
+            "Kode OTP dikirim ke aplikasi Telegram nomor itu.\n\n"
+            "⚠️ Bila Telegram menolak kode OTP (pesan <i>sign in was not "
+            "allowed</i>), pakai <b>📷 Login QR (Tanpa OTP)</b>.",
+            admin_kb.userbot_phone_step(),
+        )
+        return
+
+    if action == "qr":
+        data = await userbot_service.status(db)
+        if not data["configured"]:
+            await helpers.render(
+                update.callback_query,
+                "⚠️ <b>Userbot belum siap</b>\n\n"
+                "Atur <b>API ID & API Hash</b> dulu. Tidak perlu mengubah .env.",
+                admin_kb.back_admin("adm:ub:api", "🔑 Atur API ID & Hash"),
+            )
+            return
+        if not data["telethon"]:
+            await helpers.render(
+                update.callback_query,
+                "⚠️ <b>Userbot belum siap</b>\n\n"
+                "Paket Telethon belum terpasang; jalankan pip install -r requirements.txt.",
+                admin_kb.back_admin("adm:ub", "⬅️ Userbot"),
+            )
+            return
+        # Login dengan nomor tidak dipakai di jalur QR: batalkan input yang ada.
+        context.user_data.pop("admin_input", None)
+        context.user_data.pop("state", None)
+        ok, message = await userbot_service.request_qr(db, uid, context.bot)
+        if not ok:
+            await helpers.render(
+                update.callback_query,
+                f"❌ {esc(message)}",
+                admin_kb.userbot_qr(),
+            )
+            return
+        await helpers.render(
+            update.callback_query,
+            "📷 <b>Login QR — Tanpa Kode OTP</b>\n\n"
+            "Cara ini dipakai bila Telegram menolak kode OTP.\n\n"
+            "1. Ketuk tautan di bawah (bila tidak bisa diketuk, salin lalu buka "
+            "di aplikasi Telegram akun owner).\n"
+            "2. Setujui <b>Masuk ke perangkat ini</b>.\n"
+            "3. Bot mengirim pesan setelah session aktif.\n\n"
+            f"<code>{esc(message)}</code>\n\n"
+            "Token QR berlaku ±30 detik. Bila kedaluwarsa, bot mengirim tautan "
+            "baru ke chat ini. Bila akun memakai password 2FA, tekan tombol "
+            "🔐 Password 2FA setelah menyetujui QR.",
+            admin_kb.userbot_qr(),
+        )
+        return
+
+    if action == "qrpass":
+        if not userbot_service.has_pending_login(uid):
+            await helpers.render(
+                update.callback_query,
+                "⚠️ Tidak ada login QR yang berjalan. Tekan 📷 Login QR dulu.",
+                admin_kb.userbot_qr(),
+            )
+            return
+        context.user_data["admin_input"] = {"kind": "ub_pass"}
+        context.user_data["state"] = "admin_input"
+        await helpers.render(
+            update.callback_query,
+            "🔐 <b>Password 2FA</b>\n\n"
+            "Kirim password verifikasi dua langkah akun owner. "
+            "Pesan ini dihapus setelah dipakai.",
             admin_kb.back_admin("adm:ub", "❌ Batal"),
         )
         return
@@ -3671,7 +3737,7 @@ async def _userbot_input(
         await _delete_secret_input(update)
         ok, message = await userbot_service.request_code(db, uid, phone)
         if not ok:
-            await _reply(update, f"❌ {esc(message)}", back)
+            await _reply(update, f"❌ {esc(message)}", admin_kb.userbot_qr())
             return
         context.user_data["ub_phone"] = phone
         context.user_data["admin_input"] = {"kind": "ub_code"}
@@ -3711,7 +3777,7 @@ async def _userbot_input(
             context.user_data.pop("ub_phone", None)
             await _reply(update, esc(message), admin_kb.userbot_menu(True))
             return
-        await _reply(update, "❌ " + esc(message), back)
+        await _reply(update, "❌ " + esc(message), admin_kb.userbot_qr())
         return
 
     if kind == "ub_pass":
@@ -3729,7 +3795,7 @@ async def _userbot_input(
         if state == "active":
             await _reply(update, esc(message), admin_kb.userbot_menu(True))
             return
-        await _reply(update, "❌ " + esc(message), admin_kb.userbot_menu(False))
+        await _reply(update, "❌ " + esc(message), admin_kb.userbot_qr())
 
 
 # --------------------------------------------------------- input teks admin

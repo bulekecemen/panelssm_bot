@@ -120,7 +120,31 @@ def userbot_rules() -> InlineKeyboardMarkup:
     return kb(
         [
             [btn("✅ Saya Mengerti, Lanjutkan", "adm:ub:go", style="success")],
+            [btn("📷 Login QR (Tanpa OTP)", "adm:ub:qr", style="primary")],
             [btn("❌ Batal", "adm:ub", style="danger")],
+        ]
+    )
+
+
+def userbot_phone_step() -> InlineKeyboardMarkup:
+    """Pilihan cara login: kode OTP atau QR."""
+
+    return kb(
+        [
+            [btn("📷 Login QR (Tanpa OTP)", "adm:ub:qr", style="success")],
+            [btn("❌ Batal", "adm:ub", style="danger")],
+        ]
+    )
+
+
+def userbot_qr() -> InlineKeyboardMarkup:
+    """Tombol selama login QR berjalan."""
+
+    return kb(
+        [
+            [btn("🔐 Password 2FA", "adm:ub:qrpass", style="primary")],
+            [btn("🔄 QR Baru", "adm:ub:qr", style="success")],
+            [btn("⬅️ Userbot", "adm:ub", style="primary")],
         ]
     )
 
