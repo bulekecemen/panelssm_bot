@@ -25,7 +25,6 @@ from config import (
     DEFAULT_MARKUP_FIXED,
     DEFAULT_MARKUP_PERCENT,
     PAYMENT_EXPIRE_MINUTES,
-    PAYMENT_TIMEOUT_MINUTES,
     STATUS_SYNC_INTERVAL,
     UNIQUE_CODE_MAX,
     UNIQUE_CODE_MIN,
@@ -712,7 +711,6 @@ DEFAULT_SETTINGS = {
     # Markup katalog SekaliPay Reseller (harga modal -> harga jual).
     "skp_markup_percent": DEFAULT_MARKUP_PERCENT,
     "skp_markup_fixed": DEFAULT_MARKUP_FIXED,
-    "payment_timeout_minutes": PAYMENT_TIMEOUT_MINUTES,
     "status_sync_interval": STATUS_SYNC_INTERVAL,
     # Pesan sementara (konfirmasi/instruksi) dihapus otomatis setelah N detik.
     # 0 = jangan dihapus otomatis.
@@ -1069,12 +1067,6 @@ class Database:
     async def execute(self, sql: str, params: Iterable[Any] = ()) -> int:
         async with self._lock:
             cursor = await self.conn.execute(sql, tuple(params))
-            await self.conn.commit()
-            return cursor.rowcount
-
-    async def execute_many(self, sql: str, rows: Iterable[Iterable[Any]]) -> int:
-        async with self._lock:
-            cursor = await self.conn.executemany(sql, [tuple(r) for r in rows])
             await self.conn.commit()
             return cursor.rowcount
 

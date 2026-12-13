@@ -202,8 +202,6 @@ ANIMATION_FALLBACKS: dict[str, str] = {
 FIVESIM_API_KEY: str = _clean(os.getenv("FIVESIM_API_KEY"))
 FIVESIM_BASE_URL: str = _clean(os.getenv("FIVESIM_BASE_URL"), "https://5sim.net/v1")
 
-PAYMENT_TIMEOUT_MINUTES: int = _env_int("PAYMENT_TIMEOUT_MINUTES", 120)
-
 # TOKOSHOPP (tokoshopp.web.id) untuk QRIS & withdraw. API key juga bisa diisi
 # dari Menu Admin → Metode Pembayaran → 🛍️ TOKOSHOPP; nilai di .env cadangan.
 TOKOSHOPP_API_KEY: str = _clean(os.getenv("TOKOSHOPP_API_KEY"))

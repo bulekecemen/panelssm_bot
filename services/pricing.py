@@ -93,12 +93,3 @@ def provider_cost(provider_rate: Any, quantity: int) -> int:
 
 def profit(total_price: Any, cost: Any) -> int:
     return int(to_decimal(total_price) - to_decimal(cost))
-
-
-def margin_percent(total_price: Any, cost: Any) -> Decimal:
-    total = to_decimal(total_price)
-    if total <= ZERO:
-        return ZERO
-    return ((total - to_decimal(cost)) / total * Decimal("100")).quantize(
-        Decimal("0.01"), rounding=ROUND_HALF_UP
-    )

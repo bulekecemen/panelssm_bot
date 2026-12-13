@@ -186,17 +186,6 @@ def rotating_style(index: int = 0, tick: "int | None" = None) -> str:
     return COLOR_CYCLE[(moment + index) % len(COLOR_CYCLE)]
 
 
-def platform_bar() -> "list[list[InlineKeyboardButton]]":
-    """Empat pintasan platform, selalu urut Instagram → TikTok → Telegram → WhatsApp."""
-
-    tick = int(time.time())
-    buttons = [
-        btn(label, data, style=rotating_style(index, tick))
-        for index, (label, _slug, data) in enumerate(PLATFORM_BUTTONS)
-    ]
-    return _grid(buttons, 2)
-
-
 def platform_grid(lang: str = i18n.DEFAULT_LANG) -> InlineKeyboardMarkup:
     """Grid 3 kolom semua platform, tombol Lainnya, dan Menu."""
 

@@ -1648,19 +1648,6 @@ async def cancel_by_user(
     return True, "Order dibatalkan. Kode unik dilepas untuk order lain."
 
 
-async def create_pending_order(
-    db: Database,
-    user: Mapping[str, Any],
-    service: Mapping[str, Any],
-    quantity: int,
-    target: str,
-    settings: Mapping[str, Any],
-) -> "dict[str, Any]":
-    """Alias eksplisit untuk pembuatan order menunggu pembayaran."""
-
-    return await create_order(db, user, service, quantity, target, settings)
-
-
 async def set_order_status(
     bot: Bot, db: Database, order_id: int, status: str, admin_id: int
 ) -> "tuple[bool, str]":

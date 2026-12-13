@@ -86,16 +86,6 @@ def _int(value: Any, default: int = 0) -> int:
         return default
 
 
-def default_emoji(name: str) -> "tuple[str, int]":
-    """Emoji & urutan bawaan dari nama/kategori API."""
-
-    text = str(name or "").lower()
-    for label, keywords, order in CATEGORY_GROUPS:
-        if any(word in text for word in keywords.split(",")):
-            return label.split(" ", 1)[0], order
-    return "📦", 50
-
-
 def group_label(name: str) -> "tuple[str, str, int]":
     """Label tombol, emoji, dan urutan untuk sebuah kategori API."""
 

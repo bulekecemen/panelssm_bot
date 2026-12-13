@@ -37,7 +37,3 @@ def setup_logging() -> None:
     # Library pihak ketiga cukup tampilkan warning agar log tetap bersih.
     for noisy in ("httpx", "httpcore", "telegram.ext.Application"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
-
-
-def get_logger(name: str) -> logging.Logger:
-    return logging.getLogger(name)

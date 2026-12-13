@@ -331,18 +331,6 @@ async def platform_services(db: Database, slug: str) -> "list[dict[str, Any]]":
     return _platform_rows(rows, slug)
 
 
-async def instagram_categories(db: Database) -> "list[dict[str, Any]]":
-    """Sub-kategori Instagram (Followes, Likes, Views, …) dari data API."""
-
-    return await platform_categories(db, "ig")
-
-
-async def instagram_services(db: Database) -> "list[dict[str, Any]]":
-    """Seluruh layanan Instagram lintas kategori, diambil dari katalog API."""
-
-    return await platform_services(db, "ig")
-
-
 async def favorite_services(
     db: Database, telegram_id: int
 ) -> "list[dict[str, Any]]":

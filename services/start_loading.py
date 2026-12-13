@@ -281,12 +281,6 @@ class Boot:
         self._release()
         return ok
 
-    def is_busy(self) -> bool:
-        """True bila pengguna ini masih punya loading yang berjalan."""
-
-        return self._lock.locked()
-
-
 async def begin(
     bot,
     chat_id: int,
@@ -351,10 +345,3 @@ async def begin_by_reply(update, user_id: int) -> "Boot | None":
     await helpers.prune_screens(boot.bot, int(chat_id), boot.message_id)
     boot.start()
     return boot
-
-
-def reset_memory() -> None:
-    """Kosongkan catatan quote/lock (dipakai pemeriksaan mandiri)."""
-
-    _LAST_QUOTE.clear()
-    _LOCKS.clear()

@@ -663,7 +663,6 @@ async def run() -> None:
 
         await db.set_setting("markup_percent", "20")
         await db.set_setting("markup_fixed", "750")
-        await db.set_setting("payment_timeout_minutes", "60")
         settings = await db.get_settings()
 
         service = await db.fetchone(
@@ -1223,8 +1222,8 @@ async def run() -> None:
                 stamp,
             ),
         )
-        ig_categories = await catalog.instagram_categories(db)
-        ig_services = await catalog.instagram_services(db)
+        ig_categories = await catalog.platform_categories(db, "ig")
+        ig_services = await catalog.platform_services(db, "ig")
         check(
             any(row["name"] == "Instagram Followers" for row in ig_categories),
             "sub-kategori Instagram terdeteksi dari database",
@@ -3787,7 +3786,6 @@ async def run() -> None:
             and "asyncio.Lock" in boot_src,
             "loading 10 tahap 0-100, 8-12 detik, quote 50+, satu pesan",
         )
-        start_loading.reset_memory()
         picks = [start_loading.pick_quote(77001) for _ in range(40)]
         check(
             all(first != second for first, second in zip(picks, picks[1:]))

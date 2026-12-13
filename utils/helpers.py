@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from functools import wraps
 from types import SimpleNamespace
-from typing import Any, Iterable, Sequence
+from typing import Any, Sequence
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from telegram import InlineKeyboardMarkup, InputMediaPhoto
@@ -143,11 +143,6 @@ def paginate(
     page = max(0, min(int(page), pages - 1))
     start = page * per_page
     return list(items[start : start + per_page]), page, pages, total
-
-
-def chunked(items: Iterable[Any], size: int) -> list[list[Any]]:
-    data = list(items)
-    return [data[i : i + size] for i in range(0, len(data), size)]
 
 
 def _tag_name(tag: str) -> str:
@@ -577,12 +572,6 @@ async def prune_screens(bot, chat_id: int, keep_id: Any) -> None:
         except Exception:  # noqa: BLE001 - pesan bisa sudah hilang/kedaluwarsa
             logger.debug("Menu lama %s tidak bisa dihapus.", mid, exc_info=True)
     _SCREEN_HISTORY[cid] = [keep]
-
-
-def forget_active_message(chat_id: int) -> None:
-    """Lupakan pesan aktif (mis. pesan sudah dihapus pengguna)."""
-
-    _ACTIVE_MESSAGES.pop(int(chat_id), None)
 
 
 def _not_modified(exc: Exception) -> bool:
