@@ -59,6 +59,18 @@ async def has(db, telegram_id: "int | None", perm: str) -> bool:
     return perm in await get_perms(db, int(telegram_id))
 
 
+async def has_all(db, telegram_id: "int | None") -> bool:
+    """True bila admin boleh memakai semua bagian menu."""
+
+    if telegram_id is None:
+        return False
+    if is_owner(telegram_id):
+        return True
+    if not is_admin(telegram_id):
+        return False
+    return ALL_PERMS <= await get_perms(db, int(telegram_id))
+
+
 async def set_perm(
     db, actor_id: int, telegram_id: int, perm: str, enabled: bool
 ) -> "tuple[bool, str]":
@@ -109,6 +121,7 @@ __all__ = [
     "PERMS",
     "get_perms",
     "has",
+    "has_all",
     "set_perm",
     "summary",
 ]

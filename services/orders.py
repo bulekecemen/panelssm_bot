@@ -784,7 +784,9 @@ async def pay_with_balance(
             return False, "Waktu pembayaran sudah lewat. Buat pesanan baru."
 
         invoice = str(order["invoice"])
-        total = int(order.get("pay_amount") or order.get("total_price") or 0)
+        # Aturan sama dengan nokos: saldo hanya memotong harga belanja.
+        # Kode unik hanyalah penanda transfer bank, bukan bagian tagihan saldo.
+        total = int(order.get("total_price") or 0)
         if total <= 0:
             return False, "Nominal pesanan tidak valid."
 

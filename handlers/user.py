@@ -1845,7 +1845,8 @@ async def _show_payment_card(
     automatic.sort(key=lambda row: 0 if str(row.get("kind")) == "zannpay" else 1)
     manual = [row for row in methods if not _is_automatic(row)]
     balance = await wallet.balance(db, uid)
-    amount = _pay_amount(order)
+    # Saldo hanya memotong harga belanja; kode unik tidak ikut terpotong.
+    amount = int(order.get("total_price") or 0)
     saldo = amount if balance >= amount else 0
     if saldo:
         lines.append("")

@@ -264,6 +264,14 @@ async def cb_addsaldo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             parse_mode=ParseMode.HTML,
         )
         return
+    db = context.application.bot_data["db"]
+    if not await admins_service.has(db, user.id, "balance"):
+        await query.edit_message_text(
+            "⛔ Kamu tidak punya hak untuk mengubah saldo pengguna.",
+            reply_markup=admin_kb.back_admin("m:home", "🏠 Menu Utama"),
+            parse_mode=ParseMode.HTML,
+        )
+        return
 
     draft = context.user_data.pop(DRAFT_KEY, None) or {}
     context.user_data.pop("state", None)
@@ -277,7 +285,6 @@ async def cb_addsaldo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         )
         return
 
-    db = context.application.bot_data["db"]
     target = await db.fetchone(
         "SELECT * FROM users WHERE telegram_id = ?",
         (int(draft.get("target") or 0),),

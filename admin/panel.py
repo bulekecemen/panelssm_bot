@@ -2246,6 +2246,14 @@ ADMIN_SECTION_PERMS = {
     "pay": "orders",
     "proof": "orders",
     "nks": "orders",
+    "fillid": "orders",
+    "retry": "orders",
+    "sync": "orders",
+    "os": "orders",
+    "refund": "orders",
+    "cancel": "orders",
+    "stats": "orders",
+    "report": "orders",
     "addsaldo": "balance",
     "bal": "balance",
     "balhist": "balance",
@@ -2260,6 +2268,7 @@ ADMIN_SECTION_PERMS = {
     "tks": "payments",
     "znp": "payments",
     "skp": "payments",
+    "skpc": "payments",
     "set": "settings",
     "ch": "settings",
     "chat": "settings",
@@ -2269,6 +2278,77 @@ ADMIN_SECTION_PERMS = {
     "bcast": "broadcast",
     "logs": "logs",
 }
+
+# Hak yang wajib dipakai untuk menyelesaikan input teks/foto admin. Tanpa peta
+# ini, admin yang haknya sudah dicabut masih bisa menyelesaikan aksi yang
+# dimulainya sebelum hak itu diubah.
+ADMIN_INPUT_PERMS = {
+    "resend_reason": "orders",
+    "received_amount": "orders",
+    "reject_reason": "orders",
+    "provider_id": "orders",
+    "cancel_reason": "orders",
+    "user_balance": "balance",
+    "global_percent": "services",
+    "global_fixed": "services",
+    "svc_search": "services",
+    "svc_percent": "services",
+    "svc_fixed": "services",
+    "svc_manual": "services",
+    "cat_percent": "services",
+    "cat_fixed": "services",
+    "provider_add": "services",
+    "provider_url": "services",
+    "provider_key": "services",
+    "provider_secret": "services",
+    "provider_config": "services",
+    "pm_image": "payments",
+    "pm_add": "payments",
+    "pm_edit": "payments",
+    "pm_instructions": "payments",
+    "tokoshopp_key": "payments",
+    "zannpay_merchant": "payments",
+    "zannpay_secret": "payments",
+    "zannpay_pin": "payments",
+    "sekalipay_key": "payments",
+    "sekalipay_secret": "payments",
+    "sekalipay_webhook_secret": "payments",
+    "sekalipay_code": "payments",
+    "sekalipay_callback": "payments",
+    "sekalipay_return": "payments",
+    "broadcast": "broadcast",
+    "setting": "settings",
+    "menu_banner": "settings",
+    "anim_media": "settings",
+    "channel_set": "settings",
+    "channel_caption": "settings",
+    "chat_user": "settings",
+}
+
+
+def _input_perm(kind: str) -> "str | None":
+    """Nama hak untuk satu jenis input admin, atau ``None`` bila tak dikenal."""
+
+    kind = str(kind or "")
+    if kind.startswith("ub_"):
+        return None
+    if kind.startswith(("nks_", "nokos_")):
+        return "orders"
+    if kind.startswith("skp_"):
+        return "payments"
+    return ADMIN_INPUT_PERMS.get(kind)
+
+
+async def _input_allowed(db, uid: int, kind: str) -> bool:
+    """True bila admin masih punya hak untuk menyelesaikan input ``kind``."""
+
+    if str(kind or "").startswith("ub_"):
+        return is_owner(uid)
+    perm = _input_perm(kind)
+    if perm is None:
+        # Jenis input tak dikenal: hanya admin dengan semua hak yang boleh.
+        return await admins_service.has_all(db, uid)
+    return await admins_service.has(db, uid, perm)
 
 
 async def _show_roles(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -3530,6 +3610,12 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     async def fail(message: str, kb=None) -> None:
         await _reply(update, f"❌ {message}", kb or admin_kb.back_admin())
 
+    if not await _input_allowed(db, uid, str(kind or "")):
+        context.user_data.pop("admin_input", None)
+        context.user_data.pop("state", None)
+        await fail("Kamu tidak punya hak untuk menyelesaikan aksi ini.")
+        return True
+
     if kind in ("ub_phone", "ub_code", "ub_pass"):
         if not is_owner(uid):
             await fail("Userbot hanya untuk owner.")
@@ -4453,6 +4539,17 @@ async def handle_admin_photo(update: Update, context: ContextTypes.DEFAULT_TYPE)
         update.effective_user.id
     ):
         return False
+    db = get_db(context)
+    if not await _input_allowed(db, int(update.effective_user.id), str(kind or "")):
+        context.user_data.pop("admin_input", None)
+        context.user_data.pop("state", None)
+        await _reply(
+            update,
+            "❌ Kamu tidak punya hak untuk menyelesaikan aksi ini.",
+            admin_kb.back_admin(),
+        )
+        return True
+
     message = update.effective_message
     file_id = None
     if message.photo:
@@ -4469,7 +4566,6 @@ async def handle_admin_photo(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await _reply(update, "❌ Kirim gambar, GIF, video, atau sticker.")
         return True
 
-    db = get_db(context)
     if kind == "anim_media":
         event = str(pending.get("media_event") or "")
         media_kind = str(pending.get("media_kind") or "gif")

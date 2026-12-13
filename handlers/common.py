@@ -237,6 +237,13 @@ async def webhooklog_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
     db = context.application.bot_data.get("db")
     if db is None or update.message is None:
         return
+    from services import admins as admins_service
+
+    if not await admins_service.has(db, user.id, "logs"):
+        await update.message.reply_text(
+            "⛔ Kamu tidak punya hak untuk melihat log webhook."
+        )
+        return
     rows = await db.fetchall(
         "SELECT id, provider, reference, status, amount, processed, error, created_at "
         "FROM pay_webhooks ORDER BY id DESC LIMIT 10"

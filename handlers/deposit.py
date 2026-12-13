@@ -16,7 +16,14 @@ from telegram.ext import ContextTypes
 
 from config import ADMIN_IDS, is_admin
 from keyboards import menus
-from services import deposit_pay, deposits, notify, userbot as userbot_service, wallet
+from services import (
+    admins as admins_service,
+    deposit_pay,
+    deposits,
+    notify,
+    userbot as userbot_service,
+    wallet,
+)
 from utils import helpers, i18n
 from utils.helpers import esc, format_rupiah
 
@@ -820,8 +827,13 @@ async def cb_admin_deposit(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     if not is_admin(user_id):
         await helpers.safe_answer(query, "Akses ditolak. Menu ini hanya untuk admin.", True)
         return
-    await helpers.safe_answer(query)
     db = _get_db(context)
+    if not await admins_service.has(db, user_id, "balance"):
+        await helpers.safe_answer(
+            query, "Akses ditolak. Kamu tidak punya hak untuk mengelola deposit.", True
+        )
+        return
+    await helpers.safe_answer(query)
     parts = str(query.data or "").split(":")
     action = parts[1] if len(parts) > 1 else "list"
 

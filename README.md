@@ -1937,6 +1937,10 @@ status lunas, dan pembelian nomor berjalan dalam satu alur. Saldo hanya
 dipotong sekali karena mutasi dicatat di `balance_logs` dengan `ref =
 nokos:<id>`. Tombol **💰 Bayar dengan Saldo** hanya muncul bila saldo cukup.
 
+Aturan potongan sama untuk SMM dan nokos: saldo hanya memotong `total_price`
+(harga belanja). Kode unik tidak ikut terpotong karena kode itu hanya penanda
+transfer bank. Kode unik tetap tersimpan pada pesanan.
+
 ### 30.2 Perintah `/saldo` dan `/riwayat`
 
 - `/saldo` — saldo tersedia dan 10 mutasi terakhir.
