@@ -12,7 +12,7 @@ ini memakai autentikasi header ``X-APIKEY`` dan endpoint ``/v1/...``:
 * ``POST /v1/balance``         -- top up saldo reseller
 * ``GET  /v1/balance/channels``
 * ``GET  /v1/balance/mutations``
-* ``GET/PUT /v1/webhook``, ``POST /v1/webhook/secret``, ``POST /v1/webhook/test``
+* ``GET/PUT /v1/webhook``, ``POST /v1/webhook/test``
 
 API key tidak pernah dicetak ke log.
 """
@@ -123,6 +123,16 @@ class SekalipayResellerClient:
             code = str(
                 data.get("message") or data.get("error") or f"HTTP_{response.status_code}"
             ).strip()
+            errors = data.get("errors")
+            if isinstance(errors, list) and errors:
+                first = errors[0]
+                if isinstance(first, dict):
+                    code = str(first.get("code") or first.get("message") or code)
+                elif first:
+                    code = str(first)
+            elif isinstance(errors, dict) and errors:
+                first = next(iter(errors.values()))
+                code = str(first[0] if isinstance(first, list) and first else first)
             raise SekalipayResellerError(
                 f"SekaliPay {response.status_code}: {code}",
                 code,
@@ -226,11 +236,6 @@ class SekalipayResellerClient:
         payload = {"callback_url": str(callback_url).strip(), "webhook_enabled": bool(enabled)}
         data = self.request("PUT", "/v1/webhook", payload=payload)
         return data.get("data") if isinstance(data.get("data"), dict) else data
-
-    def create_webhook_secret(self) -> str:
-        data = self.request("POST", "/v1/webhook/secret")
-        inner = data.get("data") if isinstance(data.get("data"), dict) else data
-        return str(inner.get("webhook_secret") or "").strip()
 
     def test_webhook(self) -> "dict[str, Any]":
         data = self.request("POST", "/v1/webhook/test")

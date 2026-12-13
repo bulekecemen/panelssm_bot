@@ -698,7 +698,8 @@ Alur:
 Konfigurasi:
 
 1. Menu Admin → **⚙️ Pengaturan Payment Gateway** → **🛒 SEKALIPAY RESELLER**.
-2. Isi **API Key Reseller** dan **Webhook Secret** (disimpan terenkripsi).
+2. Isi **API Key Reseller** (disimpan terenkripsi). Reseller API tidak
+   memakai secret key, signature, atau HMAC.
 3. Isi **Callback URL** `https://domain-anda/webhook/sekalipay/orders`, tekan
    **📤 Daftarkan Callback URL**, lalu **🧪 Kirim Test Webhook**.
 4. Tekan **🔄 Sinkronkan Katalog** dan atur **💲 Markup Harga**.
@@ -707,9 +708,9 @@ Konfigurasi:
 
 Catatan:
 
-- Signature webhook: `SHA256(ref_id:invoice:status:webhook_secret)` dari header
-  `X-Signature`, dibandingkan timing-safe. Event disimpan idempoten di
-  `skp_webhook_events`.
+- Webhook tidak memakai secret/signature. Bot tidak percaya isi payload:
+  untuk `ref_id` yang dikenal, status diambil ulang dengan
+  `GET /v1/trx/{ref_id}`. Event disimpan idempoten di `skp_webhook_events`.
 - `ref_id` tidak pernah diganti saat timeout; status direkonsiliasi dengan
   `GET /v1/trx/{ref_id}`.
 - Harga modal tidak pernah ditampilkan ke pembeli. Markup kategori mengalahkan

@@ -257,10 +257,8 @@ SEKALIPAY_CUSTOMER_PHONE: str = _clean(
 # Berbeda dari gateway merchant di atas: autentikasi memakai header X-APIKEY.
 # API key juga bisa diisi dari Menu Admin → SekaliPay Reseller (tersimpan
 # terenkripsi di database); nilai di .env menjadi cadangan.
+# Tidak ada secret key/signature untuk Reseller API: cukup X-APIKEY.
 SEKALIPAY_RESELLER_API_KEY: str = _clean(os.getenv("SEKALIPAY_RESELLER_API_KEY"))
-SEKALIPAY_RESELLER_WEBHOOK_SECRET: str = _clean(
-    os.getenv("SEKALIPAY_RESELLER_WEBHOOK_SECRET")
-)
 SEKALIPAY_RESELLER_BASE_URL: str = _clean(
     os.getenv("SEKALIPAY_RESELLER_BASE_URL"), "https://sekalipay.com/api"
 )

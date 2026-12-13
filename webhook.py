@@ -164,7 +164,7 @@ def pay_webhook_endpoint(provider: str):
     return jsonify({"status": status == 200, "message": message}), status
 
 
-async def _ingest_skp(payload: dict, signature: str) -> "tuple[int, str]":
+async def _ingest_skp(payload: dict) -> "tuple[int, str]":
     """Proses webhook SekaliPay Reseller (katalog & order)."""
 
     from services import skp
@@ -172,7 +172,7 @@ async def _ingest_skp(payload: dict, signature: str) -> "tuple[int, str]":
     db = await open_database()
     try:
         bot = Bot(BOT_TOKEN) if BOT_TOKEN else None
-        return await skp.ingest_webhook(db, bot, payload, signature)
+        return await skp.ingest_webhook(db, bot, payload)
     finally:
         await db.close()
 
@@ -181,13 +181,8 @@ async def _ingest_skp(payload: dict, signature: str) -> "tuple[int, str]":
 def skp_webhook_endpoint():
     """Webhook Reseller API: order.paid/completed/canceled/item.sent/test."""
 
-    signature = (
-        request.headers.get("X-Signature")
-        or request.headers.get("X-Webhook-Signature")
-        or ""
-    )
     try:
-        status, message = asyncio.run(_ingest_skp(_payload(), signature))
+        status, message = asyncio.run(_ingest_skp(_payload()))
     except Exception:  # noqa: BLE001 - provider boleh mengulang bila 5xx
         logger.exception("Webhook SekaliPay Reseller gagal diproses.")
         return jsonify({"status": False, "message": "internal error"}), 500

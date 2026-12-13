@@ -26,7 +26,6 @@ def _menu() -> "Any":
     return admin_kb.kb(
         [
             [admin_kb.btn("🔑 API Key Reseller", "adm:skpc:key", style="primary")],
-            [admin_kb.btn("🔐 Webhook Secret", "adm:skpc:whsec", style="primary")],
             [admin_kb.btn("🔗 Callback URL", "adm:skpc:callback", style="primary")],
             [admin_kb.btn("🧪 Tes Koneksi", "adm:skpc:test", style="success")],
             [admin_kb.btn("🔄 Sinkronkan Katalog", "adm:skpc:sync", style="success")],
@@ -76,19 +75,13 @@ async def route(update: Update, context: ContextTypes.DEFAULT_TYPE, args: "list[
         await helpers.render(query, await _status(db), _menu())
         return
 
-    if action in ("key", "whsec", "callback"):
+    if action in ("key", "callback"):
         kinds = {
             "key": (
                 "skp_key",
                 "🔑 <b>API Key SekaliPay Reseller</b>\n\n"
                 "Kirim API key dari dashboard reseller SekaliPay. Key disimpan "
                 "terenkripsi dan tidak ditampilkan lagi.",
-            ),
-            "whsec": (
-                "skp_whsec",
-                "🔐 <b>Webhook Secret</b>\n\n"
-                "Kirim secret webhook reseller. Secret ini dipakai memeriksa "
-                "tanda tangan <code>X-Signature</code>.",
             ),
             "callback": (
                 "skp_callback",
@@ -506,7 +499,7 @@ async def route(update: Update, context: ContextTypes.DEFAULT_TYPE, args: "list[
         await helpers.render(
             query,
             "📖 <b>Cara Kerja SekaliPay Reseller</b>\n\n"
-            "1. Isi API key reseller dan webhook secret.\n"
+            "1. Isi API key reseller (tanpa secret key / signature).\n"
             "2. Daftarkan callback lalu aktifkan webhook.\n"
             "3. Sinkronkan katalog.\n"
             "4. Atur markup harga jual.\n"
@@ -669,15 +662,6 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> boo
         try:
             await update.effective_message.delete()
         except Exception:  # noqa: BLE001 - hapus pesan rahasia bila mungkin
-            pass
-        return True
-
-    if kind == "skp_whsec":
-        await db.set_setting("skp_webhook_secret", secretbox.seal(text))
-        await done("Webhook secret disimpan.")
-        try:
-            await update.effective_message.delete()
-        except Exception:  # noqa: BLE001
             pass
         return True
 

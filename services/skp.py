@@ -18,8 +18,6 @@ tagihan merchant. Alurnya:
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import hmac
 import json
 import logging
 import re
@@ -27,11 +25,7 @@ import secrets
 from datetime import timedelta
 from typing import Any, Mapping
 
-from config import (
-    SEKALIPAY_RESELLER_API_KEY,
-    SEKALIPAY_RESELLER_BASE_URL,
-    SEKALIPAY_RESELLER_WEBHOOK_SECRET,
-)
+from config import SEKALIPAY_RESELLER_API_KEY, SEKALIPAY_RESELLER_BASE_URL
 from database import Database
 from sekalipay.reseller import (
     SekalipayResellerClient,
@@ -279,9 +273,7 @@ async def api_key(db: Database) -> str:
     return secretbox.unseal(stored) or SEKALIPAY_RESELLER_API_KEY
 
 
-async def webhook_secret(db: Database) -> str:
-    stored = await db.get_setting("skp_webhook_secret", "")
-    return secretbox.unseal(stored) or SEKALIPAY_RESELLER_WEBHOOK_SECRET
+
 
 
 async def callback_url(db: Database, settings: "Mapping[str, Any] | None" = None) -> str:
@@ -1612,11 +1604,6 @@ async def poll_topups(bot: Any, db: Database) -> int:
 
 
 # -------------------------------------------------------------------- webhook
-def webhook_signature(secret: str, ref_id: str, invoice: str, status: str) -> str:
-    raw = f"{ref_id}:{invoice}:{status}:{secret}".encode()
-    return hashlib.sha256(raw).hexdigest()
-
-
 def webhook_status(data: Mapping[str, Any], event: str) -> str:
     if event == "order.item.sent":
         return "item.sent"
@@ -1625,32 +1612,17 @@ def webhook_status(data: Mapping[str, Any], event: str) -> str:
     return clean_text(data.get("status") or "", 40)
 
 
-def verify_signature(
-    secret: str, signature: str, data: Mapping[str, Any], event: str
-) -> bool:
-    if not secret or not signature:
-        return False
-    expected = webhook_signature(
-        secret,
-        str(data.get("ref_id") or ""),
-        str(data.get("invoice") or ""),
-        webhook_status(data, event),
-    )
-    return hmac.compare_digest(expected, str(signature).strip().lower())
-
-
 async def ingest_webhook(
-    db: Database, bot, payload: Mapping[str, Any], signature: str
+    db: Database, bot, payload: Mapping[str, Any]
 ) -> "tuple[int, str]":
-    """Simpan event idempoten lalu perbarui pesanan. Kembalikan (HTTP, pesan)."""
+    """Simpan event idempoten lalu perbarui pesanan. Kembalikan (HTTP, pesan).
+
+    Reseller API tidak memakai secret key atau signature. Keaslian event
+    diperiksa dari ``ref_id`` yang harus ada di tabel ``skp_orders``.
+    """
 
     event = clean_text(payload.get("event") or "", 60)
     data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
-    secret = await webhook_secret(db)
-    if not secret:
-        return 503, "Webhook secret belum diatur."
-    if not verify_signature(secret, signature, data, event):
-        return 401, "Signature tidak valid."
     if event == "webhook.test":
         await db.execute(
             "INSERT OR IGNORE INTO skp_webhook_events(fingerprint, event, payload, created_at) "
@@ -1681,7 +1653,11 @@ async def ingest_webhook(
             ("Pesanan tidak ditemukan", utc_iso(), fingerprint),
         )
         return 200, "Event dicatat (pesanan tidak dikenal)."
-    await _apply_trx(db, bot, order, data, "webhook")
+    if bot is not None:
+        # Tanpa signature: jangan percaya isi payload. Ambil status asli dari API.
+        await refresh_order(bot, db, int(order["id"]))
+    else:
+        await _apply_trx(db, bot, order, data, "webhook")
     await db.execute(
         "UPDATE skp_webhook_events SET processed = 1, processed_at = ? WHERE fingerprint = ?",
         (utc_iso(), fingerprint),
@@ -1721,7 +1697,6 @@ __all__ = [
     "validate_account",
     "variant",
     "validation_available",
-    "webhook_signature",
     "cancel_order",
 ]
 
