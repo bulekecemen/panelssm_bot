@@ -308,10 +308,35 @@ async def route(update: Update, context: ContextTypes.DEFAULT_TYPE, args: "list[
                 f"• {esc(row.get('type'))} {esc(row.get('direction'))} "
                 f"{format_rupiah(row.get('amount'))} → {format_rupiah(row.get('balance_after'))}"
             )
-        rows = [
-            [admin_kb.btn("➕ Top Up Saldo Reseller", "adm:skpc:tu", style="success")],
-            [admin_kb.btn("⬅️ SEKALIPAY RESELLER", "adm:skpc", style="primary")],
-        ]
+        pending = await db.fetchall(
+            "SELECT ref_id, code, amount, price, status, created_at FROM skp_topups "
+            "WHERE status IN ('pending', 'awaiting_payment') "
+            "ORDER BY id DESC LIMIT 5"
+        )
+        rows: "list[list[Any]]" = []
+        if pending:
+            lines.append("")
+            lines.append("Top up menunggu pembayaran:")
+            for row in pending:
+                ref_id = str(row.get("ref_id") or "")
+                lines.append(
+                    f"• <code>{esc(ref_id)}</code> — {esc(row.get('code'))} "
+                    f"{format_rupiah(row.get('amount'))}"
+                )
+                rows.append(
+                    [
+                        admin_kb.btn(
+                            f"🔄 Cek {row.get('code')} {format_rupiah(row.get('amount'))}"[:60],
+                            f"adm:skpc:tus:{ref_id}",
+                            style="primary",
+                        )
+                    ]
+                )
+        else:
+            lines.append("")
+            lines.append("Tidak ada top up yang menunggu pembayaran.")
+        rows.append([admin_kb.btn("➕ Top Up Saldo Reseller", "adm:skpc:tu", style="success")])
+        rows.append([admin_kb.btn("⬅️ SEKALIPAY RESELLER", "adm:skpc", style="primary")])
         await helpers.render(query, "\n".join(lines), admin_kb.kb(rows))
         return
 
@@ -712,7 +737,11 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> boo
         if link:
             lines.append(f"Link bayar: {esc(link)}")
         else:
-            lines.append("Link bayar belum siap. Cek status beberapa saat lagi.")
+            lines.append(
+                "⚠️ Link/QR belum tersedia setelah beberapa kali coba. "
+                "Invoice tetap pending dengan ref_id ini. Jangan buat invoice "
+                "baru; tekan 🔄 Cek Pembayaran beberapa saat lagi."
+            )
         if order_id:
             lines.append(
                 f"Pesanan #{order_id} dikirim otomatis setelah saldo masuk."

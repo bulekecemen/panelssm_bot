@@ -724,8 +724,13 @@ Catatan:
   pesanan → **💳 Top Up Saldo**. Setelah kredit masuk, pesanan itu dikirim
   otomatis dengan `ref_id` yang sama (tidak dobel).
 - Tagihan top up memakai `amount` dari respons `POST /v1/balance` (bukan
-  hitungan sendiri); `expired_at` dari respons menjadi batas bayar. Bila link
-  belum siap, cek status beberapa saat lagi.
+  hitungan sendiri); `expired_at` dari respons menjadi batas bayar.
+- Bila respons pertama belum memberi `payment_link`/`qr_link`, bot mengulang
+  `POST /v1/balance` dengan `ref_id` yang sama (maksimal 2 kali lagi), bukan
+  membuat tagihan baru. Bila link tetap kosong, invoice dibiarkan pending dan
+  bot memberi pesan jelas; pakai tombol 🔄 Cek Pembayaran.
+- Layar 💰 Saldo & Mutasi menampilkan maksimal 5 top up yang masih pending,
+  masing-masing dengan tombol cek pembayaran.
 - Tagihan QRIS SKP disimpan di `skp_gateway_orders` (bukan tabel gateway SMM)
   agar job lama tidak memprosesnya. Pembeli bisa menekan **🔄 Cek Pembayaran**.
 - Webhook SekaliPay/ZANNPAY dikenali dari `ref_id` tagihan SKP; TOKOSHOPP

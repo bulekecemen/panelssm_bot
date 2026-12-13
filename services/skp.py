@@ -1438,6 +1438,17 @@ async def poll_pending(bot, db: Database) -> int:
 
 
 # -------------------------------------------------------------- top up saldo
+def _topup_link(data: Mapping[str, Any]) -> str:
+    """Link bayar atau QR dari respons top up; kosong bila belum siap."""
+
+    return str(
+        data.get("payment_link")
+        or data.get("payment_url")
+        or data.get("qr_link")
+        or ""
+    ).strip()
+
+
 async def get_topup(db: Database, ref_id: str) -> "dict[str, Any] | None":
     return await db.fetchone("SELECT * FROM skp_topups WHERE ref_id = ?", (ref_id,))
 
@@ -1476,6 +1487,23 @@ async def create_topup(
         stamp = now_utc().strftime("%y%m%d%H%M%S")
         ref_id = f"PSSM-TOPUP-{stamp}-{secrets.token_hex(2).upper()}"
         data = await asyncio.to_thread(client.topup, ref_id, code, amount)
+        # Link/QR kadang belum siap pada respons pertama. Ulangi dengan
+        # ref_id yang sama supaya tagihan tidak dobel.
+        for _ in range(2):
+            if _topup_link(data):
+                break
+            await asyncio.sleep(2)
+            try:
+                again = await asyncio.to_thread(client.topup, ref_id, code, amount)
+            except SekalipayResellerError as exc:
+                if str(exc.code or "").upper() == "REF_ID_ALREADY_EXIST":
+                    break
+                raise
+            if not isinstance(again, dict):
+                continue
+            for key, value in again.items():
+                if value not in (None, "", 0) and not data.get(key):
+                    data[key] = value
     finally:
         client.close()
     now = utc_iso()
