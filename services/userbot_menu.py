@@ -1,0 +1,351 @@
+"""Menu perintah userbot owner (§6.4): layanan, saldo, dan stok.
+
+Perintah diketik di Saved Messages akun userbot, selalu diawali titik:
+
+    .layanan [kata]        daftar layanan
+    .harga <id> <nominal>  harga manual layanan ("-" = reset)
+    .aktif <id>            aktifkan layanan
+    .nonaktif <id>         nonaktifkan layanan
+    .saldo [@user|id]      saldo satu pengguna / total saldo beredar
+    .addsaldo <user> <nominal> [alasan]
+    .stok [kata|<id> <jml>] stok katalog SekaliPay
+
+Semua perubahan memakai jalur yang sama dengan bot utama (wallet.add, audit
+log), jadi harga dan saldo tetap konsisten.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from services import notify, pricing, wallet
+from utils.helpers import format_rupiah, utc_iso
+
+logger = logging.getLogger(__name__)
+
+HELP_TEXT = (
+    "🤖 Menu userbot owner\n\n"
+    ".status — ringkasan bot\n"
+    ".layanan [kata] — daftar layanan\n"
+    ".harga <id> <nominal> — harga manual ( - = reset )\n"
+    ".aktif <id> / .nonaktif <id> — status layanan\n"
+    ".saldo [@user|id] — saldo pengguna / total\n"
+    ".addsaldo <user> <nominal> [alasan]\n"
+    ".stok [kata] — daftar stok SekaliPay\n"
+    ".stok <id> <jumlah> — ubah stok ( -1 = tanpa batas )\n"
+    ".help — menu ini"
+)
+DEFAULT_NOTE = "Tambah saldo manual oleh admin"
+
+
+def register(client: Any, db, bot, owner_id: int) -> None:
+    """Pasang handler perintah pada klien userbot (sekali per klien)."""
+
+    if getattr(client, "_penelssm_menu", False):
+        return
+    from telethon import events
+
+    client._penelssm_menu = True  # noqa: SLF001 - penanda klien kita sendiri
+
+    @client.on(events.NewMessage(outgoing=True))
+    async def _handler(event: Any) -> None:
+        try:
+            text = str(event.raw_text or "").strip()
+            if not text.startswith("."):
+                return
+            if int(event.sender_id or 0) != int(owner_id):
+                return
+            # Hanya pesan ke diri sendiri (Saved Messages), bukan chat orang lain.
+            if int(event.chat_id or 0) != int(event.sender_id or 0):
+                return
+            reply = await dispatch(db, bot, int(owner_id), text)
+        except Exception:  # noqa: BLE001 - userbot tidak boleh mati karena satu perintah
+            logger.exception("Perintah userbot gagal diproses.")
+            reply = "❌ Perintah gagal diproses. Detail tercatat di log bot."
+        try:
+            await event.reply(reply)
+        except Exception:  # noqa: BLE001 - kiriman dibatasi Telegram
+            logger.warning("Balasan userbot tidak terkirim.", exc_info=True)
+
+
+async def dispatch(db, bot, owner_id: int, text: str) -> str:
+    parts = text.split()
+    command = parts[0].lower().lstrip(".")
+    args = parts[1:]
+    settings = await db.get_settings()
+
+    if command in ("help", "start", "menu"):
+        return HELP_TEXT
+
+    if command == "status":
+        users = await db.scalar("SELECT COUNT(*) FROM users", default=0)
+        balance = await db.scalar(
+            "SELECT COALESCE(SUM(balance), 0) FROM users", default=0
+        )
+        services = await db.scalar(
+            "SELECT COUNT(*) FROM services WHERE is_active = 1", default=0
+        )
+        pending = await db.scalar(
+            "SELECT COUNT(*) FROM orders WHERE order_status NOT IN "
+            "('completed','partial','canceled','failed')",
+            default=0,
+        )
+        return (
+            "📊 Status bot\n\n"
+            f"Pengguna: {int(users)}\n"
+            f"Saldo beredar: {format_rupiah(balance)}\n"
+            f"Layanan aktif: {int(services)}\n"
+            f"Pesanan berjalan: {int(pending)}"
+        )
+
+    if command == "layanan":
+        return await _services(db, settings, " ".join(args).strip())
+
+    if command == "harga":
+        return await _set_price(db, owner_id, args)
+
+    if command in ("aktif", "nonaktif"):
+        return await _toggle_service(
+            db, owner_id, args, active=command == "aktif"
+        )
+
+    if command == "saldo":
+        return await _balance(db, " ".join(args).strip())
+
+    if command == "addsaldo":
+        return await _add_balance(db, bot, owner_id, args)
+
+    if command == "stok":
+        return await _stock(db, owner_id, args)
+
+    return f"❓ Perintah tidak dikenal: .{command}\n\n{HELP_TEXT}"
+
+
+async def _services(db, settings, keyword: str) -> str:
+    params: "list[Any]" = []
+    where = "1 = 1"
+    if keyword:
+        where = "s.name LIKE ?"
+        params.append(f"%{keyword}%")
+    rows = await db.fetchall(
+        "SELECT s.*, c.markup_percent AS category_markup_percent, "
+        "c.markup_fixed AS category_markup_fixed, c.name AS category_name "
+        "FROM services s JOIN categories c ON c.id = s.category_id "
+        f"WHERE {where} ORDER BY s.is_active DESC, s.name LIMIT 15",
+        tuple(params),
+    )
+    if not rows:
+        return "Layanan tidak ditemukan. Coba kata lain."
+    lines = ["📦 Daftar layanan (15 maks)"]
+    if keyword:
+        lines[0] += f" — cari: {keyword}"
+    for row in rows:
+        price = pricing.service_unit_price(row, settings)
+        state = "✅" if int(row.get("is_active") or 0) else "⛔"
+        lines.append(
+            f"{state} {int(row['id'])} • {str(row.get('name') or '')[:48]}\n"
+            f"    {format_rupiah(price)} / 1K • {row.get('category_name') or '-'}"
+        )
+    lines.append("\nUbah: .harga <id> <nominal> • .aktif / .nonaktif <id>")
+    return "\n".join(lines)
+
+
+async def _set_price(db, owner_id: int, args: "list[str]") -> str:
+    if len(args) < 2 or not args[0].isdigit():
+        return "Format: .harga <id> <nominal>   ( - = reset markup )"
+    service_id = int(args[0])
+    row = await db.fetchone("SELECT * FROM services WHERE id = ?", (service_id,))
+    if not row:
+        return "Layanan tidak ditemukan."
+    if args[1] == "-":
+        await db.execute(
+            "UPDATE services SET manual_price = NULL, updated_at = ? WHERE id = ?",
+            (utc_iso(), service_id),
+        )
+        detail = "manual"
+    else:
+        amount = wallet.parse_amount(args[1])
+        if amount is None or amount <= 0:
+            return "Nominal harga tidak valid. Contoh: .harga 12 15000"
+        await db.execute(
+            "UPDATE services SET manual_price = ?, updated_at = ? WHERE id = ?",
+            (str(amount), utc_iso(), service_id),
+        )
+        detail = str(amount)
+    await db.audit(int(owner_id), "userbot_service_price", f"{service_id} {detail}")
+    return f"✅ Harga layanan {service_id} diperbarui: {detail}"
+
+
+async def _toggle_service(
+    db, owner_id: int, args: "list[str]", active: bool
+) -> str:
+    if not args or not args[0].isdigit():
+        return "Format: .aktif <id> atau .nonaktif <id>"
+    service_id = int(args[0])
+    row = await db.fetchone("SELECT name FROM services WHERE id = ?", (service_id,))
+    if not row:
+        return "Layanan tidak ditemukan."
+    await db.execute(
+        "UPDATE services SET is_active = ?, updated_at = ? WHERE id = ?",
+        (1 if active else 0, utc_iso(), service_id),
+    )
+    await db.audit(
+        int(owner_id), "userbot_service_toggle", f"{service_id} -> {int(active)}"
+    )
+    state = "aktif" if active else "nonaktif"
+    return f"✅ Layanan {service_id} sekarang {state}.\n{row['name']}"
+
+
+async def _resolve_user(db, raw: str) -> "dict[str, Any] | None":
+    text = str(raw or "").strip()
+    if text.startswith("@"):
+        text = text[1:]
+    if not text:
+        return None
+    if text.isdigit():
+        return await db.fetchone(
+            "SELECT * FROM users WHERE telegram_id = ?", (int(text),)
+        )
+    return await db.fetchone(
+        "SELECT * FROM users WHERE lower(username) IN (?, ?)",
+        (text.lower(), f"@{text.lower()}"),
+    )
+
+
+async def _balance(db, target: str) -> str:
+    if not target:
+        total = await db.scalar(
+            "SELECT COALESCE(SUM(balance), 0) FROM users", default=0
+        )
+        count = await db.scalar(
+            "SELECT COUNT(*) FROM users WHERE balance > 0", default=0
+        )
+        return (
+            "💰 Saldo beredar total\n\n"
+            f"Nominal: {format_rupiah(total)}\n"
+            f"Pengguna bersaldo: {int(count)}\n\n"
+            "Cek satu pengguna: .saldo @username atau .saldo <id>"
+        )
+    user = await _resolve_user(db, target)
+    if not user:
+        return "Pengguna tidak ditemukan."
+    username = str(user.get("username") or "").strip()
+    tag = f"@{username.lstrip('@')}" if username else "tanpa username"
+    return (
+        f"💰 Saldo pengguna\n\n"
+        f"Nama: {user.get('full_name') or 'Tanpa nama'}\n"
+        f"Akun: {tag}\n"
+        f"ID: {int(user['telegram_id'])}\n"
+        f"Saldo: {format_rupiah(user.get('balance') or 0)}"
+    )
+
+
+async def _add_balance(db, bot, owner_id: int, args: "list[str]") -> str:
+    if len(args) < 2:
+        return "Format: .addsaldo <@user|id> <nominal> [alasan]"
+    user = await _resolve_user(db, args[0])
+    if not user:
+        return "Pengguna tidak ditemukan."
+    amount = wallet.parse_amount(args[1])
+    if amount is None or amount <= 0:
+        return "Nominal tidak valid. Contoh: .addsaldo @budi 50000"
+    note = " ".join(args[2:]).strip() or DEFAULT_NOTE
+    try:
+        new_balance = await wallet.add(
+            db,
+            int(user["telegram_id"]),
+            amount,
+            note[:200],
+            admin_id=int(owner_id),
+            kind="adjust",
+        )
+    except ValueError as exc:
+        return f"❌ Gagal menambah saldo: {exc}"
+    await db.audit(
+        int(owner_id),
+        "userbot_addsaldo",
+        f"to={int(user['telegram_id'])} amount={amount} note={note[:120]}",
+    )
+    sent = False
+    if bot is not None:
+        sent = await notify.notify_user(
+            bot,
+            int(user["telegram_id"]),
+            "💰 <b>Saldo kamu bertambah</b>\n\n"
+            f"Nominal: <b>{format_rupiah(amount)}</b>\n"
+            f"Keterangan: {note}\n"
+            f"Saldo sekarang: <b>{format_rupiah(new_balance)}</b>",
+        )
+    return (
+        f"✅ Saldo ditambahkan\n\n"
+        f"Pengguna: {int(user['telegram_id'])}\n"
+        f"Nominal: {format_rupiah(amount)}\n"
+        f"Saldo baru: {format_rupiah(new_balance)}\n"
+        f"Notifikasi: {'terkirim' if sent else 'gagal / tanpa bot'}"
+    )
+
+
+async def _stock(db, owner_id: int, args: "list[str]") -> str:
+    if len(args) >= 2 and args[0].isdigit():
+        variant_id = int(args[0])
+        try:
+            value = int(args[1])
+        except ValueError:
+            return "Jumlah stok harus angka. -1 = tanpa batas."
+        row = await db.fetchone(
+            "SELECT name FROM skp_variants WHERE id = ?", (variant_id,)
+        )
+        if not row:
+            return "Varian tidak ditemukan."
+        await db.execute(
+            "UPDATE skp_variants SET stock = ?, updated_at = ? WHERE id = ?",
+            (value, utc_iso(), variant_id),
+        )
+        await db.audit(int(owner_id), "userbot_stock", f"{variant_id} -> {value}")
+        return f"✅ Stok varian {variant_id} diubah menjadi {value}.\n{row['name']}"
+
+    if len(args) == 1 and args[0].isdigit():
+        row = await db.fetchone(
+            "SELECT v.*, p.name AS product_name FROM skp_variants v "
+            "JOIN skp_products p ON p.id = v.product_id WHERE v.id = ?",
+            (int(args[0]),),
+        )
+        if not row:
+            return "Varian tidak ditemukan."
+        stock = "tanpa batas" if int(row.get("stock") or 0) < 0 else str(int(row["stock"]))
+        return (
+            f"📦 Varian {int(row['id'])}\n\n"
+            f"Produk: {row.get('product_name') or '-'}\n"
+            f"Nama: {row.get('name') or '-'}\n"
+            f"Stok: {stock}\n"
+            f"Harga: {format_rupiah(row.get('price') or 0)}\n"
+            f"Status: {row.get('status') or '-'}"
+        )
+
+    keyword = " ".join(args).strip()
+    params: "list[Any]" = []
+    where = "1 = 1"
+    if keyword:
+        where = "v.name LIKE ?"
+        params.append(f"%{keyword}%")
+    rows = await db.fetchall(
+        "SELECT v.id, v.name, v.stock, v.price, p.name AS product_name "
+        "FROM skp_variants v JOIN skp_products p ON p.id = v.product_id "
+        f"WHERE {where} ORDER BY v.stock ASC, v.name LIMIT 15",
+        tuple(params),
+    )
+    if not rows:
+        return "Stok tidak ditemukan. Coba kata lain."
+    lines = ["📦 Stok katalog SekaliPay (15 maks)"]
+    for row in rows:
+        stock = "∞" if int(row.get("stock") or 0) < 0 else str(int(row["stock"]))
+        lines.append(
+            f"{int(row['id'])} • {str(row.get('name') or '')[:44]}\n"
+            f"    stok {stock} • {format_rupiah(row.get('price') or 0)}"
+        )
+    lines.append("\nUbah: .stok <id> <jumlah>")
+    return "\n".join(lines)
+
+
+__all__ = ["HELP_TEXT", "dispatch", "register"]

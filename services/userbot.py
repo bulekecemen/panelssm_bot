@@ -149,6 +149,9 @@ async def resume(bot, db) -> None:
         if _client is not None:
             await _disconnect(_client)
         _client = client
+        from services import userbot_menu
+
+        userbot_menu.register(client, db, bot, int(row["owner_id"]))
         await db.execute(
             "UPDATE userbot_session SET status = ?, last_error = '', updated_at = ? "
             "WHERE id = 1",
@@ -163,8 +166,13 @@ async def resume(bot, db) -> None:
 
 
 async def request_code(db, owner_id: int, phone: str) -> "tuple[bool, str]":
-    """Minta kode OTP Telegram dikirim ke aplikasi pemilik nomor."""
+    """Minta kode OTP Telegram dikirim ke aplikasi pemilik nomor.
 
+    Klien aktif lama diputus lebih dulu: login ulang menggantikan session lama,
+    jadi dua klien tidak boleh memakai akun yang sama bersamaan.
+    """
+
+    global _client
     if not configured():
         return False, "USERBOT_API_ID / USERBOT_API_HASH belum diisi di .env."
     if not telethon_available():
@@ -172,6 +180,9 @@ async def request_code(db, owner_id: int, phone: str) -> "tuple[bool, str]":
     old = _pending.pop(int(owner_id), None)
     if old is not None:
         await _disconnect(old)
+    if _client is not None:
+        await _disconnect(_client)
+        _client = None
     try:
         client = _new_client()
         await asyncio.wait_for(client.connect(), TIMEOUT)
@@ -185,7 +196,9 @@ async def request_code(db, owner_id: int, phone: str) -> "tuple[bool, str]":
         return False, _friendly_error(exc)
 
 
-async def submit_code(db, owner_id: int, code: str) -> "tuple[str, str]":
+async def submit_code(
+    db, owner_id: int, code: str, bot=None
+) -> "tuple[str, str]":
     """Masukkan kode OTP. Hasil: ``active``, ``password``, atau ``error``."""
 
     client = _pending.get(int(owner_id))
@@ -203,11 +216,13 @@ async def submit_code(db, owner_id: int, code: str) -> "tuple[str, str]":
             return "password", "Akun ini memakai verifikasi dua langkah. Kirim password 2FA."
         logger.warning("Kode OTP userbot ditolak: %s", exc)
         return "error", _friendly_error(exc)
-    psi = await _activate(db, int(owner_id), client, phone)
-    return ("active", psi) if psi.startswith("✅") else ("error", psi)
+    activated, message = await _activate(db, int(owner_id), client, phone, bot)
+    return ("active" if activated else "error"), message
 
 
-async def submit_password(db, owner_id: int, password: str) -> "tuple[str, str]":
+async def submit_password(
+    db, owner_id: int, password: str, bot=None
+) -> "tuple[str, str]":
     client = _pending.get(int(owner_id))
     phone = _pending_phone.get(int(owner_id))
     if client is None or not phone:
@@ -217,12 +232,18 @@ async def submit_password(db, owner_id: int, password: str) -> "tuple[str, str]"
     except Exception as exc:  # noqa: BLE001
         logger.warning("Password 2FA userbot ditolak: %s", exc)
         return "error", _friendly_error(exc)
-    psi = await _activate(db, int(owner_id), client, phone)
-    return ("active", psi) if psi.startswith("✅") else ("error", psi)
+    activated, message = await _activate(db, int(owner_id), client, phone, bot)
+    return ("active" if activated else "error"), message
 
 
-async def _activate(db, owner_id: int, client: Any, phone: str) -> str:
-    """Simpan session terenkripsi dan jadikan klien aktif."""
+async def _activate(
+    db, owner_id: int, client: Any, phone: str, bot=None
+) -> "tuple[bool, str]":
+    """Simpan session terenkripsi dan jadikan klien aktif.
+
+    Kembalikan ``(berhasil, pesan)`` eksplisit; pemanggil tidak perlu membaca
+    awalan emoji pada pesan.
+    """
 
     global _client
     try:
@@ -245,11 +266,16 @@ async def _activate(db, owner_id: int, client: Any, phone: str) -> str:
         _pending_phone.pop(int(owner_id), None)
         _pending_hash.pop(int(owner_id), None)
         await db.audit(int(owner_id), "userbot_login", device[:120])
-        return f"✅ Userbot aktif sebagai {device}."
+        if bot is not None:
+            # Menu perintah §6.4 langsung tersedia setelah login.
+            from services import userbot_menu
+
+            userbot_menu.register(client, db, bot, int(owner_id))
+        return True, f"✅ Userbot aktif sebagai {device}."
     except Exception as exc:  # noqa: BLE001
         await _disconnect(client)
         await _mark_error(db, int(owner_id), phone, _friendly_error(exc))
-        return f"❌ Gagal menyimpan session: {_friendly_error(exc)}"
+        return False, f"❌ Gagal menyimpan session: {_friendly_error(exc)}"
 
 
 async def logout(db, owner_id: int) -> "tuple[bool, str]":

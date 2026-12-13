@@ -1841,3 +1841,47 @@ approve ganda ditolak, dua approve bersamaan hanya satu kredit, deposit batal
 tidak bisa disetujui, `ref` ledger ganda ditolak, nominal tidak sah, 26 kunci
 terjemahan deposit lengkap 4 bahasa, dan pengendali laju menghormati jeda
 global.
+
+## 29. Userbot Owner (Telethon)
+
+Fitur userbot hanya untuk owner (`USERBOT_OWNER_ID`, atau admin pertama bila
+kosong). Session login disimpan **terenkripsi** di tabel `userbot_session` dan
+tidak pernah dikirim ke chat.
+
+### 29.1 Persiapan `.env`
+
+1. Buka https://my.telegram.org → **API development tools** → buat aplikasi.
+2. Isi `USERBOT_API_ID` dan `USERBOT_API_HASH` di `.env`.
+3. Isi `USERBOT_OWNER_ID` bila owner bukan admin pertama.
+4. Jalankan `pip install -r requirements.txt` (memasang `telethon`), lalu restart.
+
+### 29.2 Alur login
+
+Menu Admin → **🤖 JADI USERBOT** → baca syarat & peringatan → **✅ Saya Mengerti,
+Lanjutkan** → kirim nomor `+62…` → kirim kode OTP → (bila ada) password 2FA.
+Session aktif langsung tersambung ulang saat bot restart. Tombol **🔌 Logout /
+Putuskan** menghapus session dari database; akun Telegram tidak dihapus.
+
+### 29.3 Perintah userbot (ketik di Saved Messages)
+
+| Perintah | Fungsi |
+|---|---|
+| `.status` | Ringkasan pengguna, saldo beredar, layanan aktif, pesanan berjalan |
+| `.layanan [kata]` | Daftar layanan + harga jual per 1K |
+| `.harga <id> <nominal>` | Set harga manual layanan (`-` = reset markup) |
+| `.aktif <id>` / `.nonaktif <id>` | Aktifkan / nonaktifkan layanan |
+| `.saldo [@user\|id]` | Saldo satu pengguna, atau total saldo beredar |
+| `.addsaldo <user> <nominal> [alasan]` | Tambah saldo + ledger + audit + notifikasi |
+| `.stok [kata]` | Daftar stok varian katalog SekaliPay |
+| `.stok <id> <jumlah>` | Ubah stok varian (`-1` = tanpa batas) |
+| `.help` | Daftar perintah |
+
+Semua perubahan tercatat di `audit_log` dengan awalan `userbot_`. Perintah hanya
+diproses dari pesan akun owner ke dirinya sendiri; chat dengan orang lain
+diabaikan.
+
+### 29.4 Uji otomatis
+
+```
+PYTHONPATH=. .venv/bin/python tools/test_userbot.py
+```

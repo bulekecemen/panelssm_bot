@@ -3164,7 +3164,9 @@ async def _userbot_input(
         if not 3 <= len(code) <= 10:
             await _reply(update, "❌ Kode OTP tidak valid. Coba lagi.", back)
             return
-        state, message = await userbot_service.submit_code(db, uid, code)
+        state, message = await userbot_service.submit_code(
+            db, uid, code, context.bot
+        )
         if state == "password":
             context.user_data["admin_input"] = {"kind": "ub_pass"}
             context.user_data["state"] = "admin_input"
@@ -3191,7 +3193,9 @@ async def _userbot_input(
         if not password:
             await _reply(update, "❌ Password kosong. Coba lagi.", back)
             return
-        state, message = await userbot_service.submit_password(db, uid, password)
+        state, message = await userbot_service.submit_password(
+            db, uid, password, context.bot
+        )
         context.user_data.pop("admin_input", None)
         context.user_data.pop("state", None)
         context.user_data.pop("ub_phone", None)
