@@ -632,47 +632,17 @@ Catatan:
 - Nominal yang diterima berbeda dari tagihan tidak dilunasi otomatis; admin
   diberi tahu sekali untuk memeriksa dashboard.
 
-### Pembayaran otomatis SekaliPay (opsional)
+### Pembayaran otomatis SekaliPay (dihapus)
 
-Metode berjenis `sekalipay` membuat tagihan QRIS/VA/e-wallet lewat API
-SekaliPay untuk setiap invoice.
+Menu gateway merchant SekaliPay sudah dihapus dari panel admin. Tombol yang
+dihapus: **💳 SEKALIPAY** di Payment Gateway, **💳 Pengaturan SEKALIPAY** di
+Pengaturan Bot, dan **💳 SEKALIPAY** di daftar Metode Pembayaran. Tombol API
+key, secret key, kode metode, callback/return URL, dan tes koneksi juga ikut
+dihapus. Yang tersisa hanya **🛒 SEKALIPAY RESELLER**.
 
-1. Menu Admin → **⚙️ Pengaturan Payment Gateway** → **💳 SEKALIPAY**.
-2. Isi **API Key** dan **Secret Key** dari dashboard SekaliPay, lalu atur
-   **Kode Metode** (mis. `QRIS` atau `QRIS_SP`). Rahasia disimpan terenkripsi.
-   Pakai **API key merchant** (`mk_…`) dari `merchant.sekalipay.com` → API
-   Settings → API Keys, dan **secret key** (`sk_…`) dari halaman yang sama.
-   API key Reseller (`sekalipay.com` → Settings → API) tidak berlaku di gateway
-   merchant; bila dipakai, tes koneksi gagal dengan `INVALID_API_KEY`.
-3. Atur **Callback URL** ke `https://domain-anda/webhook/pay/sekalipay` dan
-   **Return URL** ke halaman di domain yang terdaftar di SekaliPay. Kedua URL
-   juga bisa diisi dari dashboard SekaliPay.
-4. Tekan **🧪 Tes Koneksi API**, lalu **➕ Aktifkan Metode Pembayaran**.
-5. Aktifkan webhook pembayaran: `PAY_WEBHOOK_ENABLED=1`, port 8445 dipetakan,
-   dan HTTPS (lihat bagian 12.2 panduan Pterodactyl).
-
-Catatan:
-
-- Bot membuat `merchant_ref_id` unik per percobaan dan menyimpannya di tabel
-  `sekalipay_orders`. Webhook mencocokkan pesanan dari nilai itu, bukan dari
-  nomor invoice SekaliPay.
-- Signature webhook: HMAC-SHA256 body mentah dengan secret key, dibandingkan
-  dengan header `X-Signature`. Secret key diambil dari menu SekaliPay, jadi
-  `PAY_WEBHOOK_SECRETS` dan `SEKALIPAY_WEBHOOK_SECRET` tidak perlu diisi untuk
-  gateway ini.
-- Secret key wajib untuk membuat tagihan (`POST /api/v1/gateway/payment`),
-  karena POST harus ditandatangani. Tes koneksi memakai `GET`, jadi tes bisa
-  lolos hanya dengan API key; tagihan tetap butuh secret key.
-- Nominal tagihan = total belanja. Biaya layanan mengikuti setelan dashboard
-  SekaliPay (`customer` atau `merchant`). Nominal webhook yang berbeda dari
-  tagihan tidak dilunasi otomatis; admin diberi tahu.
-- Job `sekalipay_sync` memeriksa status tiap 20 detik, jadi pembayaran tetap
-  terdeteksi bila webhook belum sampai.
-- Email dan telepon pembeli diwajibkan API SekaliPay. Bot tidak menyimpannya,
-  jadi nilainya diambil dari `SEKALIPAY_CUSTOMER_EMAIL` dan
-  `SEKALIPAY_CUSTOMER_PHONE` (bisa diisi di tab Startup).
-- Event webhook tercatat di tabel `pay_webhooks` dan bisa dilihat dengan
-  **/webhooklog**.
+Modul `services/sekalipay_pay.py`, `services/sekalipay_flow.py`, dan webhook
+`/webhook/pay/sekalipay` masih ada agar pesanan lama yang memakai metode ini
+tetap bisa lunas. Tidak ada tombol admin baru untuk mengaturnya.
 
 ### Katalog SekaliPay Reseller (opsional)
 
@@ -692,7 +662,8 @@ Alur:
    menyaring varian tanpa mengubah nama, SKU, atau harga dari API. Tombol
    **Cek ID** muncul hanya bila `validation.available` bernilai true.
 3. Bot membuat invoice lokal. Pembeli memilih metode: QRIS otomatis
-   (SEKALIPAY merchant, ZANNPAY, TOKOSHOPP) atau transfer bank manual.
+   (gateway otomatis yang aktif: ZANNPAY atau TOKOSHOPP) atau transfer bank
+   manual.
 4. Saat QRIS lunas (webhook atau job 20 detik), bot menandai pesanan lunas dan
    langsung memanggil `POST /v1/trx` memakai `ref_id` tetap
    (`PENELSSMSTORE-SKP-...`). Untuk transfer manual, admin menekan

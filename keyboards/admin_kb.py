@@ -586,7 +586,6 @@ def payment_methods_list(
     )
     rows.append([btn("💠 ZANNPAY", "adm:znp", style="success")])
     rows.append([btn("🛍️ TOKOSHOPP", "adm:tks", style="primary")])
-    rows.append([btn("💳 SEKALIPAY", "adm:skp", style="primary")])
     rows.append([btn("⬅️ Admin", "adm:home", style="primary")])
     return kb(rows)
 
@@ -625,7 +624,6 @@ def gateway_menu() -> InlineKeyboardMarkup:
         [
             [btn("💠 ZANNPAY", "adm:znp", style="success")],
             [btn("🛍️ TOKOSHOPP", "adm:tks", style="primary")],
-            [btn("💳 SEKALIPAY", "adm:skp", style="success")],
             [btn("🛒 SEKALIPAY RESELLER", "adm:skpc", style="success")],
             [btn("⬅️ Pengaturan", "adm:set", style="primary")],
         ]
@@ -667,28 +665,6 @@ def zannpay_menu(configured: bool = False) -> InlineKeyboardMarkup:
     if not configured:
         rows.insert(
             0, [btn("📖 Cara Mendapatkan Kredensial", "adm:znp:cara", style="primary")]
-        )
-    rows.append([btn("⬅️ Payment Gateway", "adm:pk", style="primary")])
-    return kb(rows)
-
-
-def sekalipay_menu(configured: bool = False) -> InlineKeyboardMarkup:
-    """Pengaturan gateway SekaliPay (API key, secret, tes, aktifkan)."""
-
-    rows: "list[list[InlineKeyboardButton]]" = [
-        [btn("🔑 Simpan / Perbarui API Key", "adm:skp:key", style="primary")],
-        [btn("🔒 Simpan / Perbarui Secret Key", "adm:skp:secret", style="primary")],
-        [btn("💳 Kode Metode (QRIS)", "adm:skp:code", style="primary")],
-        [btn("🧪 Tes Koneksi API", "adm:skp:test", style="success")],
-        [btn("🔗 Atur Callback & Return URL", "adm:skp:url", style="primary")],
-    ]
-    if configured:
-        rows.append(
-            [btn("➕ Aktifkan Metode Pembayaran", "adm:skp:add", style="success")]
-        )
-    if not configured:
-        rows.insert(
-            0, [btn("📖 Cara Mendapatkan Kredensial", "adm:skp:cara", style="primary")]
         )
     rows.append([btn("⬅️ Payment Gateway", "adm:pk", style="primary")])
     return kb(rows)
@@ -865,7 +841,6 @@ def settings_menu() -> InlineKeyboardMarkup:
             [btn("⚙️ Pengaturan Payment Gateway", "adm:pk", style="primary")],
             [btn("💠 Pengaturan ZANNPAY", "adm:znp", style="primary")],
             [btn("🛍️ Pengaturan TOKOSHOPP", "adm:tks", style="primary")],
-            [btn("💳 Pengaturan SEKALIPAY", "adm:skp", style="primary")],
             [btn("🏦 Rekening Transfer", "adm:mut", style="primary")],
             [
                 btn(
