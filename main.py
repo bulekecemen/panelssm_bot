@@ -37,6 +37,7 @@ from config import (
 from admin import admin_entry, cb_admin
 from database import open_database
 from handlers import (
+    addsaldo as addsaldo_handlers,
     common,
     deposit as deposit_handlers,
     nokos as nokos_handlers,
@@ -57,6 +58,7 @@ COMMANDS = [
     BotCommand("search", "Cari layanan"),
     BotCommand("nokos", "Nokos / nomor virtual"),
     BotCommand("panduan", "Panduan pembelian"),
+    BotCommand("addsaldo", "Tambah saldo pengguna (admin)"),
     BotCommand("id", "Lihat Telegram ID saya"),
     BotCommand("cancel", "Batalkan proses berjalan"),
 ]
@@ -159,6 +161,9 @@ def register_handlers(application: Application) -> None:
     application.add_handler(CommandHandler("search", user_handlers.search_command))
     application.add_handler(CommandHandler("nokos", nokos_handlers.nokos_command))
     application.add_handler(CommandHandler("admin", admin_entry))
+    application.add_handler(
+        CommandHandler("addsaldo", addsaldo_handlers.addsaldo_command)
+    )
     application.add_handler(CommandHandler("id", common.id_command))
     application.add_handler(CommandHandler("webhooklog", common.webhooklog_command))
     application.add_handler(CommandHandler("cancel", common.cancel))
@@ -192,6 +197,12 @@ def register_handlers(application: Application) -> None:
         CallbackQueryHandler(
             helpers.serialized_callback(deposit_handlers.cb_deposit),
             pattern=r"^dep:",
+        )
+    )
+    application.add_handler(
+        CallbackQueryHandler(
+            helpers.serialized_callback(addsaldo_handlers.cb_addsaldo),
+            pattern=r"^asl:",
         )
     )
     application.add_handler(

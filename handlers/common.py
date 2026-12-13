@@ -14,6 +14,7 @@ from telegram.ext import ApplicationHandlerStop, ContextTypes
 from admin import handle_admin_photo, handle_admin_text
 from config import INBOUND_RATE_LIMIT_PER_MINUTE, SESSION_PERSIST_ENABLED, is_admin
 from handlers import (
+    addsaldo as addsaldo_handlers,
     deposit as deposit_handlers,
     nokos as nokos_handlers,
     skp as skp_handlers,
@@ -104,6 +105,9 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if state == "dep_amount":
         if await deposit_handlers.handle_amount_text(update, context):
             return
+    if state in addsaldo_handlers.STEPS:
+        if await addsaldo_handlers.handle_text(update, context):
+            return
     if state == "await_search":
         await user_handlers.handle_search_text(update, context)
     elif state == "await_link":
@@ -175,6 +179,7 @@ async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "dep_amount",
         "payment_method_id",
         "skp_draft",
+        "addsaldo_draft",
     ):
         context.user_data.pop(key, None)
     kb = admin_kb.back_admin() if user and is_admin(user.id) else menus.main_menu()

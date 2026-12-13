@@ -48,6 +48,7 @@ def admin_home() -> InlineKeyboardMarkup:
                         [btn("🏦 Rekening Transfer", "adm:mut", style="primary"),
                 btn("👥 Kelola Pengguna", "adm:users:0", style="primary"),
             ],
+            [btn("➕ Tambah Saldo User", "adm:addsaldo", style="success")],
             [btn("⚙️ Pengaturan Payment Gateway", "adm:pk", style="primary")],
             [btn("💳 Metode Pembayaran (QRIS/Bank/E-Wallet)", "adm:pm", style="primary")],
             [

@@ -1933,6 +1933,18 @@ async def _route(
     db = get_db(context)
     uid = int(update.effective_user.id)
 
+    if section == "addsaldo":
+        context.user_data.pop("addsaldo_draft", None)
+        context.user_data["state"] = "addsaldo_target"
+        await helpers.render(
+            update.callback_query,
+            "➕ <b>Tambah Saldo User</b>\n\n"
+            "Kirim username atau ID pengguna.\n"
+            "Contoh: <code>@budi123</code> atau <code>123456789</code>",
+            admin_kb.back_admin("adm:home", "❌ Batal"),
+        )
+        return
+
     if section == "nks":
         from admin import nokos_panel
 
