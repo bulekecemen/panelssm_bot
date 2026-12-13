@@ -247,7 +247,15 @@ def _iter_catalog(payload: Any) -> "tuple[list[dict], list[dict], list[dict]]":
     """Baca struktur kategori → produk → varian ATAU daftar item datar."""
 
     if isinstance(payload, dict):
-        payload = payload.get("data") or payload.get("items") or []
+        for key in ("data", "items", "categories", "products", "results"):
+            if key in payload and payload.get(key) is not None:
+                payload = payload.get(key)
+                break
+    if isinstance(payload, dict):
+        for key in ("data", "items", "categories", "products", "results"):
+            if key in payload and payload.get(key) is not None:
+                payload = payload.get(key)
+                break
     if not isinstance(payload, list):
         return [], [], []
 
@@ -310,7 +318,13 @@ def _iter_catalog(payload: Any) -> "tuple[list[dict], list[dict], list[dict]]":
         price = _int(item.get("price") or item.get("sell_price") or 0)
         if price <= 0:
             return
-        status = clean_text(item.get("status") or "active", 20).lower()
+        raw_status = clean_text(item.get("status") or "active", 20).lower()
+        if raw_status in {"active", "available", "ready", "in_stock", "instock", "1", "true", "on", ""}:
+            status = "active"
+        elif raw_status in {"inactive", "disabled", "out_of_stock", "out of stock", "sold_out", "0", "false", "off"}:
+            status = "inactive"
+        else:
+            status = raw_status
         stock = _int(item.get("stock"), -1)
         variants[variant_id] = {
             "api_id": variant_id,
