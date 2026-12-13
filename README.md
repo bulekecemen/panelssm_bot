@@ -1857,7 +1857,9 @@ tidak pernah dikirim ke chat.
 4. Owner: Admin → **🤖 Userbot** → **👤 ID Owner**, lalu kirim Telegram ID
    owner. ID owner langsung mendapat akses admin penuh dan userbot tanpa
    restart. ID harus admin `ADMIN_IDS` atau akun yang pernah `/start` ke bot,
-   jadi salah ketik ditolak. Kirim `0` untuk kembali ke `.env`.
+   jadi salah ketik ditolak. Bot lalu menampilkan **nama dan username** akun
+   tujuan beserta tombol konfirmasi; baru setelah **✅ Ya, Simpan Owner**
+   ditekan, owner berubah. Kirim `0` untuk kembali ke `.env`.
    Bila owner terlanjur salah: admin `ADMIN_IDS` mengirim **/resetowner**, atau
    owner menekan **♻️ Reset ID Owner** di layar Userbot.
 5. `USERBOT_OWNER_ID` di `.env` hanya cadangan bila menu belum diisi.

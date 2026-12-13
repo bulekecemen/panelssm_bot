@@ -149,6 +149,18 @@ def receipt_backfill(count: int, confirm: bool = True) -> InlineKeyboardMarkup:
     return kb(rows)
 
 
+def confirm_owner(confirm: str, reset: bool = False) -> InlineKeyboardMarkup:
+    """Konfirmasi sebelum ID owner disimpan."""
+
+    label = "♻️ Ya, Reset ke .env" if reset else "✅ Ya, Simpan Owner"
+    return kb(
+        [
+            [btn(label, confirm, style="success")],
+            [btn("❌ Batal", "adm:ub", style="primary")],
+        ]
+    )
+
+
 def confirm_delete(back: str, confirm: str) -> InlineKeyboardMarkup:
     return kb(
         [

@@ -113,9 +113,22 @@ async def main():
     ok, _ = await userbot.set_owner(db, 111, "555000111")
     check("ID owner tak dikenal ditolak", not ok)
     await db.execute(
-        "INSERT INTO users(telegram_id, created_at) VALUES(?, ?)",
-        (987654321, utc_iso()),
+        "INSERT INTO users(telegram_id, full_name, username, created_at) "
+        "VALUES(?, ?, ?, ?)",
+        (987654321, "Budi Tes", "budi_tes", utc_iso()),
     )
+    candidate, error = await userbot.owner_candidate(db, "987654321")
+    check(
+        "kandidat owner menampilkan nama & username",
+        candidate is not None
+        and candidate["full_name"] == "Budi Tes"
+        and candidate["username"] == "budi_tes",
+    )
+    check("kandidat owner siap dikonfirmasi", not error)
+    candidate, error = await userbot.owner_candidate(db, "555000111")
+    check("kandidat owner tak dikenal ditolak", candidate is None and bool(error))
+    candidate, _ = await userbot.owner_candidate(db, "0")
+    check("kandidat reset bernilai 0", candidate is not None and candidate["id"] == 0)
     ok, _ = await userbot.set_owner(db, 111, "987654321")
     check("ID owner tersimpan dari bot", ok)
     check("ID owner langsung berlaku", effective_owner() == 987654321)

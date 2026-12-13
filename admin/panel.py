@@ -2194,6 +2194,24 @@ async def _route_userbot(
         )
         return
 
+    if action == "ownerset":
+        value = args[1] if len(args) >= 2 else ""
+        candidate, error = await userbot_service.owner_candidate(db, value)
+        if candidate is None:
+            await helpers.render(
+                update.callback_query,
+                f"❌ {esc(error)}",
+                admin_kb.back_admin("adm:ub", "⬅️ Userbot"),
+            )
+            return
+        ok, message = await userbot_service.set_owner(db, uid, str(candidate["id"]))
+        await helpers.render(
+            update.callback_query,
+            ("✅ " if ok else "❌ ") + esc(message),
+            admin_kb.back_admin("adm:ub", "⬅️ Userbot"),
+        )
+        return
+
     if action == "ownerreset":
         if len(args) >= 2 and args[1] == "yes":
             ok, message = await userbot_service.reset_owner(db, uid)
@@ -3598,16 +3616,36 @@ async def _userbot_input(
         return
 
     if kind == "ub_owner":
-        ok, message = await userbot_service.set_owner(db, uid, text)
+        candidate, error = await userbot_service.owner_candidate(db, text)
         context.user_data.pop("admin_input", None)
         context.user_data.pop("state", None)
-        if not ok:
-            await _reply(update, f"❌ {esc(message)}", back)
+        if candidate is None:
+            await _reply(update, f"❌ {esc(error)}", back)
             return
+        owner_value = int(candidate["id"])
+        if not owner_value:
+            await _reply(
+                update,
+                "♻️ <b>Konfirmasi Reset Owner</b>\n\n"
+                "ID owner akan dikembalikan ke nilai .env / admin pertama.",
+                admin_kb.confirm_owner("adm:ub:ownerset:0", reset=True),
+            )
+            return
+        name = esc(candidate["full_name"] or "-")
+        username = (
+            "@" + esc(candidate["username"])
+            if candidate["username"]
+            else "-"
+        )
         await _reply(
             update,
-            f"✅ {esc(message)}",
-            admin_kb.back_admin("adm:ub", "⬅️ Userbot"),
+            "👤 <b>Konfirmasi Owner</b>\n\n"
+            f"ID: <code>{owner_value}</code>\n"
+            f"Nama: <b>{name}</b>\n"
+            f"Username: {username}\n\n"
+            "Periksa lagi. Setelah disimpan, akun ini menjadi owner dan "
+            "mendapat semua hak admin.",
+            admin_kb.confirm_owner(f"adm:ub:ownerset:{owner_value}"),
         )
         return
 

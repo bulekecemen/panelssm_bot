@@ -148,6 +148,39 @@ async def reset_owner(db, actor_id: int) -> "tuple[bool, str]":
     return True, "ID owner direset. Owner kembali ke nilai .env / admin pertama."
 
 
+async def owner_candidate(
+    db, value: str
+) -> "tuple[dict[str, Any] | None, str]":
+    """Cek calon owner dan kembalikan nama/username untuk konfirmasi.
+
+    Hasil ``(data, "")`` bila ID sah; ``id`` 0 berarti reset ke `.env`.
+    Hasil ``(None, pesan)`` bila ID tidak sah atau tidak dikenal.
+    """
+
+    text = "".join(ch for ch in str(value or "") if ch.isdigit())
+    if text == "0":
+        return {"id": 0, "full_name": "", "username": ""}, ""
+    if not text or len(text) < 5 or len(text) > 20:
+        return None, "ID owner harus angka Telegram ID, 5-20 digit."
+    owner = int(text)
+    row = await db.fetchone(
+        "SELECT full_name, username FROM users WHERE telegram_id = ?", (owner,)
+    )
+    if row is not None:
+        return {
+            "id": owner,
+            "full_name": str(row.get("full_name") or ""),
+            "username": str(row.get("username") or ""),
+        }, ""
+    if owner in ADMIN_IDS:
+        return {"id": owner, "full_name": "Admin .env", "username": ""}, ""
+    return None, (
+        f"ID {owner} belum pernah memakai bot, jadi mungkin salah ketik. "
+        "Minta akun itu kirim /start dulu, lalu ulangi. "
+        "Ketik 0 untuk kembali ke owner .env."
+    )
+
+
 async def set_owner(db, actor_id: int, value: str) -> "tuple[bool, str]":
     """Simpan ID owner baru dari menu bot. ``0`` = kembali ke .env."""
 
@@ -637,6 +670,7 @@ __all__ = [
     "cancel_login",
     "get_owner_id",
     "get_saved_owner",
+    "owner_candidate",
     "load_owner",
     "reset_owner",
     "set_owner",
