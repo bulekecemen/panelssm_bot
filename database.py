@@ -24,6 +24,7 @@ from config import (
     DB_PATH,
     DEFAULT_MARKUP_FIXED,
     DEFAULT_MARKUP_PERCENT,
+    DEFAULT_SKP_MARKUP_PERCENT,
     PAYMENT_EXPIRE_MINUTES,
     STATUS_SYNC_INTERVAL,
     UNIQUE_CODE_MAX,
@@ -766,7 +767,8 @@ DEFAULT_SETTINGS = {
     "markup_percent": DEFAULT_MARKUP_PERCENT,
     "markup_fixed": DEFAULT_MARKUP_FIXED,
     # Markup katalog SekaliPay Reseller (harga modal -> harga jual).
-    "skp_markup_percent": DEFAULT_MARKUP_PERCENT,
+    # Bawaan 0 agar harga jual sama dengan harga API reseller.
+    "skp_markup_percent": DEFAULT_SKP_MARKUP_PERCENT,
     "skp_markup_fixed": DEFAULT_MARKUP_FIXED,
     "status_sync_interval": STATUS_SYNC_INTERVAL,
     # Pesan sementara (konfirmasi/instruksi) dihapus otomatis setelah N detik.
@@ -1114,6 +1116,31 @@ class Database:
                     "Migrasi database: %s order lama tanpa kode unik ditandai "
                     "manual_review.",
                     changed.rowcount,
+                )
+
+        # Harga katalog SekaliPay harus sama dengan harga API reseller. Versi
+        # lama mewarisi markup katalog umum (20%), sehingga semua harga tampil
+        # lebih tinggi dari dokumentasi API. Reset sekali bila masih bawaan.
+        cursor = await self.conn.execute(
+            "SELECT value FROM settings WHERE key = 'skp_price_sync_v1'"
+        )
+        marker = await cursor.fetchone()
+        await cursor.close()
+        if marker is None:
+            reset = await self.conn.execute(
+                "UPDATE settings SET value = '0' WHERE key = 'skp_markup_percent' "
+                "AND TRIM(value) IN ('20', '20.0', '20,0')"
+            )
+            await self.conn.execute(
+                "INSERT INTO settings(key, value) VALUES('skp_price_sync_v1', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (utc_iso(),),
+            )
+            await self.conn.commit()
+            if reset.rowcount:
+                logger.info(
+                    "Migrasi database: markup SKP lama 20%% direset ke 0%% "
+                    "agar harga sama dengan API reseller."
                 )
 
     async def _seed_settings(self) -> None:

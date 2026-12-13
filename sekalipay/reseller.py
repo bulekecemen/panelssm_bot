@@ -143,11 +143,12 @@ class SekalipayResellerClient:
 
     # --------------------------------------------------------------- katalog
     def items(self, updated_since: str = "", per_page: str = "all") -> Any:
+        """Response utuh (``data`` + ``server_time``) untuk sinkronisasi delta."""
+
         params: "dict[str, Any]" = {"per_page": per_page}
         if updated_since:
             params["updated_since"] = updated_since
-        data = self.request("GET", "/v1/item", params)
-        return data.get("data") if "data" in data else data
+        return self.request("GET", "/v1/item", params)
 
     def item(
         self, item_id: Any, quantity: "int | None" = None, provider_qty: "int | None" = None

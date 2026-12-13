@@ -23,6 +23,7 @@ import logging
 import re
 import secrets
 from datetime import timedelta
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any, Mapping
 
 from config import SEKALIPAY_RESELLER_API_KEY, SEKALIPAY_RESELLER_BASE_URL
@@ -260,11 +261,49 @@ def _json_dump(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def _int(value: Any, default: int = 0) -> int:
-    try:
-        return int(float(str(value).replace(".", "").replace(",", ".")))
-    except (TypeError, ValueError):
+def parse_amount(value: Any, default: int = 0) -> int:
+    """Baca nominal rupiah dari API: int, float, atau teks berformat.
+
+    Harga API adalah integer, tetapi response bisa memuat float (``6000.0``)
+    atau teks bertitik ribuan. Konversi mentah membuat ``6000.0`` menjadi
+    ``60000``, jadi pemisah ribuan dan desimal dibaca lebih dulu.
+    """
+
+    if value is None or isinstance(value, bool):
         return default
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if value != value or value in (float("inf"), float("-inf")):
+            return default
+        return int(Decimal(str(value)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    text = re.sub(r"[^0-9,.\-]", "", str(value).strip())
+    if not text or not re.search(r"\d", text):
+        return default
+    negative = text.startswith("-")
+    text = text.lstrip("-")
+    if "," in text and "." in text:
+        if text.rfind(",") > text.rfind("."):
+            text = text.replace(".", "").replace(",", ".")
+        else:
+            text = text.replace(",", "")
+    elif "," in text:
+        head, _, tail = text.rpartition(",")
+        text = head.replace(",", "") + ("." + tail if len(tail) in (1, 2) else tail)
+    elif "." in text:
+        parts = text.split(".")
+        # Titik yang selalu mengapit 3 digit adalah pemisah ribuan (6.000).
+        if len(parts) > 1 and all(len(part) == 3 for part in parts[1:]):
+            text = "".join(parts)
+    try:
+        amount = int(Decimal(text).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    except (InvalidOperation, ValueError):
+        return default
+    return -amount if negative else amount
+
+
+def _int(value: Any, default: int = 0) -> int:
+    return parse_amount(value, default)
 
 
 # ------------------------------------------------------------------ kredensial
@@ -601,6 +640,11 @@ async def sync_catalog(db: Database, full: bool = False) -> "dict[str, Any]":
         payload = await asyncio.to_thread(client.items, cursor)
     finally:
         client.close()
+    # API meminta nilai ``server_time`` dikirim balik sebagai ``updated_since``.
+    # Jam server bot yang berbeda bisa membuat perubahan harga terlewat.
+    server_time = ""
+    if isinstance(payload, dict):
+        server_time = clean_text(payload.get("server_time"), 60)
 
     categories, products, variants = _iter_catalog(payload)
     if not variants and not full:
@@ -697,7 +741,7 @@ async def sync_catalog(db: Database, full: bool = False) -> "dict[str, Any]":
                 ),
             )
 
-    await db.set_setting("skp_cursor", stamp)
+    await db.set_setting("skp_cursor", server_time or stamp)
     await db.set_setting("skp_synced_at", now)
     return {
         "categories": len(categories),
@@ -1763,6 +1807,7 @@ __all__ = [
     "filter_label",
     "group_info",
     "group_variants",
+    "parse_amount",
     "process_badge",
     "stock_text",
     "error_message",

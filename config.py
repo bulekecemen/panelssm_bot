@@ -172,6 +172,11 @@ RECEIPT_DIR: Path = _resolve_path(os.getenv("RECEIPT_DIR"), "receipts")
 HTTP_TIMEOUT: float = _env_float("HTTP_TIMEOUT", 30.0)
 DEFAULT_MARKUP_PERCENT: str = _clean(os.getenv("DEFAULT_MARKUP_PERCENT"), "20")
 DEFAULT_MARKUP_FIXED: str = _clean(os.getenv("DEFAULT_MARKUP_FIXED"), "0")
+# Markup awal katalog SekaliPay Reseller. 0 = harga jual sama dengan harga
+# reseller di dokumentasi API. Jangan ikut markup katalog SMM lama (20%).
+DEFAULT_SKP_MARKUP_PERCENT: str = _clean(
+    os.getenv("DEFAULT_SKP_MARKUP_PERCENT"), "0"
+)
 # Banner menu utama: URL https, file_id Telegram, atau path file lokal.
 # Kosong = otomatis memakai assets/banner.jpg bila file-nya ada.
 MENU_BANNER: str = _clean(os.getenv("MENU_BANNER"))

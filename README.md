@@ -697,6 +697,9 @@ Catatan:
   `GET /v1/trx/{ref_id}`.
 - Harga modal tidak pernah ditampilkan ke pembeli. Markup kategori mengalahkan
   markup global; snapshot modal/harga jual disimpan di `skp_orders`.
+- Harga katalog dibaca apa adanya dari `price` API reseller. Markup bawaan SKP
+  adalah **0%**, jadi harga jual sama dengan dokumentasi API sampai admin
+  mengubahnya di **SEKALIPAY RESELLER → 💲 Markup Harga**.
 - Autentikasi pembayaran **hanya** header `X-APIKEY`. Tidak ada secret key,
   `X-Signature`, `X-Timestamp`, atau HMAC. API key gateway merchant
   (`mk_...`) tidak dipakai lagi; key reseller yang sama dipakai untuk katalog,

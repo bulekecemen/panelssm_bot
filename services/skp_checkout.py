@@ -43,10 +43,9 @@ _channel_cache: "tuple[float, str, list[dict[str, Any]]]" = (0.0, "", [])
 
 
 def _int(value: Any, default: int = 0) -> int:
-    try:
-        return int(float(str(value).replace(".", "").replace(",", ".")))
-    except (TypeError, ValueError):
-        return default
+    """Nominal channel/tagihan dengan pembaca angka yang sama seperti katalog."""
+
+    return skp.parse_amount(value, default)
 
 
 async def channels(
