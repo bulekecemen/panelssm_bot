@@ -110,13 +110,22 @@ async def main():
     original_owner = effective_owner()
     ok, _ = await userbot.set_owner(db, 111, "12")
     check("ID owner tidak valid ditolak", not ok)
+    ok, _ = await userbot.set_owner(db, 111, "555000111")
+    check("ID owner tak dikenal ditolak", not ok)
+    await db.execute(
+        "INSERT INTO users(telegram_id, created_at) VALUES(?, ?)",
+        (987654321, utc_iso()),
+    )
     ok, _ = await userbot.set_owner(db, 111, "987654321")
     check("ID owner tersimpan dari bot", ok)
     check("ID owner langsung berlaku", effective_owner() == 987654321)
     check("owner baru dapat akses admin", is_admin(987654321) and is_owner(987654321))
     check("status menampilkan owner", (await userbot.status(db))["owner"] == 987654321)
-    ok, _ = await userbot.set_owner(db, 111, "0")
+    check("owner tersimpan terbaca", await userbot.get_saved_owner(db) == 987654321)
+    ok, _ = await userbot.reset_owner(db, 111)
     check("ID owner dapat direset", ok and effective_owner() == original_owner)
+    ok, _ = await userbot.reset_owner(db, 111)
+    check("reset kedua ditolak", not ok)
     check("owner reset bukan admin lagi", not is_admin(987654321))
 
     sealed = secretbox.seal("session-rahasia-123")

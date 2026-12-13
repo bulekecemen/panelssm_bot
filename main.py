@@ -180,6 +180,9 @@ def register_handlers(application: Application) -> None:
     )
     application.add_handler(CommandHandler("id", common.id_command))
     application.add_handler(CommandHandler("webhooklog", common.webhooklog_command))
+    application.add_handler(
+        CommandHandler("resetowner", common.resetowner_command)
+    )
     application.add_handler(CommandHandler("cancel", common.cancel))
     # Setiap router callback dibungkus kunci proses per chat: tombol yang
     # ditekan beruntun tidak dijalankan bersamaan atau dua kali.

@@ -227,6 +227,28 @@ _WEBHOOK_STATE = {
 }
 
 
+async def resetowner_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Pulihkan owner ke .env bila ID owner di database salah ketik (khusus admin)."""
+
+    user = update.effective_user
+    if not is_admin(user.id if user else None):
+        await unknown_command(update, context)
+        return
+    db = context.application.bot_data.get("db")
+    if db is None or update.message is None:
+        return
+    from services import userbot as userbot_service
+
+    if not await userbot_service.get_saved_owner(db):
+        await update.message.reply_text(
+            "ℹ️ ID owner di database belum diatur. Owner memakai nilai .env / "
+            "admin pertama."
+        )
+        return
+    ok, message = await userbot_service.reset_owner(db, int(user.id))
+    await update.message.reply_text(("✅ " if ok else "❌ ") + message)
+
+
 async def webhooklog_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Tampilkan 10 event webhook pembayaran terakhir (khusus admin)."""
 

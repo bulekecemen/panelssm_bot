@@ -19,6 +19,7 @@ import time
 from typing import Any, Mapping
 
 from config import (
+    ADMIN_IDS,
     USERBOT_API_HASH,
     USERBOT_API_ID,
     USERBOT_OWNER_ID,
@@ -123,18 +124,50 @@ async def load_owner(db) -> int:
     return value
 
 
+async def get_saved_owner(db) -> int:
+    """ID owner yang tersimpan di database (0 bila belum diatur)."""
+
+    try:
+        raw = str(await db.get_setting(OWNER_SETTING, "") or "").strip()
+    except Exception:  # noqa: BLE001 - anggap belum diatur
+        return 0
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return 0
+
+
+async def reset_owner(db, actor_id: int) -> "tuple[bool, str]":
+    """Hapus ID owner dari database; owner kembali ke .env / admin pertama."""
+
+    if not await get_saved_owner(db):
+        return False, "ID owner di database belum diatur. Tidak ada yang perlu direset."
+    await db.execute("DELETE FROM settings WHERE key = ?", (OWNER_SETTING,))
+    _set_runtime_owner(0)
+    await db.audit(int(actor_id), "userbot_owner_id", "reset")
+    return True, "ID owner direset. Owner kembali ke nilai .env / admin pertama."
+
+
 async def set_owner(db, actor_id: int, value: str) -> "tuple[bool, str]":
     """Simpan ID owner baru dari menu bot. ``0`` = kembali ke .env."""
 
     text = "".join(ch for ch in str(value or "") if ch.isdigit())
     if text == "0":
-        await db.execute("DELETE FROM settings WHERE key = ?", (OWNER_SETTING,))
-        _set_runtime_owner(0)
-        await db.audit(int(actor_id), "userbot_owner_id", "reset")
-        return True, "ID owner dikembalikan ke nilai .env / admin pertama."
+        return await reset_owner(db, actor_id)
     if not text or len(text) < 5 or len(text) > 20:
         return False, "ID owner harus angka Telegram ID, 5-20 digit."
     owner = int(text)
+    # Cegah salah ketik mengunci semua admin: ID harus dikenal bot dulu.
+    if owner not in ADMIN_IDS:
+        row = await db.fetchone(
+            "SELECT 1 AS ada FROM users WHERE telegram_id = ?", (owner,)
+        )
+        if row is None:
+            return False, (
+                f"ID {owner} belum pernah memakai bot, jadi mungkin salah ketik. "
+                "Minta akun itu kirim /start dulu, lalu ulangi. "
+                "Ketik 0 untuk kembali ke owner .env."
+            )
     await db.set_setting(OWNER_SETTING, str(owner))
     _set_runtime_owner(owner)
     await db.audit(int(actor_id), "userbot_owner_id", str(owner))
@@ -603,7 +636,9 @@ __all__ = [
     "OWNER_SETTING",
     "cancel_login",
     "get_owner_id",
+    "get_saved_owner",
     "load_owner",
+    "reset_owner",
     "set_owner",
     "configured",
     "get_credentials",

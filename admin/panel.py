@@ -16,7 +16,7 @@ from telegram import Update
 from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
-from config import ADMIN_IDS, BACKUP_DIR, is_admin, is_owner
+from config import ADMIN_IDS, BACKUP_DIR, is_admin, is_owner, owner_id
 from database import Database
 from keyboards import admin_kb
 from services import (
@@ -2150,7 +2150,8 @@ async def _show_userbot(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     lines.append("\nSession disimpan terenkripsi dan tidak pernah dikirim ke chat.")
 
     active = status == userbot_service.STATUS_ACTIVE
-    menu = admin_kb.userbot_menu(active, notify_on)
+    custom_owner = bool(await userbot_service.get_saved_owner(db))
+    menu = admin_kb.userbot_menu(active, notify_on, custom_owner)
     if update.callback_query:
         await helpers.render(update.callback_query, "\n".join(lines), menu)
     else:
@@ -2190,6 +2191,26 @@ async def _route_userbot(
             "Data hanya disimpan di database bot. API Hash disimpan terenkripsi "
             "dan tidak pernah ditampilkan lagi.",
             admin_kb.back_admin("adm:ub", "❌ Batal"),
+        )
+        return
+
+    if action == "ownerreset":
+        if len(args) >= 2 and args[1] == "yes":
+            ok, message = await userbot_service.reset_owner(db, uid)
+            await helpers.render(
+                update.callback_query,
+                ("✅ " if ok else "❌ ") + esc(message),
+                admin_kb.back_admin("adm:ub", "⬅️ Userbot"),
+            )
+            return
+        saved = await userbot_service.get_saved_owner(db)
+        await helpers.render(
+            update.callback_query,
+            "♻️ <b>Reset ID Owner?</b>\n\n"
+            f"ID owner di database: <code>{saved or '-'}</code>\n"
+            "Owner kembali ke nilai .env / admin pertama.\n"
+            "Gunakan ini bila ID owner salah ketik.",
+            admin_kb.confirm_delete("adm:ub", "adm:ub:ownerreset:yes"),
         )
         return
 
@@ -2395,13 +2416,22 @@ async def _show_roles(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
     db = get_db(context)
     rows = []
-    for admin_id in ADMIN_IDS:
+    admin_ids = [int(x) for x in ADMIN_IDS]
+    # Owner dari menu bot bisa tidak ada di ADMIN_IDS; tetap tampilkan di sini.
+    owner = int(owner_id() or 0)
+    if owner and owner not in admin_ids:
+        admin_ids.append(owner)
+    for admin_id in admin_ids:
         perms = await admins_service.get_perms(db, int(admin_id))
         rows.append(
             {
                 "telegram_id": int(admin_id),
                 "name": await _admin_label(db, admin_id),
-                "summary": admins_service.summary(perms),
+                "summary": (
+                    "👑 Owner — semua hak"
+                    if is_owner(admin_id)
+                    else admins_service.summary(perms)
+                ),
             }
         )
     text = (

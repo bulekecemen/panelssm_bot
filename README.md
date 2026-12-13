@@ -1856,7 +1856,10 @@ tidak pernah dikirim ke chat.
    API Hash disimpan terenkripsi di tabel `settings` dan tidak pernah ditampilkan.
 4. Owner: Admin → **🤖 Userbot** → **👤 ID Owner**, lalu kirim Telegram ID
    owner. ID owner langsung mendapat akses admin penuh dan userbot tanpa
-   restart. Kirim `0` untuk kembali ke `.env` / admin pertama.
+   restart. ID harus admin `ADMIN_IDS` atau akun yang pernah `/start` ke bot,
+   jadi salah ketik ditolak. Kirim `0` untuk kembali ke `.env`.
+   Bila owner terlanjur salah: admin `ADMIN_IDS` mengirim **/resetowner**, atau
+   owner menekan **♻️ Reset ID Owner** di layar Userbot.
 5. `USERBOT_OWNER_ID` di `.env` hanya cadangan bila menu belum diisi.
 6. Jalankan `pip install -r requirements.txt` (memasang `telethon`), lalu restart.
 
