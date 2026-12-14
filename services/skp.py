@@ -76,20 +76,28 @@ CATALOG_GROUPS: "dict[str, dict[str, Any]]" = {
             "linkaja,astra,brizzi,flazz,e-money,tapcash,kartu uang elektronik"
         ),
     },
+    "nokos": {
+        "label": "📱 NOKOS / NOMOR VIRTUAL",
+        "emoji": "📱",
+        "order": 4,
+        "keywords": (
+            "nokos,nomor kosong,nomor virtual,virtual number,otp,verifikasi otp,"
+            "kode otp,otp whatsapp,otp telegram"
+        ),
+    },
     "digital": {
         "label": "📶 TOP UP & DIGITAL SERVICES",
         "emoji": "📶",
-        "order": 4,
+        "order": 5,
         "keywords": (
             "pulsa,paket data,paket,data,kuota,internet,sms,telepon,digital,"
-            "top up,telkomsel,indosat,xl,axis,tri,smartfren,by.u,byu,esim,"
-            "nomor virtual,nokos,nomor kosong"
+            "top up,telkomsel,indosat,xl,axis,tri,smartfren,by.u,byu,esim"
         ),
     },
     "voucher": {
         "label": "🎟️ VOUCHER",
         "emoji": "🎟️",
-        "order": 5,
+        "order": 6,
         "keywords": (
             "voucher,gift card,giftcard,google play,itunes,steam,garena,moonton,"
             "unipin,redeem,kode voucher"
@@ -98,7 +106,7 @@ CATALOG_GROUPS: "dict[str, dict[str, Any]]" = {
     "smm": {
         "label": "📈 SMM",
         "emoji": "📈",
-        "order": 6,
+        "order": 7,
         "keywords": (
             "smm,social media,sosial media,instagram,tiktok,facebook,youtube,"
             "followers,follower,likes,views,saves,story,subscriber,comment,share,"
@@ -108,7 +116,7 @@ CATALOG_GROUPS: "dict[str, dict[str, Any]]" = {
     "tagihan": {
         "label": "🧾 TAGIHAN (PPOB)",
         "emoji": "🧾",
-        "order": 7,
+        "order": 8,
         "keywords": (
             "ppob,tagihan,pascabayar,postpaid,pln,pdam,bpjs,indihome,first media,"
             "biznet,cbn,iconnet,gas pgn,pajak,pbb,air,tv kabel,tv berlangganan,"
@@ -122,7 +130,16 @@ GROUP_ORDER = tuple(
 )
 # Urutan pencocokan kata kunci: yang lebih khusus lebih dulu agar "voucher game"
 # masuk VOUCHER, bukan GAME.
-GROUP_MATCH_ORDER = ("smm", "tagihan", "ewallet", "voucher", "apk", "game", "digital")
+GROUP_MATCH_ORDER = (
+    "smm",
+    "nokos",
+    "tagihan",
+    "ewallet",
+    "voucher",
+    "apk",
+    "game",
+    "digital",
+)
 
 # Chip filter per kelompok: (key, label, kata kunci dipisah koma).
 CATALOG_FILTERS: "dict[str, tuple[tuple[str, str, str], ...]]" = {
@@ -138,6 +155,15 @@ CATALOG_FILTERS: "dict[str, tuple[tuple[str, str, str], ...]]" = {
         ("singapore", "Singapore", "singapore"),
         ("turkey", "Turkey", "turkey"),
     ),
+    "nokos": (
+        ("whatsapp", "WhatsApp", "whatsapp,wa"),
+        ("telegram", "Telegram", "telegram"),
+        ("google", "Google / Gmail", "google,gmail"),
+        ("instagram", "Instagram", "instagram"),
+        ("facebook", "Facebook", "facebook"),
+        ("tiktok", "TikTok", "tiktok"),
+        ("shopee", "Shopee", "shopee"),
+    ),
     "digital": (
         ("sms", "📞 SMS & Telepon", "sms,telepon,phone"),
         ("data", "Paket Data", "paket data,kuota,data"),
@@ -149,6 +175,13 @@ CATALOG_FILTERS: "dict[str, tuple[tuple[str, str, str], ...]]" = {
         ("byu", "By.U", "by.u,byu"),
     ),
     "smm": (
+        ("instagram", "📸 Instagram", "instagram,ig"),
+        ("tiktok", "🎵 TikTok", "tiktok"),
+        ("youtube", "▶️ YouTube", "youtube,yt"),
+        ("facebook", "📘 Facebook", "facebook,fb"),
+        ("telegram", "✈️ Telegram", "telegram"),
+        ("twitter", "🐦 Twitter / X", "twitter,x/twitter,x.com"),
+        ("shopee", "🛍️ Shopee", "shopee"),
         ("followers", "Followers", "followers,follower"),
         ("likes", "Likes", "likes,like"),
         ("saves", "Saves", "saves,save"),
@@ -1180,6 +1213,7 @@ def _cart(order: Mapping[str, Any]) -> "dict[str, Any]":
     process = str(order.get("order_process") or "").lower()
     zone_key = ""
     provider_qty = ""
+    comment_value = ""
     values: "list[str]" = []
     for field in fields:
         key = field["key"]
@@ -1189,6 +1223,8 @@ def _cart(order: Mapping[str, Any]) -> "dict[str, Any]":
             zone_key = key
         elif kind == "provider_qty":
             provider_qty = value
+        elif kind == "comment" and process == "smm" and not comment_value:
+            comment_value = value
         else:
             values.append(value)
     main_value = values[0] if values else ""
@@ -1197,8 +1233,14 @@ def _cart(order: Mapping[str, Any]) -> "dict[str, Any]":
         "quantity": int(order.get("quantity") or 1),
     }
     if process == "smm":
+        # Dokumentasi SMM: note wajib JSON {target, opt_smm[], comment_smm}.
+        # Field tambahan masuk opt_smm; comment_smm hanya untuk layanan komentar.
         cart["note"] = _json_dump(
-            {"target": main_value, "opt_smm": [], "comment_smm": values[1] if len(values) > 1 else ""}
+            {
+                "target": main_value,
+                "opt_smm": [value for value in values[1:] if value],
+                "comment_smm": comment_value,
+            }
         )
     elif provider_qty:
         payload = {"target": main_value, "provider_qty": _int(provider_qty)}

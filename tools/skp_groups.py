@@ -1,4 +1,4 @@
-"""Periksa pemetaan kategori katalog SekaliPay ke 7 kelompok.
+"""Periksa pemetaan kategori katalog SekaliPay ke kelompok katalog.
 
 Jalankan di server (database bot yang sedang dipakai):
 
@@ -72,7 +72,7 @@ def main() -> int:
         for name in unmapped:
             print(f"  - {name}")
         return 2
-    print("\nSemua kategori sudah masuk 7 kelompok.")
+    print(f"\nSemua kategori sudah masuk {len(skp.CATALOG_GROUPS)} kelompok.")
     return 0
 
 

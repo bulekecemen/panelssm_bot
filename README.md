@@ -655,8 +655,9 @@ Alur:
 1. Katalog disinkronkan dari `GET /v1/item?per_page=all` ke tabel
    `skp_categories`, `skp_products`, dan `skp_variants` (upsert per ID API).
 2. Pembeli memilih salah satu kelompok tetap (**🔎 SEMUA**, **🛍️ Aplikasi
-   Premium**, **🎮 Game**, **💳 E-Wallet**, **📶 Top Up & Digital Services**,
-   **🎟️ Voucher**, **📈 SMM**, **🧾 Tagihan (PPOB)**) lalu memilih varian
+   Premium**, **🎮 Game**, **💳 E-Wallet**, **📱 Nokos / Nomor Virtual**,
+   **📶 Top Up & Digital Services**, **🎟️ Voucher**, **📈 SMM**, **🧾 Tagihan
+   (PPOB)**) lalu memilih varian
    langsung dari daftar datar 8 item per halaman. Chip filter (region Game,
    jenis SMM, operator Digital, dan seterusnya) serta tombol **🔎 Cari**
    menyaring varian tanpa mengubah nama, SKU, atau harga dari API. Tombol
@@ -732,7 +733,7 @@ Catatan:
 - Bila respons pertama belum memberi link/QR, invoice tetap pending dengan
   `ref_id` yang sama; jangan buat tagihan baru. Cek Pembayaran akan
   mencocokkan kredit yang masuk.
-- Kategori API dipetakan ke kolom `skp_categories.group_key` (7 kelompok
+- Kategori API dipetakan ke kolom `skp_categories.group_key` (8 kelompok
   tetap). Bila nama kategori tidak dikenal, kelompok ditentukan dari nama
   produknya. Kategori lama tanpa `group_key` diisi otomatis saat menu katalog
   dibuka. Urutan item A–Z dan warna tombol berulang tetap (tidak acak).
@@ -740,6 +741,17 @@ Catatan:
   **🧩 Kelompok Katalog**. Dari terminal server, jalankan
   `PYTHONPATH=. python tools/skp_groups.py`; kategori bertanda LAINNYA perlu
   tambahan kata kunci.
+- Produk **SMM** dipetakan dari kategori API (`order_process: smm`) dan diberi
+  chip platform Instagram, TikTok, YouTube, Facebook, Telegram, Twitter/X,
+  serta Shopee. Pesanan SMM dikirim dengan `note` JSON sesuai dokumentasi:
+  `{"target": ..., "opt_smm": [...], "comment_smm": ...}`. Field tambahan
+  masuk `opt_smm`; isian field komentar masuk `comment_smm`.
+- Kelompok **📱 Nokos / Nomor Virtual** hanya menampilkan produk yang memang
+  dikirim API katalog SekaliPay dan namanya memuat nokos, nomor virtual, atau
+  OTP. Dokumentasi reseller SekaliPay tidak memuat produk nokos tersendiri,
+  jadi bila API tidak mengirimnya kelompok ini tidak berisi produk. Layanan
+  Nokos dengan provider sendiri tetap ada di menu **📱 Nokos** dan tidak
+  berubah.
 - Tagihan pascabayar menjalankan `POST /v1/trx/inquiry` saat pesanan lunas,
   lalu mengirim `inquiry_token` ke `POST /v1/trx`. Bila nominal tagihan dari
   server lebih besar dari yang dibayar, pesanan ditahan (`submit_failed`) dan

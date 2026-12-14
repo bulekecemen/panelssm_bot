@@ -206,7 +206,7 @@ async def route(update: Update, context: ContextTypes.DEFAULT_TYPE, args: "list[
                 "agar kata kunci kelompok ditambah."
             )
         else:
-            lines.append("Semua kategori sudah masuk 7 kelompok.")
+            lines.append(f"Semua kategori sudah masuk {len(skp.CATALOG_GROUPS)} kelompok.")
         await helpers.render(
             query,
             "\n".join(lines)[:3900],
@@ -243,8 +243,9 @@ async def route(update: Update, context: ContextTypes.DEFAULT_TYPE, args: "list[
             query,
             "📂 <b>Kategori & Tombol</b>\n\n"
             "Tekan nama untuk aktif/nonaktif. Tekan ✏️ untuk mengubah teks tombol.\n"
-            "Urutan mengikuti 7 kelompok: Aplikasi Premium, Game, E-Wallet, "
-            "Top Up & Digital Services, Voucher, SMM, Tagihan (PPOB).\n"
+            "Urutan mengikuti 8 kelompok: Aplikasi Premium, Game, E-Wallet, "
+            "Nokos / Nomor Virtual, Top Up & Digital Services, Voucher, SMM, "
+            "Tagihan (PPOB).\n"
             "Lihat pemetaan di tombol 🧩 Kelompok Katalog.",
             admin_kb.kb(buttons),
         )
