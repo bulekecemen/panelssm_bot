@@ -12,7 +12,7 @@ from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
 from keyboards import skp_kb
-from services import animations, notify, skp, skp_checkout, stock_alerts
+from services import animations, nokos as nokos_service, notify, skp, skp_checkout, stock_alerts
 from utils import helpers, i18n
 from utils.helpers import esc, format_rupiah
 
@@ -126,11 +126,16 @@ async def _show_home(query, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
         return
     total = await skp.catalog_total(db)
+    settings = await db.get_settings()
+    # Kelompok Nokos hanya terisi bila API SekaliPay mengirim produk nokos.
+    # Bila tidak, tampilkan pintasan ke layanan Nokos milik bot.
+    has_nokos_group = any(str(row.get("key")) == "nokos" for row in groups)
+    show_nokos = not has_nokos_group and nokos_service.is_enabled(settings)
     await helpers.render(
         query,
         "🛍️ <b>Katalog Produk SekaliPay</b>\n"
         "Silakan pilih kategori produk:",
-        skp_kb.catalog_home(groups, total, lang),
+        skp_kb.catalog_home(groups, total, lang, nokos=show_nokos),
     )
 
 

@@ -571,6 +571,10 @@ def _iter_catalog(payload: Any) -> "tuple[list[dict], list[dict], list[dict]]":
             detected = group_key(prod_name) or group_key(
                 clean_text(item.get("name") or item.get("variant_name") or "", 120)
             )
+            # Dokumentasi API: layanan SMM memakai ``order_process: smm``.
+            if not detected and str(item.get("order_process") or "").lower() == "smm":
+                detected = "smm"
+                prod_name = prod_name or "SMM"
             if detected:
                 label, emoji, order = group_label(prod_name)
                 category["group_key"] = detected
@@ -810,13 +814,14 @@ async def sale_categories(db: Database) -> "list[dict[str, Any]]":
 async def catalog_groups(db: Database) -> "list[dict[str, Any]]":
     """Kelompok katalog tetap beserta jumlah varian aktifnya."""
 
-    # Kategori hasil sinkronisasi versi lama belum punya group_key: isi sekali
-    # dari nama kategori agar tidak semuanya jatuh ke LAINNYA.
-    blanks = await db.fetchall(
-        "SELECT id, name FROM skp_categories "
-        "WHERE group_key IS NULL OR group_key = ''"
+    # Pemetaan kelompok dihitung ulang dari nama kategori/produk setiap kali
+    # katalog dibuka. Baris lama bisa menyimpan kelompok usang (mis. kategori
+    # nokos/SMM yang dulu masuk DIGITAL) dan sinkronisasi delta tidak selalu
+    # mengirim ulang kategorinya, sehingga tanpa ini kelompok baru tidak muncul.
+    rows_cat = await db.fetchall(
+        "SELECT id, name, COALESCE(group_key, '') AS group_key FROM skp_categories"
     )
-    for row in blanks:
+    for row in rows_cat:
         key = group_key(str(row.get("name") or ""))
         if not key:
             # Nama kategori tidak dikenal: pakai nama produknya sebagai petunjuk.
@@ -829,7 +834,7 @@ async def catalog_groups(db: Database) -> "list[dict[str, Any]]":
                 key = group_key(str(entry.get("name") or ""))
                 if key:
                     break
-        if key:
+        if key and key != str(row.get("group_key") or ""):
             await db.execute(
                 "UPDATE skp_categories SET group_key = ? WHERE id = ?",
                 (key, int(row["id"])),

@@ -200,6 +200,18 @@ async def route(update: Update, context: ContextTypes.DEFAULT_TYPE, args: "list[
                     f"({int(row.get('total') or 0)})"
                 )
         lines.append("")
+        present = {
+            str(row["key"]): int(row["total"] or 0) for row in await skp.catalog_groups(db)
+        }
+        lines.append("<b>Status kelompok:</b>")
+        for key in skp.GROUP_ORDER:
+            info = skp.group_info(key)
+            if not info:
+                continue
+            total = present.get(key, 0)
+            mark = "✅" if total else "⭕"
+            lines.append(f"{mark} {esc(info['label'])}: {total} varian")
+        lines.append("")
         if unmapped:
             lines.append(
                 f"{unmapped} kategori belum terpetakan. Kirim daftar nama di atas "

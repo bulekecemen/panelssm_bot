@@ -735,7 +735,10 @@ Catatan:
   mencocokkan kredit yang masuk.
 - Kategori API dipetakan ke kolom `skp_categories.group_key` (8 kelompok
   tetap). Bila nama kategori tidak dikenal, kelompok ditentukan dari nama
-  produknya. Kategori lama tanpa `group_key` diisi otomatis saat menu katalog
+  produknya, lalu dari `order_process: smm`. Pemetaan dihitung ulang setiap
+  katalog dibuka, jadi kategori lama yang kelompoknya usang ikut diperbaiki
+  tanpa perlu sinkron penuh. Di **🧩 Kelompok Katalog** admin melihat status
+  semua kelompok; tanda ⭕ berarti kelompok itu belum punya varian aktif. Kategori lama tanpa `group_key` diisi otomatis saat menu katalog
   dibuka. Urutan item A–Z dan warna tombol berulang tetap (tidak acak).
 - Periksa pemetaan dari Telegram: Menu Admin → 🛒 SEKALIPAY RESELLER →
   **🧩 Kelompok Katalog**. Dari terminal server, jalankan
@@ -749,9 +752,9 @@ Catatan:
 - Kelompok **📱 Nokos / Nomor Virtual** hanya menampilkan produk yang memang
   dikirim API katalog SekaliPay dan namanya memuat nokos, nomor virtual, atau
   OTP. Dokumentasi reseller SekaliPay tidak memuat produk nokos tersendiri,
-  jadi bila API tidak mengirimnya kelompok ini tidak berisi produk. Layanan
-  Nokos dengan provider sendiri tetap ada di menu **📱 Nokos** dan tidak
-  berubah.
+  jadi bila API tidak mengirimnya kelompok ini tidak muncul. Untuk itu menu
+  katalog menampilkan tombol **📱 Nokos / Nomor Virtual** yang membuka layanan
+  Nokos milik bot (provider sendiri, tidak berubah).
 - Tagihan pascabayar menjalankan `POST /v1/trx/inquiry` saat pesanan lunas,
   lalu mengirim `inquiry_token` ke `POST /v1/trx`. Bila nominal tagihan dari
   server lebih besar dari yang dibayar, pesanan ditahan (`submit_failed`) dan

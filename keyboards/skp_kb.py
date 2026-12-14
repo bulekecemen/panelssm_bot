@@ -15,8 +15,9 @@ def catalog_home(
     groups: Sequence[Mapping[str, Any]],
     total: int = 0,
     lang: str = i18n.DEFAULT_LANG,
+    nokos: bool = False,
 ) -> InlineKeyboardMarkup:
-    """Menu utama katalog: SEMUA + tujuh kelompok tetap + pintasan."""
+    """Menu utama katalog: SEMUA + kelompok tetap + pintasan."""
 
     rows: "list[list[InlineKeyboardButton]]" = [
         [btn(f"🔎 SEMUA ({total})"[:64], "skp:g:all:all:0", style="success")]
@@ -38,6 +39,8 @@ def catalog_home(
             primary(i18n.t(lang, "skp_hist"), "skp:hist"),
         ]
     )
+    if nokos:
+        rows.append([btn("📱 Nokos / Nomor Virtual", "nks:home", style="success")])
     rows.append(
         [
             success("➕ Isi Saldo", "m:dep"),
