@@ -43,6 +43,7 @@ from services import (  # noqa: E402
     pay_webhook as pay_webhook_service,
     pricing,
     receipts,
+    skp,
     smm_api,
     start_loading,
     jobs as jobs_service,
@@ -3802,6 +3803,80 @@ async def run() -> None:
             "gagal memuat menu menampilkan tombol Coba Lagi",
         )
         await anim_db.close()
+
+        # ------------------------------ pemetaan ulang kelompok katalog SekaliPay
+        print("\n[SKP] Pemetaan ulang kelompok katalog SekaliPay")
+        stamp = utc_iso()
+        stale_rows = (
+            ("SKP-CAT-NOKOS", "Nokos WhatsApp", "digital"),
+            ("SKP-CAT-SMM", "Instagram Followers", "digital"),
+        )
+        for api_id, name, stale_key in stale_rows:
+            await db.execute(
+                "INSERT INTO skp_categories(api_id, name, group_key, is_active, "
+                "created_at, updated_at) VALUES(?, ?, ?, 1, ?, ?)",
+                (api_id, name, stale_key, stamp, stamp),
+            )
+            await db.execute(
+                "INSERT INTO skp_products(api_id, category_key, name, is_active, "
+                "updated_at) VALUES(?, ?, ?, 1, ?)",
+                (f"{api_id}-P", api_id, f"Produk {name}", stamp),
+            )
+            product_id = int(
+                await db.scalar(
+                    "SELECT id FROM skp_products WHERE api_id = ?",
+                    (f"{api_id}-P",),
+                    default=0,
+                )
+            )
+            await db.execute(
+                "INSERT INTO skp_variants(api_id, product_id, name, price, status, "
+                "updated_at) VALUES(?, ?, ?, 1000, 'active', ?)",
+                (f"{api_id}-V", product_id, f"Varian {name}", stamp),
+            )
+
+        stale_before = {
+            row["name"]: row["group_key"]
+            for row in await db.fetchall(
+                "SELECT name, group_key FROM skp_categories "
+                "WHERE api_id IN ('SKP-CAT-NOKOS', 'SKP-CAT-SMM')"
+            )
+        }
+        check(
+            stale_before == {
+                "Nokos WhatsApp": "digital",
+                "Instagram Followers": "digital",
+            },
+            "kategori lama disiapkan dengan group_key usang (digital)",
+        )
+
+        first_groups = await skp.catalog_groups(db)
+        first_counts = {item["key"]: item["total"] for item in first_groups}
+        check(
+            first_counts.get("nokos") == 1 and first_counts.get("smm") == 1,
+            f"kategori usang pindah ke Nokos & SMM ({first_counts})",
+        )
+        check(
+            "digital" not in first_counts,
+            "kelompok digital tidak lagi memuat baris usang",
+        )
+        mapped = {
+            row["name"]: row["group_key"]
+            for row in await db.fetchall(
+                "SELECT name, group_key FROM skp_categories "
+                "WHERE api_id IN ('SKP-CAT-NOKOS', 'SKP-CAT-SMM')"
+            )
+        }
+        check(
+            mapped == {"Nokos WhatsApp": "nokos", "Instagram Followers": "smm"},
+            f"group_key baru tersimpan di database ({mapped})",
+        )
+
+        second_groups = await skp.catalog_groups(db)
+        check(
+            second_groups == first_groups,
+            "hasil catalog_groups tidak berubah saat dipanggil dua kali",
+        )
 
         panel_path = Path(admin_panel.__file__)
         show_src = _handler_source(panel_path, "_show_order")
