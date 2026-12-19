@@ -581,12 +581,26 @@ async def _check_payment(query, context: ContextTypes.DEFAULT_TYPE, order_id: in
         status, message = "error", skp.error_message(exc)
     fresh = await skp.get_order(db, int(order_id)) or order
     ok = status == "paid"
+    topup = await db.fetchone(
+        "SELECT * FROM skp_topups WHERE order_id = ? "
+        "AND status IN ('pending', 'awaiting_payment') ORDER BY id DESC LIMIT 1",
+        (int(order_id),),
+    )
+    if ok or fresh["status"] != "waiting_payment" or not topup:
+        await helpers.render(
+            query,
+            ("✅ " if ok else "⏳ ") + esc(message),
+            skp_kb.order_detail(int(order_id))
+            if ok or fresh["status"] != "waiting_payment"
+            else skp_kb.gateway(int(order_id)),
+        )
+        return
+    photo = str(topup.get("qr_link") or "").strip() or None
     await helpers.render(
         query,
-        ("✅ " if ok else "⏳ ") + esc(message),
-        skp_kb.order_detail(int(order_id))
-        if ok or fresh["status"] != "waiting_payment"
-        else skp_kb.gateway(int(order_id)),
+        "⏳ " + esc(message) + "\n\n" + skp_checkout.text(order, topup),
+        skp_kb.gateway(int(order_id)),
+        photo=photo,
     )
 
 

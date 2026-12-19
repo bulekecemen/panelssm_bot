@@ -1538,9 +1538,110 @@ def _topup_link(data: Mapping[str, Any]) -> str:
     ).strip()
 
 
+_TOPUP_FIELDS = (
+    "payment_link",
+    "payment_url",
+    "qr_link",
+    "invoice",
+    "amount",
+    "price",
+    "fees",
+    "expired_at",
+    "expires_at",
+)
+
+
+def _merge_topup(target: "dict[str, Any]", extra: Mapping[str, Any]) -> None:
+    """Isi field yang belum ada di ``target`` dari respons berikutnya."""
+
+    if not isinstance(extra, Mapping):
+        return
+    for key in _TOPUP_FIELDS:
+        value = extra.get(key)
+        if value not in (None, "", 0) and not target.get(key):
+            target[key] = value
+
+
+def _topup_detail(client: SekalipayResellerClient, ref_id: str) -> "dict[str, Any]":
+    """Ambil link/QR top up yang sudah terbit (detail transaksi atau daftar)."""
+
+    found: "dict[str, Any]" = {}
+    try:
+        data = client.transaction(ref_id)
+        if isinstance(data, dict):
+            _merge_topup(found, data)
+    except SekalipayResellerError:
+        pass
+    if _topup_link(found):
+        return found
+    try:
+        rows = client.transactions(1, 100)
+    except SekalipayResellerError:
+        return found
+    if isinstance(rows, dict):
+        rows = rows.get("transactions")
+    if not isinstance(rows, list):
+        return found
+    for entry in rows:
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("ref_id") or "").strip() == ref_id:
+            _merge_topup(found, entry)
+            break
+    return found
+
+
+async def refresh_topup(db: Database, row: Mapping[str, Any]) -> "dict[str, Any]":
+    """Coba lengkapi link/QR top up yang masih kosong memakai ref_id tetap."""
+
+    ref_id = str(row.get("ref_id") or "").strip()
+    if not ref_id:
+        return dict(row)
+    if _topup_link(row):
+        return dict(row)
+    merged = dict(row)
+    try:
+        client = await build_client(db)
+        try:
+            try:
+                again = await asyncio.to_thread(
+                    client.topup,
+                    ref_id,
+                    str(row.get("code") or ""),
+                    _int(row.get("price") or row.get("amount")),
+                )
+                if isinstance(again, dict):
+                    _merge_topup(merged, again)
+            except SekalipayResellerError as exc:
+                if str(exc.code or "").upper() != "REF_ID_ALREADY_EXIST":
+                    logger.info("Ulangi top up SKP %s gagal: %s", ref_id, error_message(exc))
+            if not _topup_link(merged):
+                detail = await asyncio.to_thread(_topup_detail, client, ref_id)
+                _merge_topup(merged, detail)
+        finally:
+            client.close()
+    except Exception:  # noqa: BLE001 - link belum siap bukan error fatal
+        logger.warning("Gagal melengkapi link top up SKP %s.", ref_id, exc_info=True)
+        return dict(row)
+    changes = {
+        key: merged.get(key)
+        for key in ("payment_link", "qr_link", "invoice", "amount", "price", "fees", "expired_at")
+        if merged.get(key) != row.get(key) and str(merged.get(key) or "") != str(row.get(key) or "")
+    }
+    if changes:
+        sets = ", ".join(f"{key} = ?" for key in changes)
+        await db.execute(
+            f"UPDATE skp_topups SET {sets}, updated_at = ? WHERE ref_id = ?",
+            list(changes.values()) + [utc_iso(), ref_id],
+        )
+        fresh = await get_topup(db, ref_id)
+        if fresh:
+            return fresh
+    return merged
+
+
 async def get_topup(db: Database, ref_id: str) -> "dict[str, Any] | None":
     return await db.fetchone("SELECT * FROM skp_topups WHERE ref_id = ?", (ref_id,))
-
 
 _TOPUP_LOCK = asyncio.Lock()
 
@@ -1575,6 +1676,8 @@ async def create_topup(
                 (int(order_id),),
             )
             if existing:
+                if not _topup_link(existing):
+                    existing = await refresh_topup(db, existing)
                 return existing
         client = await build_client(db)
         try:
@@ -1604,23 +1707,29 @@ async def create_topup(
             stamp = now_utc().strftime("%y%m%d%H%M%S")
             ref_id = f"PSSM-TOPUP-{stamp}-{secrets.token_hex(2).upper()}"
             data = await asyncio.to_thread(client.topup, ref_id, code, amount)
-            # Link/QR kadang belum siap pada respons pertama. Ulangi dengan
-            # ref_id yang sama supaya tagihan tidak dobel.
-            for _ in range(2):
+            # Link/QR bisa null pada respons pertama. Ulangi dengan ref_id yang
+            # sama (idempoten) dan cek detail transaksi; jangan buat ref baru.
+            for attempt in range(3):
                 if _topup_link(data):
                     break
-                await asyncio.sleep(2)
-                try:
-                    again = await asyncio.to_thread(client.topup, ref_id, code, amount)
-                except SekalipayResellerError as exc:
-                    if str(exc.code or "").upper() == "REF_ID_ALREADY_EXIST":
-                        break
-                    raise
-                if not isinstance(again, dict):
-                    continue
-                for key, value in again.items():
-                    if value not in (None, "", 0) and not data.get(key):
-                        data[key] = value
+                if attempt:
+                    await asyncio.sleep(2)
+                    try:
+                        again = await asyncio.to_thread(
+                            client.topup, ref_id, code, amount
+                        )
+                        if isinstance(again, dict):
+                            _merge_topup(data, again)
+                    except SekalipayResellerError as exc:
+                        if str(exc.code or "").upper() != "REF_ID_ALREADY_EXIST":
+                            logger.info(
+                                "Ulangi top up SKP %s gagal: %s",
+                                ref_id,
+                                error_message(exc),
+                            )
+                if not _topup_link(data):
+                    detail = await asyncio.to_thread(_topup_detail, client, ref_id)
+                    _merge_topup(data, detail)
         finally:
             client.close()
         now = utc_iso()
@@ -1729,6 +1838,7 @@ async def check_topup(
         return "paid", "Top up sudah masuk saldo."
     if status in {"expired", "canceled", "cancelled", "failed"}:
         return status, "Invoice top up sudah tidak aktif. Pilih channel lagi."
+    row = await refresh_topup(db, row)
     client = await build_client(db)
     try:
         data = await asyncio.to_thread(client.mutations, 1, 100, "credit", "topup")
@@ -1767,6 +1877,7 @@ async def poll_topups(bot: Any, db: Database, limit: int = 15) -> int:
         client.close()
     entries = _topup_entries(data)
     changed = 0
+    refreshed = 0
     for row in rows:
         try:
             if _matches_credit(entries, row):
@@ -1776,8 +1887,12 @@ async def poll_topups(bot: Any, db: Database, limit: int = 15) -> int:
             expired = parse_dt(row.get("expired_at"))
             if expired is not None and expired <= now_utc():
                 await _expire_topup(db, row)
+                continue
+            if refreshed < 5 and not _topup_link(row):
+                refreshed += 1
+                await refresh_topup(db, row)
         except Exception:  # noqa: BLE001 - satu invoice gagal, lanjut
-            logger.exception("Cek top up SKP %s gagal.", row.get("ref_id"))
+            logger.exception("Cek top up SKP gagal.", row.get("ref_id"))
     return changed
 
 
