@@ -454,7 +454,9 @@ async def _show_methods(query, context: ContextTypes.DEFAULT_TYPE, order: Mappin
     db = _db(context)
     error = ""
     try:
-        channels = await skp_checkout.channels(db)
+        # Selalu ambil daftar channel terbaru agar channel yang baru aktif
+        # (mis. QRIS) langsung muncul tanpa menunggu cache kedaluwarsa.
+        channels = await skp_checkout.channels(db, force=True)
     except Exception as exc:  # noqa: BLE001 - tampilkan pesan aman
         channels = []
         error = skp.error_message(exc)
@@ -481,7 +483,7 @@ async def _show_methods(query, context: ContextTypes.DEFAULT_TYPE, order: Mappin
             f"lewat {esc(topup.get('code'))}.",
         ]
     if error:
-        lines += ["", "⚠️ " + esc(error)]
+        lines += ["", "⚠️ Channel otomatis gagal dimuat: " + esc(error)]
     if manual:
         lines += ["", "🧾 Transfer manual: admin memverifikasi bukti transfer."]
     if not channels and not manual:

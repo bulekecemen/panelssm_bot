@@ -1585,7 +1585,7 @@ async def create_topup(
                     (row for row in channels if str(row.get("service")) == code),
                     {},
                 )
-            if not channel or str(channel.get("status")) != "on":
+            if not channel or str(channel.get("status") or "").lower() != "on":
                 raise SekalipayResellerError(
                     "Channel pembayaran tidak aktif.", "CODE_NOT_FOUND_OR_INACTIVE"
                 )

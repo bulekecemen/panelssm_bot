@@ -298,13 +298,22 @@ async def route(update: Update, context: ContextTypes.DEFAULT_TYPE, args: "list[
                 admin_kb.back_admin("adm:skpc", "⬅️ SEKALIPAY RESELLER"),
             )
             return
-        lines = ["💰 <b>SALDO RESELLER</b>", "", f"Saldo: <b>{format_rupiah(balance)}</b>", "", "Channel top up:"]
-        active = [row for row in channels if str(row.get("status")) == "on"]
-        for row in active[:8]:
+        lines = [
+            "💰 <b>SALDO RESELLER</b>",
+            "",
+            f"Saldo: <b>{format_rupiah(balance)}</b>",
+            "",
+            f"Channel top up ({len(channels)}):",
+        ]
+        for row in channels[:15]:
+            status = str(row.get("status") or "").lower()
+            mark = "aktif" if status == "on" else "tidak tersedia"
             lines.append(
                 f"• {esc(row.get('name'))} — {esc(row.get('service'))} "
-                f"(min {format_rupiah(row.get('minimum') or 0)})"
+                f"(min {format_rupiah(row.get('minimum') or 0)}, {mark})"
             )
+        if not channels:
+            lines.append("• (API tidak mengirim channel)")
         lines.append("")
         lines.append("Mutasi terakhir:")
         for row in mutations.get("data") or []:
@@ -364,7 +373,7 @@ async def route(update: Update, context: ContextTypes.DEFAULT_TYPE, args: "list[
         order_id = args[1] if len(args) > 1 and args[1].isdigit() else ""
         buttons: "list[list[Any]]" = []
         for row in channels:
-            if str(row.get("status")) != "on":
+            if str(row.get("status") or "").lower() != "on":
                 continue
             data = f"adm:skpc:tuc:{row.get('service')}"
             if order_id:

@@ -56,11 +56,19 @@ async def channels(
     global _channel_cache
     key = await skp.api_key(db)
     stamp, cached_key, rows = _channel_cache
-    if not force and cached_key == key and rows and time.time() - stamp < max_age:
+    cached_ok = bool(cached_key == key and rows)
+    if not force and cached_ok and time.time() - stamp < max_age:
         return rows
     client = await skp.build_client(db)
     try:
         rows = await asyncio.to_thread(client.channels)
+    except Exception:
+        if cached_ok:
+            logger.warning(
+                "Gagal ambil channel SekaliPay; pakai daftar cache.", exc_info=True
+            )
+            return rows
+        raise
     finally:
         client.close()
     rows = sorted(
