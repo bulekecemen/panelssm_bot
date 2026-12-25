@@ -186,8 +186,18 @@ class SekalipayResellerClient:
         return data.get("data") if isinstance(data.get("data"), dict) else data
 
     def transaction(self, ref: str) -> "dict[str, Any]":
-        data = self.request("GET", f"/v1/trx/{ref}")
-        return data.get("data") if isinstance(data.get("data"), dict) else data
+        body = self.request("GET", f"/v1/trx/{ref}")
+        data = body.get("data") if isinstance(body.get("data"), dict) else body
+        # Dokumentasi Reseller API menaruh h2h_results dan smm_results di level
+        # atas respons, sejajar dengan data. Bawa keduanya agar hasil SN/SMM
+        # bisa dibaca pemanggil.
+        if isinstance(data, dict) and data is not body:
+            merged = dict(data)
+            for key in ("h2h_results", "smm_results"):
+                if key in body and key not in merged:
+                    merged[key] = body[key]
+            return merged
+        return data
 
     def transactions(self, page: int = 1, per_page: int = 10) -> Any:
         data = self.request(

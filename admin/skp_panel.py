@@ -743,9 +743,10 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> boo
         except ValueError:
             await update.effective_message.reply_text("❌ Nominal tidak valid.")
             return True
-        if amount < 1000:
-            await update.effective_message.reply_text("❌ Nominal minimal Rp1.000.")
+        if amount <= 0:
+            await update.effective_message.reply_text("❌ Nominal tidak valid.")
             return True
+        # Batas minimum/maksimum dicek dari channel SekaliPay, bukan angka tetap.
         code = str(pending.get("code") or "")
         order_id = pending.get("order_id")
         try:

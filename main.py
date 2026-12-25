@@ -129,7 +129,7 @@ async def post_init(application: Application) -> None:
     await userbot_service.load_owner(db)
 
     # Sambungkan ulang userbot owner dari session terenkripsi (bila ada).
-    # Dijalankan di latar agar koneksi Telethon tidak menunda startup bot.
+    # Dijalankan di latar agar koneksi Pyrogram tidak menunda startup bot.
     application.bot_data["userbot_task"] = asyncio.create_task(
         userbot_service.resume(application.bot, db)
     )

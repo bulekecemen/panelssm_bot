@@ -88,13 +88,22 @@ def icon(row: Mapping[str, Any]) -> str:
 
 
 def channel_label(row: Mapping[str, Any]) -> str:
-    """Label tombol: nama channel + biaya tetap sebagai perkiraan."""
+    """Label tombol: nama channel + perkiraan biaya (final dari tagihan)."""
 
     name = str(row.get("name") or row.get("service") or "Channel").strip()
     label = f"{icon(row)} {name}"
     fee = _int(row.get("fee_flat"))
+    try:
+        percent = float(str(row.get("fee_percentage") or 0).replace(",", "."))
+    except (TypeError, ValueError):
+        percent = 0.0
+    parts: "list[str]" = []
     if fee > 0:
-        label += f" (+{format_rupiah(fee)})"
+        parts.append(format_rupiah(fee))
+    if percent > 0:
+        parts.append(f"{percent:g}%")
+    if parts:
+        label += f" (+{' + '.join(parts)})"
     return label
 
 
