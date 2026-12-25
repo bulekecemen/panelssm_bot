@@ -425,16 +425,29 @@ async def route(update: Update, context: ContextTypes.DEFAULT_TYPE, args: "list[
         except Exception as exc:  # noqa: BLE001
             status, message = "error", skp.error_message(exc)
         icon = "✅" if status == "paid" else ("❌" if status != "pending" else "⏳")
+        row = await skp.get_topup(db, args[1]) or {}
+        link = str(row.get("payment_link") or "").strip()
+        qr_link = str(row.get("qr_link") or "").strip()
+        extra = ""
+        if status == "pending":
+            if link:
+                extra = f"\n\nLink bayar:\n{esc(link)}"
+            elif qr_link:
+                extra = f"\n\nQR / Link:\n{esc(qr_link)}"
+            else:
+                extra = "\n\n⚠️ Link/QR belum siap. Coba lagi beberapa saat."
+        photo = (qr_link or None) if status == "pending" else None
         await helpers.render(
             query,
             f"{icon} <b>Status Top Up</b>\n\nref_id: <code>{esc(args[1])}</code>\n"
-            f"{esc(message)}",
+            f"{esc(message)}{extra}",
             admin_kb.kb(
                 [
                     [admin_kb.btn("🔄 Cek Lagi", f"adm:skpc:tus:{args[1]}", style="primary")],
                     [admin_kb.btn("⬅️ SALDO", "adm:skpc:saldo", style="primary")],
                 ]
             ),
+            photo=photo,
         )
         return
 
@@ -754,7 +767,11 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> boo
             f"Biaya: {format_rupiah(data.get('fees') or 0)}",
             f"Kedaluwarsa: {esc(data.get('expired_at') or '-')}",
         ]
-        link = data.get("payment_link") or data.get("qr_link")
+        link = (
+            data.get("payment_link")
+            or data.get("payment_url")
+            or data.get("qr_link")
+        )
         if link:
             lines.append(f"Link bayar: {esc(link)}")
         else:

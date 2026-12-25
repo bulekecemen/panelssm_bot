@@ -1560,6 +1560,11 @@ def _merge_topup(target: "dict[str, Any]", extra: Mapping[str, Any]) -> None:
         value = extra.get(key)
         if value not in (None, "", 0) and not target.get(key):
             target[key] = value
+    # Samakan nama field supaya bisa disimpan ke kolom skp_topups.
+    if not target.get("payment_link") and target.get("payment_url"):
+        target["payment_link"] = target["payment_url"]
+    if not target.get("expired_at") and target.get("expires_at"):
+        target["expired_at"] = target["expires_at"]
 
 
 def _topup_detail(client: SekalipayResellerClient, ref_id: str) -> "dict[str, Any]":
@@ -1676,9 +1681,14 @@ async def create_topup(
                 (int(order_id),),
             )
             if existing:
-                if not _topup_link(existing):
-                    existing = await refresh_topup(db, existing)
-                return existing
+                expired = parse_dt(existing.get("expired_at"))
+                if expired is not None and expired <= now_utc():
+                    # Tagihan lama sudah lewat batas waktu: jangan ditampilkan lagi.
+                    await _expire_topup(db, existing)
+                else:
+                    if not _topup_link(existing):
+                        existing = await refresh_topup(db, existing)
+                    return existing
         client = await build_client(db)
         try:
             channel = dict(channel_row or {})
@@ -1712,6 +1722,7 @@ async def create_topup(
             for attempt in range(3):
                 if _topup_link(data):
                     break
+                stop = False
                 if attempt:
                     await asyncio.sleep(2)
                     try:
@@ -1721,15 +1732,25 @@ async def create_topup(
                         if isinstance(again, dict):
                             _merge_topup(data, again)
                     except SekalipayResellerError as exc:
-                        if str(exc.code or "").upper() != "REF_ID_ALREADY_EXIST":
-                            logger.info(
-                                "Ulangi top up SKP %s gagal: %s",
-                                ref_id,
-                                error_message(exc),
-                            )
-                if not _topup_link(data):
+                        code_err = str(exc.code or "").upper()
+                        logger.info(
+                            "Ulangi top up SKP %s gagal: %s",
+                            ref_id,
+                            error_message(exc),
+                        )
+                        # Hanya gangguan/timeout yang aman diulang; batas
+                        # harian dan channel nonaktif akan gagal sama terus.
+                        stop = code_err not in (
+                            "REF_ID_ALREADY_EXIST",
+                            "REQUEST_TIMEOUT",
+                            "INTERNAL_SERVER_ERROR",
+                            "CONNECTION_ERROR",
+                        )
+                if stop or not _topup_link(data):
                     detail = await asyncio.to_thread(_topup_detail, client, ref_id)
                     _merge_topup(data, detail)
+                if stop:
+                    break
         finally:
             client.close()
         now = utc_iso()
@@ -1877,7 +1898,6 @@ async def poll_topups(bot: Any, db: Database, limit: int = 15) -> int:
         client.close()
     entries = _topup_entries(data)
     changed = 0
-    refreshed = 0
     for row in rows:
         try:
             if _matches_credit(entries, row):
@@ -1887,13 +1907,44 @@ async def poll_topups(bot: Any, db: Database, limit: int = 15) -> int:
             expired = parse_dt(row.get("expired_at"))
             if expired is not None and expired <= now_utc():
                 await _expire_topup(db, row)
-                continue
-            if refreshed < 5 and not _topup_link(row):
-                refreshed += 1
-                await refresh_topup(db, row)
         except Exception:  # noqa: BLE001 - satu invoice gagal, lanjut
             logger.exception("Cek top up SKP gagal.", row.get("ref_id"))
+    await _refresh_pending_links(db, cutoff)
     return changed
+
+
+async def _refresh_pending_links(db: Database, cutoff: str, limit: int = 5) -> None:
+    """Lengkapi link/QR top up pending yang belum siap.
+
+    Urutan ``updated_at`` membuat giliran berputar: baris yang baru dicoba
+    pindah ke belakang, jadi baris lain tidak tertahan selamanya.
+    """
+
+    rows = await db.fetchall(
+        "SELECT * FROM skp_topups WHERE status IN ('pending', 'awaiting_payment') "
+        "AND created_at >= ? AND COALESCE(payment_link, '') = '' "
+        "AND COALESCE(qr_link, '') = '' ORDER BY updated_at ASC LIMIT ?",
+        (cutoff, int(limit) * 4),
+    )
+    now = now_utc()
+    tried = 0
+    for row in rows:
+        if tried >= limit:
+            break
+        expired = parse_dt(row.get("expired_at"))
+        if expired is not None and expired <= now:
+            continue
+        tried += 1
+        ref_id = str(row.get("ref_id") or "")
+        try:
+            await refresh_topup(db, row)
+        except Exception:  # noqa: BLE001 - satu invoice gagal, lanjut
+            logger.exception("Refresh link top up SKP gagal: %s", ref_id)
+        finally:
+            await db.execute(
+                "UPDATE skp_topups SET updated_at = ? WHERE ref_id = ?",
+                (utc_iso(), ref_id),
+            )
 
 
 # -------------------------------------------------------------------- webhook
