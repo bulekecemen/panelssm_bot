@@ -67,6 +67,9 @@ class FakeClient:
     async def log_out(self):
         self.logged_out = True
 
+    async def export_session_string(self):
+        return "session-rahasia-123"
+
 
 async def main():
     path = os.path.join(tempfile.mkdtemp(), "ub.db")
@@ -192,7 +195,7 @@ async def main():
         async def connect(self):
             return None
 
-        async def send_code_request(self, phone):
+        async def send_code(self, phone):
             return FakeSent()
 
         async def disconnect(self):
@@ -203,14 +206,14 @@ async def main():
     original = (
         userbot.configured,
         userbot.get_credentials,
-        userbot.telethon_available,
+        userbot.pyrogram_available,
         userbot._new_client,
     )
     async def fake_credentials(db=None):
         return 123456, "0123456789abcdef" * 2
 
     userbot.get_credentials = fake_credentials
-    userbot.telethon_available = lambda: True
+    userbot.pyrogram_available = lambda: True
     userbot._new_client = lambda session="", api_id=0, api_hash="": FakeLoginClient()
     try:
         ok, message = await userbot.request_code(db, 111, "+628123456789")
@@ -220,39 +223,40 @@ async def main():
         (
             userbot.configured,
             userbot.get_credentials,
-            userbot.telethon_available,
+            userbot.pyrogram_available,
             userbot._new_client,
         ) = original
         await userbot.stop()
 
     # Login QR: tanpa kode OTP, tautan dikirim, session disimpan setelah disetujui.
-    class FakeQR:
-        url = "tg://login?token=abc"
-
-        def __init__(self, parent):
-            self.parent = parent
-
-        async def wait(self, timeout=None):
-            self.parent.approved = True
-            return None
-
-        async def recreate(self):
-            return self
+    class FakeToken:
+        token = b"abc"
 
     class FakeQRClient:
         def __init__(self):
             self.session = FakeSession()
             self.approved = False
             self.disconnected = False
+            self.qr_calls = 0
 
         async def connect(self):
             return None
 
-        async def qr_login(self):
-            return FakeQR(self)
+        async def sign_in_qrcode(self):
+            self.qr_calls += 1
+            if self.qr_calls == 1:
+                return FakeToken()
+            return FakeMe()
+
+        async def _wait_for_update_login_token(self):
+            self.approved = True
+            return None
 
         async def get_me(self):
             return FakeMe()
+
+        async def export_session_string(self):
+            return "session-rahasia-123"
 
         async def disconnect(self):
             self.disconnected = True
@@ -260,7 +264,7 @@ async def main():
     qr_client = FakeQRClient()
     userbot._client = None
     userbot.get_credentials = fake_credentials
-    userbot.telethon_available = lambda: True
+    userbot.pyrogram_available = lambda: True
     userbot._new_client = lambda session="", api_id=0, api_hash="": qr_client
     try:
         ok, link = await userbot.request_qr(db, 111, None)
@@ -276,7 +280,7 @@ async def main():
         check("QR memakai kredensial aktif", userbot._client is qr_client)
     finally:
         userbot.get_credentials = original[1]
-        userbot.telethon_available = original[2]
+        userbot.pyrogram_available = original[2]
         userbot._new_client = original[3]
         await userbot.stop()
 
@@ -492,6 +496,129 @@ async def main():
     check("menu help berisi daftar perintah", ".addsaldo" in out)
     out = await userbot_menu.dispatch(db, None, 111, ".tidakada")
     check("perintah tidak dikenal ditolak", "tidak dikenal" in out)
+
+    # -------------------------------------- handler menu di Saved Messages
+    from types import SimpleNamespace
+
+    from pyrogram.enums import ChatType
+
+    class FakeHandlerClient:
+        def __init__(self):
+            self.handlers = []
+
+        def add_handler(self, handler):
+            self.handlers.append(handler)
+
+    handler_client = FakeHandlerClient()
+    check(
+        "handler menu terpasang di klien Pyrogram",
+        userbot_menu.register(handler_client, db, None, 111) is True
+        and len(handler_client.handlers) == 1,
+    )
+    userbot_menu.register(handler_client, db, None, 111)
+    check("handler menu tidak dipasang dua kali", len(handler_client.handlers) == 1)
+    handler = handler_client.handlers[0]
+    check(
+        "handler menu memakai MessageHandler",
+        type(handler).__name__ == "MessageHandler",
+    )
+
+    def make_message(
+        text,
+        sender=111,
+        chat_id=111,
+        chat_type=ChatType.PRIVATE,
+        outgoing=True,
+    ):
+        replies = []
+        message = SimpleNamespace(
+            text=text,
+            from_user=SimpleNamespace(id=sender, is_self=sender == chat_id),
+            chat=SimpleNamespace(id=chat_id, type=chat_type),
+            outgoing=outgoing,
+        )
+
+        async def reply_text(body):
+            replies.append(body)
+            return None
+
+        message.reply_text = reply_text
+        message.replies = replies
+        return message
+
+    saved = make_message(".status")
+    check(
+        "filter lolos untuk perintah di Saved Messages",
+        bool(await handler.filters(handler_client, saved)),
+    )
+    check(
+        "filter menolak pesan grup",
+        not await handler.filters(
+            handler_client, make_message(".status", chat_type=ChatType.SUPERGROUP)
+        ),
+    )
+    check(
+        "filter menolak pesan tanpa teks",
+        not await handler.filters(handler_client, make_message(None)),
+    )
+    check(
+        "filter menolak pesan masuk dari orang lain",
+        not await handler.filters(
+            handler_client,
+            make_message(".status", sender=222, chat_id=111, outgoing=False),
+        ),
+    )
+    await handler.original_callback(handler_client, saved)
+    check(
+        "handler menjawab .status di Saved Messages",
+        bool(saved.replies) and "Status bot" in saved.replies[-1],
+    )
+    help_msg = make_message(".help")
+    await handler.original_callback(handler_client, help_msg)
+    check(
+        "handler menjawab .help di Saved Messages",
+        bool(help_msg.replies) and ".addsaldo" in help_msg.replies[-1],
+    )
+
+    no_dot = make_message("status")
+    await handler.original_callback(handler_client, no_dot)
+    check("handler diam untuk teks tanpa titik", not no_dot.replies)
+
+    other_chat = make_message(".status", sender=111, chat_id=222)
+    await handler.original_callback(handler_client, other_chat)
+    check("handler diam di chat orang lain", not other_chat.replies)
+
+    other_user = make_message(".status", sender=222, chat_id=111, outgoing=False)
+    await handler.original_callback(handler_client, other_user)
+    check("handler diam untuk pengirim lain", not other_user.replies)
+
+    original_dispatch = userbot_menu.dispatch
+
+    async def broken_dispatch(*args, **kwargs):
+        raise RuntimeError("uji error")
+
+    userbot_menu.dispatch = broken_dispatch
+    try:
+        broken = make_message(".status")
+        await handler.original_callback(handler_client, broken)
+        check(
+            "handler membalas saat perintah gagal",
+            bool(broken.replies) and "gagal diproses" in broken.replies[-1],
+        )
+    finally:
+        userbot_menu.dispatch = original_dispatch
+
+    class SilentMessage:
+        text = ".status"
+        from_user = SimpleNamespace(id=111)
+        chat = SimpleNamespace(id=111, type=ChatType.PRIVATE)
+        outgoing = True
+
+        async def reply_text(self, body):
+            raise RuntimeError("dibatasi Telegram")
+
+    await handler.original_callback(handler_client, SilentMessage())
+    check("handler tidak crash saat balasan ditolak", True)
 
     await db.close()
 

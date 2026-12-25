@@ -68,34 +68,44 @@ ORDER_FILTERS = {
 DEFAULT_NOTE = "Tambah saldo manual oleh admin"
 
 
-def register(client: Any, db, bot, owner_id: int) -> None:
-    """Pasang handler perintah pada klien userbot (sekali per klien)."""
+def register(client: Any, db, bot, owner_id: int) -> bool:
+    """Pasang handler perintah pada klien Pyrogram (sekali per klien)."""
 
     if getattr(client, "_penelssm_menu", False):
-        return
-    from telethon import events
+        return True
+    add_handler = getattr(client, "add_handler", None)
+    if not callable(add_handler):
+        return False
+    from pyrogram import filters
+    from pyrogram.handlers import MessageHandler
 
-    client._penelssm_menu = True  # noqa: SLF001 - penanda klien kita sendiri
-
-    @client.on(events.NewMessage(outgoing=True))
-    async def _handler(event: Any) -> None:
+    async def _handler(_client: Any, message: Any) -> None:
         try:
-            text = str(event.raw_text or "").strip()
+            text = str(message.text or "").strip()
             if not text.startswith("."):
                 return
-            if int(event.sender_id or 0) != int(owner_id):
+            sender = getattr(message, "from_user", None)
+            sender_id = int(getattr(sender, "id", 0) or 0)
+            chat_id = int(getattr(getattr(message, "chat", None), "id", 0) or 0)
+            outgoing = bool(getattr(message, "outgoing", False))
+            if sender_id != int(owner_id):
                 return
             # Hanya pesan ke diri sendiri (Saved Messages), bukan chat orang lain.
-            if int(event.chat_id or 0) != int(event.sender_id or 0):
+            if chat_id != int(owner_id) or not outgoing:
                 return
             reply = await dispatch(db, bot, int(owner_id), text)
         except Exception:  # noqa: BLE001 - userbot tidak boleh mati karena satu perintah
             logger.exception("Perintah userbot gagal diproses.")
             reply = "❌ Perintah gagal diproses. Detail tercatat di log bot."
         try:
-            await event.reply(reply)
+            await message.reply_text(reply)
         except Exception:  # noqa: BLE001 - kiriman dibatasi Telegram
             logger.warning("Balasan userbot tidak terkirim.", exc_info=True)
+
+    handler = MessageHandler(_handler, filters.me & filters.text & filters.private)
+    add_handler(handler)
+    client._penelssm_menu = True  # noqa: SLF001 - penanda klien kita sendiri
+    return True
 
 
 async def dispatch(db, bot, owner_id: int, text: str) -> str:

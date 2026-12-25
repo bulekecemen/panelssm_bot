@@ -2151,9 +2151,9 @@ async def _show_userbot(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             "Buat aplikasi di my.telegram.org → API development tools. "
             "Tidak perlu mengubah .env."
         )
-    if not data["telethon"]:
+    if not data["pyrogram"]:
         lines.append(
-            "\n⚠️ Paket Telethon belum terpasang. Jalankan "
+            "\n⚠️ Paket Pyrogram belum terpasang. Jalankan "
             "<code>pip install -r requirements.txt</code> lalu restart."
         )
     lines.append("\nSession disimpan terenkripsi dan tidak pernah dikirim ke chat.")
@@ -2258,7 +2258,7 @@ async def _route_userbot(
 
     if action == "go":
         data = await userbot_service.status(db)
-        if not data["configured"] or not data["telethon"]:
+        if not data["configured"] or not data["pyrogram"]:
             if not data["configured"]:
                 await helpers.render(
                     update.callback_query,
@@ -2270,7 +2270,7 @@ async def _route_userbot(
             await helpers.render(
                 update.callback_query,
                 "⚠️ <b>Userbot belum siap</b>\n\n"
-                "Paket Telethon belum terpasang; jalankan pip install -r requirements.txt.",
+                "Paket Pyrogram belum terpasang; jalankan pip install -r requirements.txt.",
                 admin_kb.back_admin("adm:ub", "⬅️ Userbot"),
             )
             return
@@ -2298,11 +2298,11 @@ async def _route_userbot(
                 admin_kb.back_admin("adm:ub:api", "🔑 Atur API ID & Hash"),
             )
             return
-        if not data["telethon"]:
+        if not data["pyrogram"]:
             await helpers.render(
                 update.callback_query,
                 "⚠️ <b>Userbot belum siap</b>\n\n"
-                "Paket Telethon belum terpasang; jalankan pip install -r requirements.txt.",
+                "Paket Pyrogram belum terpasang; jalankan pip install -r requirements.txt.",
                 admin_kb.back_admin("adm:ub", "⬅️ Userbot"),
             )
             return
