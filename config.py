@@ -233,16 +233,18 @@ ZANNPAY_TIMEZONE: str = _clean(os.getenv("ZANNPAY_TIMEZONE"), "Asia/Jakarta")
 # /webhook/pay/zannpay.
 ZANNPAY_CALLBACK_URL: str = _clean(os.getenv("ZANNPAY_CALLBACK_URL"))
 
-# SekaliPay (sekalipay.com) untuk QRIS/VA/e-wallet otomatis. API key dan
-# secret key juga bisa diisi dari Menu Admin → Payment Gateway → SekaliPay;
-# nilai di .env menjadi cadangan dan disimpan terenkripsi di database.
+# SekaliPay (sekalipay.com) untuk QRIS otomatis memakai **Reseller API**.
+# API key bisa diisi dari Menu Admin → Payment Gateway → SekaliPay; nilai di
+# .env menjadi cadangan dan disimpan terenkripsi di database.
 SEKALIPAY_API_KEY: str = _clean(os.getenv("SEKALIPAY_API_KEY"))
 SEKALIPAY_SECRET_KEY: str = _clean(os.getenv("SEKALIPAY_SECRET_KEY"))
 SEKALIPAY_BASE_URL: str = _clean(
-    os.getenv("SEKALIPAY_BASE_URL"), "https://sekalipay.com"
+    os.getenv("SEKALIPAY_BASE_URL"), "https://sekalipay.com/api"
 )
-# Kode metode aktif di akun merchant, mis. QRIS atau QRIS_SP.
-SEKALIPAY_PAYMENT_CODE: str = _clean(os.getenv("SEKALIPAY_PAYMENT_CODE"), "QRIS")
+# Kode channel QRIS di Reseller API, mis. QRIS_CUSTOM.
+SEKALIPAY_PAYMENT_CODE: str = _clean(
+    os.getenv("SEKALIPAY_PAYMENT_CODE"), "QRIS_CUSTOM"
+)
 # URL webhook. Kosong = URL Callback di dashboard SekaliPay yang dipakai.
 SEKALIPAY_CALLBACK_URL: str = _clean(os.getenv("SEKALIPAY_CALLBACK_URL"))
 # URL kembali setelah pembeli membayar; harus domain yang terdaftar di

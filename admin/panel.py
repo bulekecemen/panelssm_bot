@@ -1462,7 +1462,7 @@ async def _enable_zannpay_method(
 async def _show_sekalipay(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ) -> None:
-    """Pengaturan gateway SekaliPay (API key, secret, kode metode, status)."""
+    """Pengaturan gateway SekaliPay Reseller (API key, channel QRIS, status)."""
 
     db = get_db(context)
     settings = await db.get_settings()
@@ -1473,20 +1473,21 @@ async def _show_sekalipay(
         "connected": "Terhubung 🟢",
         "error": "Gagal 🔴",
     }.get(status, "Siap (belum dites) ⚪")
-    api_key = sekalipay_service.api_key(settings)
     text = (
-        "⚡ <b>Payment Gateway SEKALIPAY</b>\n\n"
-        f"🔑 API Key: <b>{esc(secretbox.mask(api_key) if api_key else 'belum diisi')}</b>\n"
-        f"🔐 Secret Key: <b>{esc(sekalipay_service.mask(settings))}</b>\n"
+        "⚡ <b>Payment Gateway SEKALIPAY</b>\n"
+        "<i>Reseller API · QRIS otomatis</i>\n\n"
+        f"🔑 API Key Reseller: <b>{esc(sekalipay_service.mask(settings))}</b>\n"
         f"🌐 Base URL: <code>{esc(sekalipay_service.base_url(settings))}</code>\n"
-        f"💳 Kode Metode: <code>{esc(sekalipay_service.payment_code(settings))}</code>\n"
-        f"🔗 Callback URL: <code>{esc(sekalipay_service.callback_url(settings) or '-')}</code>\n"
-        f"↩️ Return URL: <code>{esc(sekalipay_service.return_url(settings) or '-')}</code>\n"
+        f"💳 Channel QRIS: <code>{esc(sekalipay_service.payment_code(settings))}</code>\n"
         f"📡 Status koneksi: <b>{esc(label)}</b>\n"
         f"🕒 API key diperbarui: {esc(fmt_dt(updated) if updated else '-')}\n"
         f"🧪 Tes terakhir: {esc(fmt_dt(checked) if checked else '-')}\n\n"
-        "API key dan secret key disimpan terenkripsi dan hanya ditampilkan "
-        "sebagian. Pesan berisi rahasia dihapus otomatis setelah disimpan."
+        "Cukup API key Reseller (header <code>X-APIKEY</code>) dari "
+        "sekalipay.com → Settings → API. Secret key, callback URL, dan return "
+        "URL tidak dipakai. Pelunasan dicek dari mutasi kredit top up tiap 20 "
+        "detik, jadi webhook bersifat opsional.\n\n"
+        "API key disimpan terenkripsi dan hanya ditampilkan sebagian. Pesan "
+        "berisi rahasia dihapus otomatis setelah disimpan."
     )
     await helpers.render(
         update.callback_query,
@@ -1498,7 +1499,7 @@ async def _show_sekalipay(
 async def _test_sekalipay(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ) -> None:
-    """Uji API key & secret key SekaliPay tanpa membuat tagihan."""
+    """Uji API key Reseller SekaliPay (saldo & channel) tanpa membuat tagihan."""
 
     db = get_db(context)
     settings = await db.get_settings()
@@ -1530,7 +1531,7 @@ async def _enable_sekalipay_method(
     if not sekalipay_service.is_configured(settings):
         await helpers.render(
             update.callback_query,
-            "⚠️ Isi API key dan Secret Key SekaliPay lebih dulu lewat "
+            "⚠️ Isi API Key Reseller SekaliPay lebih dulu lewat "
             "tombol di bawah.",
             admin_kb.back_admin("adm:slp", "⬅️ SEKALIPAY"),
         )
@@ -1551,23 +1552,13 @@ async def _enable_sekalipay_method(
             "is_active, sort_order, created_at) VALUES('sekalipay', ?, ?, ?, 1, 0, ?)",
             (
                 "Pembayaran Otomatis (SEKALIPAY)",
-                "Pembayaran otomatis dari gateway SekaliPay (QRIS/VA/e-wallet)",
-                "Buka link pembayaran SekaliPay, pilih QRIS atau kanal lain, "
-                "lalu bayar sesuai nominal.",
+                "Pembayaran otomatis QRIS lewat SekaliPay Reseller API",
+                "Buka link QRIS SekaliPay, scan atau bayar sesuai total tagihan. "
+                "Pesanan diproses otomatis setelah pembayaran terdeteksi.",
                 utc_iso(),
             ),
         )
         message = "Metode pembayaran SekaliPay ditambahkan ke daftar pembayaran."
-    if not sekalipay_service.callback_url(settings):
-        message += (
-            "\n\n⚠️ WEBHOOK_URL atau SEKALIPAY_CALLBACK_URL belum diisi. "
-            "Pembayaran tetap dicek berkala, tetapi webhook tidak aktif."
-        )
-    if not sekalipay_service.return_url(settings):
-        message += (
-            "\n\n⚠️ Return URL belum diisi. Isi di menu SekaliPay atau "
-            "Return URL di dashboard SekaliPay."
-        )
     await db.audit(int(update.effective_user.id), "sekalipay_method", "aktif")
     await helpers.render(
         update.callback_query,
@@ -2281,74 +2272,8 @@ async def _route_userbot(
             "📱 <b>Login Userbot — Langkah 1</b>\n\n"
             "Kirim nomor Telegram akun owner dengan format internasional.\n"
             "Contoh: <code>+628123456789</code>\n\n"
-            "Kode OTP dikirim ke aplikasi Telegram nomor itu.\n\n"
-            "⚠️ Bila Telegram menolak kode OTP (pesan <i>sign in was not "
-            "allowed</i>), pakai <b>📷 Login QR (Tanpa OTP)</b>.",
+            "Kode OTP dikirim ke aplikasi Telegram nomor itu.",
             admin_kb.userbot_phone_step(),
-        )
-        return
-
-    if action == "qr":
-        data = await userbot_service.status(db)
-        if not data["configured"]:
-            await helpers.render(
-                update.callback_query,
-                "⚠️ <b>Userbot belum siap</b>\n\n"
-                "Atur <b>API ID & API Hash</b> dulu. Tidak perlu mengubah .env.",
-                admin_kb.back_admin("adm:ub:api", "🔑 Atur API ID & Hash"),
-            )
-            return
-        if not data["pyrogram"]:
-            await helpers.render(
-                update.callback_query,
-                "⚠️ <b>Userbot belum siap</b>\n\n"
-                "Paket Pyrogram belum terpasang; jalankan pip install -r requirements.txt.",
-                admin_kb.back_admin("adm:ub", "⬅️ Userbot"),
-            )
-            return
-        # Login dengan nomor tidak dipakai di jalur QR: batalkan input yang ada.
-        context.user_data.pop("admin_input", None)
-        context.user_data.pop("state", None)
-        ok, message = await userbot_service.request_qr(db, uid, context.bot)
-        if not ok:
-            await helpers.render(
-                update.callback_query,
-                f"❌ {esc(message)}",
-                admin_kb.userbot_qr(),
-            )
-            return
-        await helpers.render(
-            update.callback_query,
-            "📷 <b>Login QR — Tanpa Kode OTP</b>\n\n"
-            "Cara ini dipakai bila Telegram menolak kode OTP.\n\n"
-            "1. Ketuk tautan di bawah (bila tidak bisa diketuk, salin lalu buka "
-            "di aplikasi Telegram akun owner).\n"
-            "2. Setujui <b>Masuk ke perangkat ini</b>.\n"
-            "3. Bot mengirim pesan setelah session aktif.\n\n"
-            f"<code>{esc(message)}</code>\n\n"
-            "Token QR berlaku ±30 detik. Bila kedaluwarsa, bot mengirim tautan "
-            "baru ke chat ini. Bila akun memakai password 2FA, tekan tombol "
-            "🔐 Password 2FA setelah menyetujui QR.",
-            admin_kb.userbot_qr(),
-        )
-        return
-
-    if action == "qrpass":
-        if not userbot_service.has_pending_login(uid):
-            await helpers.render(
-                update.callback_query,
-                "⚠️ Tidak ada login QR yang berjalan. Tekan 📷 Login QR dulu.",
-                admin_kb.userbot_qr(),
-            )
-            return
-        context.user_data["admin_input"] = {"kind": "ub_pass"}
-        context.user_data["state"] = "admin_input"
-        await helpers.render(
-            update.callback_query,
-            "🔐 <b>Password 2FA</b>\n\n"
-            "Kirim password verifikasi dua langkah akun owner. "
-            "Pesan ini dihapus setelah dipakai.",
-            admin_kb.back_admin("adm:ub", "❌ Batal"),
         )
         return
 
@@ -2464,9 +2389,7 @@ ADMIN_INPUT_PERMS = {
     "zannpay_secret": "payments",
     "zannpay_pin": "payments",
     "sekalipay_key": "payments",
-    "sekalipay_secret": "payments",
     "sekalipay_code": "payments",
-    "sekalipay_return": "payments",
     "broadcast": "broadcast",
     "setting": "settings",
     "menu_banner": "settings",
@@ -3097,29 +3020,18 @@ async def _route(
         prompts = {
             "key": (
                 "sekalipay_key",
-                "🔑 <b>API Key SekaliPay</b>\n\n"
-                "Kirim API key merchant dari dashboard SekaliPay "
-                "(biasanya diawali <code>mk_</code>). Salin apa adanya, tanpa spasi.",
-            ),
-            "secret": (
-                "sekalipay_secret",
-                "🔐 <b>Secret Key SekaliPay</b>\n\n"
-                "Kirim secret key dari dashboard SekaliPay. Salin apa adanya, "
-                "tanpa spasi. Secret key dipakai untuk tanda tangan POST dan "
-                "verifikasi webhook.",
+                "🔑 <b>API Key Reseller SekaliPay</b>\n\n"
+                "Kirim API key Reseller dari dashboard "
+                "<a href=\"https://sekalipay.com\">sekalipay.com</a> → "
+                "Settings → API. Key dikirim lewat header <code>X-APIKEY</code>, "
+                "jadi secret key tidak diperlukan. Salin apa adanya, tanpa spasi.",
             ),
             "code": (
                 "sekalipay_code",
-                "💳 <b>Kode Metode SekaliPay</b>\n\n"
-                "Kirim kode metode aktif di akun merchant, contoh "
-                "<code>QRIS</code> atau <code>QRIS_SP</code>.",
-            ),
-            "return": (
-                "sekalipay_return",
-                "↩️ <b>Return URL SekaliPay</b>\n\n"
-                "Kirim URL https tujuan setelah pembeli membayar. Harus domain "
-                "yang terdaftar di dashboard SekaliPay. Ketik <code>-</code> "
-                "untuk mengosongkan (memakai bawaan dashboard).",
+                "💳 <b>Kode Channel QRIS SekaliPay</b>\n\n"
+                "Kirim kode channel dari <code>GET /v1/balance/channels</code>, "
+                "contoh <code>QRIS_CUSTOM</code>. Bila kode tidak aktif, sistem "
+                "memilih channel QRIS aktif pertama.",
             ),
         }
         if action in prompts:
@@ -3141,17 +3053,19 @@ async def _route(
         if action == "cara":
             await helpers.render(
                 update.callback_query,
-                "📖 <b>Cara Mendapatkan Kredensial SekaliPay</b>\n\n"
-                "1. Buka <a href=\"https://merchant.sekalipay.com\">"
-                "merchant.sekalipay.com</a> dan masuk ke akun merchant.\n"
-                "2. Buka API Settings → API Keys. Salin API key merchant "
-                "(diawali <code>mk_</code>) dan secret key.\n"
-                "3. Buka API Settings → Mode &amp; access, daftarkan IP server "
-                "atau matikan IP Whitelist.\n"
-                "4. Kirim API key dan secret key lewat tombol di menu ini.\n"
-                "5. Tekan 🧪 Tes Koneksi API untuk memastikan kredensial diterima.\n"
-                "6. Tekan ➕ Aktifkan Metode SekaliPay agar metode tampil ke pembeli.\n\n"
-                "API key Reseller tidak berlaku di gateway ini.\n\n"
+                "📖 <b>Cara Mendapatkan API Key Reseller SekaliPay</b>\n\n"
+                "1. Daftar/masuk sebagai reseller di "
+                "<a href=\"https://sekalipay.com\">sekalipay.com</a>.\n"
+                "2. Buka Settings → API, lalu salin API Key Reseller.\n"
+                "3. Tambahkan IP publik server bot ke whitelist IP di halaman "
+                "yang sama. IP loopback/privat tidak diterima.\n"
+                "4. Kirim API key lewat tombol 🔑 di menu ini.\n"
+                "5. Tekan 🧪 Tes Koneksi API (cek saldo dan channel).\n"
+                "6. Tekan ➕ Aktifkan Metode SekaliPay agar tampil ke pembeli.\n\n"
+                "Pembayaran memakai top up QRIS Reseller API "
+                "(<code>POST /v1/balance</code>); pelunasan dibaca dari mutasi "
+                "kredit top up. Tidak perlu secret key, callback URL, atau "
+                "return URL.\n\n"
                 "Jangan pernah menempelkan rahasia ke chat selain lewat menu ini.",
                 admin_kb.back_admin("adm:slp", "⬅️ SEKALIPAY"),
             )
@@ -3711,7 +3625,7 @@ async def _userbot_input(
         await _delete_secret_input(update)
         ok, message = await userbot_service.request_code(db, uid, phone)
         if not ok:
-            await _reply(update, f"❌ {esc(message)}", admin_kb.userbot_qr())
+            await _reply(update, f"❌ {esc(message)}", admin_kb.userbot_phone_step())
             return
         context.user_data["ub_phone"] = phone
         context.user_data["admin_input"] = {"kind": "ub_code"}
@@ -3751,7 +3665,7 @@ async def _userbot_input(
             context.user_data.pop("ub_phone", None)
             await _reply(update, esc(message), admin_kb.userbot_menu(True))
             return
-        await _reply(update, "❌ " + esc(message), admin_kb.userbot_qr())
+        await _reply(update, "❌ " + esc(message), back)
         return
 
     if kind == "ub_pass":
@@ -3769,7 +3683,7 @@ async def _userbot_input(
         if state == "active":
             await _reply(update, esc(message), admin_kb.userbot_menu(True))
             return
-        await _reply(update, "❌ " + esc(message), admin_kb.userbot_qr())
+        await _reply(update, "❌ " + esc(message), admin_kb.userbot_menu(False))
 
 
 # --------------------------------------------------------- input teks admin
@@ -3846,7 +3760,7 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         key = sekalipay_service.clean_text(text)
         if not sekalipay_service.is_valid_key(key):
             await fail(
-                "API key tidak valid. Salin API key merchant dari dashboard "
+                "API key tidak valid. Salin API key Reseller dari dashboard "
                 "SekaliPay lalu kirim ulang.",
                 admin_kb.back_admin("adm:slp", "⬅️ SEKALIPAY"),
             )
@@ -3858,28 +3772,7 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         await _finish_secret_input(
             update,
             context,
-            "API key SEKALIPAY",
-            admin_kb.back_admin("adm:slp", "⬅️ SEKALIPAY"),
-        )
-        return True
-
-    if kind == "sekalipay_secret":
-        secret = sekalipay_service.clean_text(text)
-        if not sekalipay_service.is_valid_key(secret):
-            await fail(
-                "Secret key tidak valid. Salin Secret Key dari dashboard "
-                "SekaliPay lalu kirim ulang.",
-                admin_kb.back_admin("adm:slp", "⬅️ SEKALIPAY"),
-            )
-            return True
-        await db.set_setting("sekalipay_secret_key", secretbox.seal(secret))
-        await db.set_setting("sekalipay_secret_key_updated_at", utc_iso())
-        await db.set_setting("sekalipay_status", "")
-        await db.audit(uid, "sekalipay_secret_key", "diperbarui")
-        await _finish_secret_input(
-            update,
-            context,
-            "Secret Key SEKALIPAY",
+            "API key Reseller SEKALIPAY",
             admin_kb.back_admin("adm:slp", "⬅️ SEKALIPAY"),
         )
         return True
@@ -3890,32 +3783,13 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             ch.isalnum() or ch in "_-." for ch in code
         ):
             await fail(
-                "Kode metode tidak valid. Contoh: QRIS atau QRIS_SP.",
+                "Kode channel tidak valid. Contoh: QRIS_CUSTOM.",
                 admin_kb.back_admin("adm:slp", "⬅️ SEKALIPAY"),
             )
             return True
         await db.set_setting("sekalipay_payment_code", code)
         await done(
-            f"Kode metode SekaliPay disimpan: {esc(code)}.",
-            admin_kb.back_admin("adm:slp", "⬅️ SEKALIPAY"),
-        )
-        return True
-
-    if kind == "sekalipay_return":
-        value = str(text or "").strip()
-        if value == "-":
-            value = ""
-        if value and not value.startswith(("http://", "https://")):
-            await fail(
-                "URL tidak valid. Harus dimulai dengan http:// atau https://.",
-                admin_kb.back_admin("adm:slp", "⬅️ SEKALIPAY"),
-            )
-            return True
-        await db.set_setting("sekalipay_return_url", value[:500])
-        await done(
-            "Return URL SekaliPay disimpan."
-            if value
-            else "Return URL SekaliPay dikosongkan.",
+            f"Kode channel QRIS SekaliPay disimpan: {esc(code)}.",
             admin_kb.back_admin("adm:slp", "⬅️ SEKALIPAY"),
         )
         return True

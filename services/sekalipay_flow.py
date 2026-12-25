@@ -1,17 +1,22 @@
-"""Pembayaran otomatis lewat gateway SekaliPay.
+"""Pembayaran QRIS otomatis lewat **SekaliPay Reseller API**.
 
 Alur:
 
-1. Pembeli memilih metode ber-``kind = 'sekalipay'``. Bot membuat tagihan
-   lewat ``POST /api/v1/gateway/payment`` dan menyimpan barisnya di
-   ``sekalipay_orders``.
-2. Job ``sekalipay_sync`` memeriksa status tiap 20 detik.
-3. Webhook ``POST /webhook/pay/sekalipay`` juga bisa melunasi lebih cepat.
-4. Saat status menjadi ``paid``, pesanan diverifikasi otomatis seperti
-   pembayaran yang disetujui admin.
+1. Pembeli memilih metode ber-``kind = 'sekalipay'``. Bot membuat invoice
+   top up saldo lewat ``POST /v1/balance`` (header ``X-APIKEY``) pada channel
+   QRIS dari ``GET /v1/balance/channels``. Tagihan disimpan di
+   ``sekalipay_orders`` dengan ``gateway_ref`` = ``ref_id`` top up.
+2. Yang dibayar pembeli adalah ``amount`` dari respons (nominal + biaya
+   channel). ``price`` adalah saldo reseller yang masuk dan dipakai untuk
+   mencocokkan kredit.
+3. Job ``sekalipay_sync`` memeriksa ``GET /v1/balance/mutations``
+   (``direction=credit``, ``type=topup``) tiap 20 detik; tombol Cek Pembayaran
+   memeriksa saat itu juga.
+4. Saat kredit cocok, pesanan diverifikasi otomatis seperti pembayaran yang
+   disetujui admin.
 
-Klien SekaliPay bersifat sinkron, jadi semua panggilan HTTP dijalankan di
-thread terpisah lewat ``asyncio.to_thread`` agar event loop bot tidak macet.
+Klien Reseller bersifat sinkron, jadi panggilan HTTP dijalankan di thread
+terpisah lewat ``asyncio.to_thread`` agar event loop bot tidak macet.
 """
 
 from __future__ import annotations
@@ -22,17 +27,16 @@ import time
 from datetime import timedelta
 from typing import Any, Mapping
 
-from config import SEKALIPAY_CUSTOMER_EMAIL, SEKALIPAY_CUSTOMER_PHONE
 from database import Database
+from sekalipay.reseller import SekalipayResellerError
 from services import sekalipay_pay as settings_service
-from sekalipay import SekalipayClient, SekalipayError
 from utils.helpers import esc, fmt_deadline, format_rupiah, now_utc, parse_dt, utc_iso
 
 logger = logging.getLogger(__name__)
 
 LABEL = "Pembayaran Otomatis (SEKALIPAY)"
 MIN_AMOUNT = 100
-# Tagihan SekaliPay berlaku 30 menit; dipakai bila API tidak mengirim batas.
+# Tagihan top up berlaku terbatas; dipakai bila API tidak mengirim batas.
 DEFAULT_TTL_SECONDS = 1800
 PAYABLE_STATUSES = ("pending_payment", "rejected", "resend_requested")
 CLOSED_STATUSES = ("expired", "canceled", "cancelled", "failed")
@@ -44,13 +48,14 @@ STATUS_LABELS = {
     "canceled": "Dibatalkan",
     "cancelled": "Dibatalkan",
     "failed": "Gagal",
+    "mismatch": "Nominal tidak sesuai — diperiksa admin",
 }
 # GatewayError dipakai handler agar dispatch gateway seragam.
-GatewayError = SekalipayError
+GatewayError = SekalipayResellerError
 
 
 def is_ready(settings: Mapping[str, Any]) -> bool:
-    """True bila API key dan secret key SekaliPay sudah diisi admin."""
+    """True bila API key Reseller SekaliPay sudah diisi admin."""
 
     return settings_service.is_configured(settings)
 
@@ -62,23 +67,10 @@ def status_label(status: Any) -> str:
     return STATUS_LABELS.get(key, "Menunggu pembayaran")
 
 
-def _client(settings: Mapping[str, Any]) -> SekalipayClient:
-    return SekalipayClient(
-        settings_service.api_key(settings),
-        settings_service.secret_key(settings),
-        base_url=settings_service.base_url(settings),
-        timeout=30.0,
-    )
+def _int(value: Any, default: int = 0) -> int:
+    from services import skp
 
-
-async def _run(settings: Mapping[str, Any], method: str, *args: Any) -> Any:
-    """Jalankan satu panggilan klien SekaliPay di thread terpisah."""
-
-    def call() -> Any:
-        with _client(settings) as client:
-            return getattr(client, method)(*args)
-
-    return await asyncio.to_thread(call)
+    return skp.parse_amount(value, default)
 
 
 # ------------------------------------------------------------------- order
@@ -103,13 +95,13 @@ def _sanitize_ref(value: str) -> str:
 
     allowed = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
     text = "".join(ch if ch in allowed else "-" for ch in str(value or ""))
-    return text.strip("-_.")[:160] or f"INV-{int(time.time())}"
+    return text.strip("-_. ") or f"PSSM-{int(time.time())}"
 
 
 async def _gateway_ref(db: Database, invoice: object) -> str:
-    """``merchant_ref_id`` unik per percobaan pembayaran."""
+    """``ref_id`` unik top up (maks 50 karakter, tidak diawali awalan sistem)."""
 
-    base = _sanitize_ref(f"{invoice}-{int(time.time())}")
+    base = _sanitize_ref(f"PSSM-{invoice}-{int(time.time())}")[:50]
     candidate = base
     suffix = 1
     while (
@@ -121,7 +113,7 @@ async def _gateway_ref(db: Database, invoice: object) -> str:
     ):
         suffix += 1
         tail = f"-{suffix}"
-        candidate = base[: 160 - len(tail)] + tail
+        candidate = base[: 50 - len(tail)] + tail
     return candidate
 
 
@@ -152,24 +144,6 @@ async def active_transaction(
     return dict(row) if row is not None else None
 
 
-async def _customer(db: Database, order: Mapping[str, Any]) -> "tuple[str, str, str]":
-    """Nama, email, dan telepon pembeli untuk syarat API SekaliPay."""
-
-    name = ""
-    telegram_id = int(order.get("user_telegram_id") or 0)
-    if telegram_id:
-        row = await db.fetchone(
-            "SELECT full_name FROM users WHERE telegram_id = ?", (telegram_id,)
-        )
-        if row is not None:
-            name = str(row["full_name"] or "").strip()
-    return (
-        (name or f"Pelanggan {telegram_id}")[:100],
-        SEKALIPAY_CUSTOMER_EMAIL,
-        SEKALIPAY_CUSTOMER_PHONE,
-    )
-
-
 async def ensure_transaction(
     db: Database,
     order_kind: str,
@@ -187,6 +161,58 @@ async def ensure_transaction(
         )
 
 
+async def _refresh_row(
+    db: Database, settings: Mapping[str, Any], row: Mapping[str, Any]
+) -> "dict[str, Any]":
+    """Lengkapi link/QR yang belum terbit dengan ``ref_id`` yang SAMA."""
+
+    current = dict(row)
+    if settings_service.link_of(current):
+        return current
+    ref_id = str(current.get("gateway_ref") or "").strip()
+    if not ref_id:
+        return current
+    try:
+        data = await asyncio.to_thread(
+            settings_service.topup_sync,
+            settings,
+            ref_id,
+            str(current.get("payment_code") or ""),
+            int(current.get("base_amount") or 0),
+        )
+    except Exception:  # noqa: BLE001 - link belum siap bukan error fatal
+        logger.warning("Gagal melengkapi link top up SekaliPay %s.", ref_id, exc_info=True)
+        return current
+    link = settings_service.link_of(data)
+    changes: "dict[str, Any]" = {}
+    if link:
+        changes["payment_link"] = link
+        changes["checkout_url"] = link
+    qr = str(data.get("qr_link") or "").strip()
+    if qr:
+        changes["qr_url"] = qr
+    invoice = str(data.get("invoice") or "").strip()
+    if invoice and not current.get("invoice"):
+        changes["invoice"] = invoice
+    total = _int(data.get("amount"), 0)
+    if total:
+        changes["total_amount"] = total
+    expires = str(data.get("expired_at") or data.get("expires_at") or "").strip()
+    if expires and not current.get("expires_at"):
+        changes["expires_at"] = expires
+    if not changes:
+        return current
+    sets = ", ".join(f"{key} = ?" for key in changes)
+    await db.execute(
+        f"UPDATE sekalipay_orders SET {sets}, updated_at = ? WHERE id = ?",
+        list(changes.values()) + [utc_iso(), int(current["id"])],
+    )
+    fresh = await db.fetchone(
+        "SELECT * FROM sekalipay_orders WHERE id = ?", (int(current["id"]),)
+    )
+    return dict(fresh) if fresh is not None else current
+
+
 async def _ensure_transaction(
     db: Database,
     order_kind: str,
@@ -196,21 +222,25 @@ async def _ensure_transaction(
     payment_code: str = "",
 ) -> "dict[str, Any]":
     if not is_ready(settings):
-        raise SekalipayError(
-            "API key SekaliPay belum diisi admin. Pilih metode lain atau hubungi admin."
+        raise SekalipayResellerError(
+            "API key Reseller SekaliPay belum diisi admin. Pilih metode lain "
+            "atau hubungi admin.",
+            "NOT_CONFIGURED",
         )
     order_id = int(order["id"])
     deadline = parse_dt(order.get("payment_deadline"))
     if deadline is not None and deadline <= now_utc():
-        raise SekalipayError(
-            "Batas waktu pembayaran sudah lewat. Silakan buat pesanan baru."
+        raise SekalipayResellerError(
+            "Batas waktu pembayaran sudah lewat. Silakan buat pesanan baru.",
+            "DEADLINE_PASSED",
         )
-    amount = int(order.get("total_price") or 0)
+    amount = _int(order.get("total_price"), 0)
     if amount <= 0:
-        raise SekalipayError("Total pesanan tidak valid.")
+        raise SekalipayResellerError("Total pesanan tidak valid.", "INVALID_AMOUNT")
     if amount < MIN_AMOUNT:
-        raise SekalipayError(
-            f"Nominal minimum SekaliPay adalah {format_rupiah(MIN_AMOUNT)}."
+        raise SekalipayResellerError(
+            f"Nominal minimum SekaliPay adalah {format_rupiah(MIN_AMOUNT)}.",
+            "AMOUNT_MINIMUM",
         )
 
     existing = await db.fetchone(
@@ -218,48 +248,67 @@ async def _ensure_transaction(
         "AND status = 'pending'",
         (order_kind, order_id),
     )
-    if existing is not None and not deadline_passed(order, existing):
-        return dict(existing)
+    if existing is not None:
+        fresh = await _refresh_row(db, settings, existing)
+        if not deadline_passed(order, fresh):
+            return fresh
+        await db.execute(
+            "UPDATE sekalipay_orders SET status = 'expired', updated_at = ? "
+            "WHERE id = ? AND status = 'pending'",
+            (utc_iso(), int(fresh["id"])),
+        )
+
+    try:
+        channel = await asyncio.to_thread(settings_service.resolve_channel, settings)
+    except SekalipayResellerError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise SekalipayResellerError(
+            f"Gagal membaca channel SekaliPay: {exc}", "CHANNEL_ERROR"
+        ) from exc
+    if channel is None:
+        raise SekalipayResellerError(
+            "Tidak ada channel QRIS aktif di akun SekaliPay Reseller. "
+            "Aktifkan channel di dashboard SekaliPay atau hubungi admin.",
+            "CODE_NOT_FOUND_OR_INACTIVE",
+        )
+    code = str(channel.get("service") or "").strip()
+    minimum = _int(channel.get("minimum"), 0)
+    maximum = _int(channel.get("maximum"), 0)
+    if minimum and amount < minimum:
+        raise SekalipayResellerError(
+            f"Channel {channel.get('name') or code} minimal {format_rupiah(minimum)}.",
+            f"AMOUNT_MINIMUM_IS_{minimum}",
+        )
+    if maximum and amount > maximum:
+        raise SekalipayResellerError(
+            f"Channel {channel.get('name') or code} maksimal {format_rupiah(maximum)}.",
+            f"AMOUNT_MAXIMUM_IS_{maximum}",
+        )
 
     reference = await _gateway_ref(db, order.get("invoice"))
-    name, email, phone = await _customer(db, order)
-    code = str(payment_code or "").strip() or settings_service.payment_code(settings)
     try:
-        data = await _run(
-            settings,
-            "create_payment",
-            reference,
-            amount,
-            code,
-            name,
-            email,
-            phone,
-            settings_service.callback_url(settings),
-            settings_service.return_url(settings),
-            f"Invoice {order.get('invoice')}",
+        data = await asyncio.to_thread(
+            settings_service.topup_sync, settings, reference, code, amount
         )
-    except SekalipayError as exc:
-        message = str(exc)
-        if exc.code == "RETURN_URL_REQUIRED":
-            message = (
-                "URL kembali belum diatur. Isi SEKALIPAY_RETURN_URL di panel "
-                "atau Return URL di dashboard SekaliPay."
-            )
-        elif exc.code == "PAYMENT_METHOD_NOT_AVAILABLE":
-            message = (
-                f"Kode metode '{code}' tidak tersedia di akun SekaliPay. "
-                "Ubah kode metode di menu SekaliPay."
-            )
-        logger.warning("SekaliPay gagal membuat tagihan %s: %s", order.get("invoice"), exc)
-        raise SekalipayError(f"Pembayaran otomatis gagal dibuat: {message}") from exc
+    except SekalipayResellerError as exc:
+        friendly = settings_service.friendly_error(exc)
+        logger.warning("SekaliPay gagal membuat top up %s: %s", order.get("invoice"), exc)
+        raise SekalipayResellerError(
+            f"Pembayaran otomatis gagal dibuat: {friendly}", str(exc.code or "")
+        ) from exc
 
     now = utc_iso()
-    expires = parse_dt(data.get("expired_at"))
+    expires = parse_dt(data.get("expired_at") or data.get("expires_at"))
     if expires is None:
         expires = now_utc() + timedelta(seconds=DEFAULT_TTL_SECONDS)
     if deadline is not None and deadline < expires:
         expires = deadline
-    total = int(data.get("total") or amount)
+    total = _int(data.get("amount"), amount) or amount
+    link = settings_service.link_of(data)
+    invoice = str(data.get("invoice") or "").strip()
+    qr_link = str(data.get("qr_link") or "").strip()
+    payment_name = str(channel.get("name") or code)[:120]
     await db.execute(
         """
         INSERT INTO sekalipay_orders(
@@ -291,14 +340,14 @@ async def _ensure_transaction(
             order_kind,
             order_id,
             reference,
-            str(data.get("invoice") or ""),
+            invoice,
             amount,
             total,
-            str(data.get("payment_link") or ""),
-            str(data.get("qr_link") or ""),
-            str(data.get("payment_link") or ""),
+            link,
+            qr_link,
+            link,
             str(data.get("payment_code") or code),
-            str(data.get("payment_name") or status_label("pending")),
+            payment_name,
             int(method.get("id") or 0) or None,
             str(method.get("label") or LABEL)[:120],
             utc_iso(expires),
@@ -311,7 +360,7 @@ async def _ensure_transaction(
         (order_kind, order_id),
     )
     if row is None:  # pragma: no cover - proteksi tambahan
-        raise SekalipayError("Tagihan SekaliPay gagal disimpan.")
+        raise SekalipayResellerError("Tagihan SekaliPay gagal disimpan.", "STORE_ERROR")
     return dict(row)
 
 
@@ -333,26 +382,32 @@ async def settle_paid(
     order_id = int(row.get("order_id") or 0)
     table = _order_table(order_kind)
     base = int(row.get("base_amount") or 0)
-    billed = int(data.get("amount") or base)
-    total = int(data.get("total") or row.get("total_amount") or base)
+    paid_total = int(row.get("total_amount") or base) or base
+    credited = int(data.get("price") or data.get("amount") or base) or base
     method_label = str(row.get("method_label") or LABEL)
     method_id = int(row.get("method_id") or 0) or None
 
-    if base and billed != base:
-        logger.warning(
-            "Nominal SekaliPay %s tidak sama dengan tagihan %s (%s).",
-            billed,
-            base,
-            row.get("gateway_ref"),
+    if base and credited < base:
+        changed = await db.execute(
+            "UPDATE sekalipay_orders SET status = 'mismatch', gateway_status = 'mismatch', "
+            "updated_at = ? WHERE id = ? AND status = 'pending'",
+            (now, int(row["id"])),
         )
-        await notify.notify_admins(
-            bot,
-            "⚠️ <b>Nominal SekaliPay tidak sama</b>\n\n"
-            f"Invoice: <code>{esc(row.get('invoice') or row.get('gateway_ref'))}</code>\n"
-            f"Ditagih: <b>{format_rupiah(base)}</b>\n"
-            f"Diterima: <b>{format_rupiah(billed)}</b>\n\n"
-            "Pesanan tidak dilunasi otomatis. Periksa dashboard SekaliPay.",
-        )
+        if changed:
+            logger.warning(
+                "Nominal SekaliPay %s kurang dari tagihan: %s < %s.",
+                row.get("gateway_ref"),
+                credited,
+                base,
+            )
+            await notify.notify_admins(
+                bot,
+                "⚠️ <b>Nominal SekaliPay tidak sama</b>\n\n"
+                f"Invoice: <code>{esc(row.get('invoice') or row.get('gateway_ref'))}</code>\n"
+                f"Saldo masuk: <b>{format_rupiah(credited)}</b>\n"
+                f"Tagihan: <b>{format_rupiah(base)}</b>\n\n"
+                "Pesanan tidak dilunasi otomatis. Periksa dashboard SekaliPay.",
+            )
         return False
 
     late_order: "dict[str, Any] | None" = None
@@ -362,7 +417,7 @@ async def settle_paid(
             "UPDATE sekalipay_orders SET status = 'paid', gateway_status = 'paid', "
             "total_amount = ?, paid_at = ?, updated_at = ? "
             "WHERE id = ? AND status = 'pending'",
-            (total, now, now, int(row["id"])),
+            (paid_total, now, now, int(row["id"])),
         )
         claimed = cursor.rowcount == 1
         await cursor.close()
@@ -389,7 +444,7 @@ async def settle_paid(
                 (
                     0,
                     "sekalipay_paid_late",
-                    f"{order['invoice']} amount={billed} "
+                    f"{order['invoice']} amount={credited} "
                     f"status={order['payment_status']}",
                     now,
                 ),
@@ -424,7 +479,7 @@ async def settle_paid(
                     order_id,
                     method_id,
                     method_label[:120],
-                    billed or base,
+                    paid_total or base,
                     attempt,
                     now,
                 ),
@@ -436,7 +491,7 @@ async def settle_paid(
             (
                 0,
                 "sekalipay_paid",
-                f"{order['invoice']} amount={billed} ref={row.get('gateway_ref')}",
+                f"{order['invoice']} amount={credited} ref={row.get('gateway_ref')}",
                 now,
             ),
         )
@@ -446,7 +501,7 @@ async def settle_paid(
             bot,
             "⚠️ <b>Pembayaran SekaliPay masuk setelah invoice ditutup</b>\n\n"
             f"Invoice: <code>{esc(late_order['invoice'])}</code>\n"
-            f"Nominal: <b>{format_rupiah(billed)}</b>\n"
+            f"Nominal: <b>{format_rupiah(credited)}</b>\n"
             f"Status pesanan: {esc(late_order['payment_status'])}\n\n"
             "Periksa dashboard SekaliPay dan tindak lanjuti manual "
             "(refund atau buat pesanan baru).",
@@ -462,7 +517,8 @@ async def settle_paid(
         bot,
         "⚡ <b>Pembayaran SekaliPay Lunas</b>\n\n"
         f"Invoice: <code>{esc(order['invoice'])}</code>\n"
-        f"Nominal: <b>{format_rupiah(billed)}</b>\n"
+        f"Total dibayar: <b>{format_rupiah(paid_total)}</b>\n"
+        f"Saldo masuk: <b>{format_rupiah(credited)}</b>\n"
         f"Referensi: <code>{esc(row.get('gateway_ref'))}</code>\n"
         f"Status verifikasi: {'✅ diteruskan' if ok else '⚠️ perlu dicek'}"
         + ("" if ok else f"\nAlasan: {esc(message)}"),
@@ -473,7 +529,7 @@ async def settle_paid(
 async def settle_webhook(
     bot, db: Database, reference: str, data: Mapping[str, Any]
 ) -> "tuple[bool, str]":
-    """Proses satu webhook SekaliPay berdasarkan ``merchant_ref_id``."""
+    """Proses webhook lama berdasarkan referensi. Aman karena kredit tetap dicek."""
 
     row = await db.fetchone(
         "SELECT * FROM sekalipay_orders WHERE gateway_ref = ? COLLATE NOCASE LIMIT 1",
@@ -481,50 +537,30 @@ async def settle_webhook(
     )
     if row is None:
         return False, f"Tidak ada tagihan dengan referensi {reference}."
-    current = str(data.get("status") or "").lower()
-    if current in ("paid", "completed"):
-        ok = await settle_paid(bot, db, row, data)
-        return ok, "Pembayaran diterima." if ok else "Pembayaran sudah diproses."
-    if current in CLOSED_STATUSES:
-        await db.execute(
-            "UPDATE sekalipay_orders SET status = ?, gateway_status = ?, "
-            "updated_at = ? WHERE id = ? AND status = 'pending'",
-            (current, current, utc_iso(), int(row["id"])),
-        )
-        return True, f"Tagihan ditandai {current}."
-    return True, "Status masih menunggu."
-
-
-async def _sync_row(
-    bot,
-    db: Database,
-    row: Mapping[str, Any],
-    data: Mapping[str, Any],
-) -> "bool | None":
-    """Terapkan satu status gateway. ``True`` bila baru dilunasi."""
-
-    current = str(data.get("status") or "pending").lower()
-    if current in ("paid", "completed"):
-        if await settle_paid(bot, db, row, data):
-            return True
-        return None
-    if current in CLOSED_STATUSES:
-        await db.execute(
-            "UPDATE sekalipay_orders SET status = ?, gateway_status = ?, "
-            "updated_at = ? WHERE id = ? AND status = 'pending'",
-            (current, current, utc_iso(), int(row["id"])),
-        )
-        return None
-    if current == "pending":
-        expires = parse_dt(row.get("expires_at"))
-        if expires is not None and expires < now_utc():
-            await db.execute(
-                "UPDATE sekalipay_orders SET status = 'expired', "
-                "gateway_status = 'pending', updated_at = ? "
-                "WHERE id = ? AND status = 'pending'",
-                (utc_iso(), int(row["id"])),
+    settings = await db.get_settings()
+    entry = None
+    if is_ready(settings):
+        try:
+            entry = await asyncio.to_thread(
+                settings_service.credit_for,
+                settings,
+                str(row.get("gateway_ref") or ""),
+                str(row.get("invoice") or ""),
             )
-    return None
+        except Exception:  # noqa: BLE001 - webhook tanpa kredit valid ditolak
+            logger.warning("Cek kredit webhook SekaliPay gagal.", exc_info=True)
+    if entry is None:
+        return True, "Status masih menunggu kredit top up."
+    ok = await settle_paid(bot, db, row, entry)
+    return ok, "Pembayaran diterima." if ok else "Pembayaran sudah diproses."
+
+
+async def _mark_expired(db: Database, row: Mapping[str, Any]) -> None:
+    await db.execute(
+        "UPDATE sekalipay_orders SET status = 'expired', updated_at = ? "
+        "WHERE id = ? AND status = 'pending'",
+        (utc_iso(), int(row["id"])),
+    )
 
 
 async def check_and_settle(
@@ -534,7 +570,7 @@ async def check_and_settle(
     order_kind: str,
     order_id: int,
 ) -> "tuple[bool, str, dict[str, Any] | None]":
-    """Periksa status satu tagihan sekarang (tombol pembeli)."""
+    """Periksa kredit top up satu tagihan sekarang (tombol pembeli)."""
 
     row = await db.fetchone(
         "SELECT * FROM sekalipay_orders WHERE order_kind = ? AND order_id = ? "
@@ -543,32 +579,63 @@ async def check_and_settle(
     )
     if row is None:
         return False, "Tagihan belum dibuat. Buka kembali info pembayaran.", None
-    if str(row["status"]) == "paid":
-        return False, "Pembayaran ini sudah lunas.", dict(row)
-    if not is_ready(settings):
-        return False, "SekaliPay belum diaktifkan admin.", dict(row)
-    try:
-        data = await _run(settings, "payment_status", str(row["gateway_ref"]))
-    except SekalipayError as exc:
-        return False, f"Gagal memeriksa pembayaran: {exc}", dict(row)
-
-    current = str(data.get("status") or "").lower()
-    if current in ("paid", "completed"):
-        settled = await settle_paid(bot, db, row, data)
+    current_row = dict(row)
+    state = str(current_row.get("status") or "").lower()
+    if state == "paid":
+        return False, "Pembayaran ini sudah lunas.", current_row
+    if state == "mismatch":
         return (
-            True,
+            False,
+            "Nominal pembayaran tidak sesuai. Admin sedang memeriksa.",
+            current_row,
+        )
+    if state in CLOSED_STATUSES:
+        return (
+            False,
+            f"Tagihan {status_label(state).lower()}. Silakan buat ulang.",
+            current_row,
+        )
+    if not is_ready(settings):
+        return False, "SekaliPay belum diaktifkan admin.", current_row
+    try:
+        current_row = await _refresh_row(db, settings, current_row)
+        entry = await asyncio.to_thread(
+            settings_service.credit_for,
+            settings,
+            str(current_row.get("gateway_ref") or ""),
+            str(current_row.get("invoice") or ""),
+        )
+    except Exception as exc:  # noqa: BLE001 - tampilkan pesan aman
+        logger.warning("Gagal memeriksa pembayaran SekaliPay: %s", exc)
+        return False, "Gagal memeriksa pembayaran. Coba lagi sebentar.", current_row
+    if entry is not None:
+        settled = await settle_paid(bot, db, current_row, entry)
+        fresh = await db.fetchone(
+            "SELECT * FROM sekalipay_orders WHERE id = ?", (int(current_row["id"]),)
+        )
+        return (
+            settled,
             "Pembayaran diterima. Pesanan sedang diproses."
             if settled
-            else "Pembayaran sudah tercatat sebelumnya.",
-            dict(row),
+            else "Pembayaran sudah tercatat atau perlu dicek admin.",
+            dict(fresh) if fresh is not None else current_row,
         )
-    if current in CLOSED_STATUSES:
-        await _sync_row(bot, db, row, data)
-        return False, f"Tagihan {status_label(current).lower()}. Silakan buat ulang.", dict(row)
-    awaiting = await _sync_row(bot, db, row, data)
-    if awaiting:
-        return True, "Pembayaran diterima. Pesanan sedang diproses.", dict(row)
-    return False, "Pembayaran belum terdeteksi. Tunggu sebentar lalu cek lagi.", dict(row)
+    expires = parse_dt(current_row.get("expires_at"))
+    if expires is not None and expires <= now_utc():
+        await _mark_expired(db, current_row)
+        fresh = await db.fetchone(
+            "SELECT * FROM sekalipay_orders WHERE id = ?", (int(current_row["id"]),)
+        )
+        return (
+            False,
+            "Tagihan kedaluwarsa. Silakan buat ulang.",
+            dict(fresh) if fresh is not None else current_row,
+        )
+    return (
+        False,
+        "Pembayaran belum terdeteksi. Tunggu sebentar lalu cek lagi.",
+        current_row,
+    )
 
 
 async def cancel_transaction(
@@ -600,34 +667,38 @@ async def cancel_transaction(
             )
         if is_ready(settings):
             try:
-                data = await _run(settings, "payment_status", str(row["gateway_ref"]))
-                if str(data.get("status") or "").lower() in ("paid", "completed"):
-                    await settle_paid(bot, db, row, data)
+                entry = await asyncio.to_thread(
+                    settings_service.credit_for,
+                    settings,
+                    str(row.get("gateway_ref") or ""),
+                    str(row.get("invoice") or ""),
+                )
+                if entry is not None:
+                    await settle_paid(bot, db, row, entry)
                     return (
                         False,
                         "Pembayaran ternyata sudah diterima. Pesanan diproses, "
                         "tagihan tidak dibatalkan.",
                     )
-            except SekalipayError as exc:
-                logger.info("Cek status sebelum batal gagal: %s", exc)
+            except Exception as exc:  # noqa: BLE001
+                logger.info("Cek kredit sebelum batal gagal: %s", exc)
 
         changed = await db.execute(
             "UPDATE sekalipay_orders SET status = 'cancelled', "
-            "gateway_status = COALESCE(gateway_status, 'pending'), updated_at = ? "
-            "WHERE id = ? AND status = 'pending'",
+            "updated_at = ? WHERE id = ? AND status = 'pending'",
             (utc_iso(), int(row["id"])),
         )
         if not changed:
             return False, "Tagihan sudah tidak aktif."
         return (
             True,
-            "Pembayaran dibatalkan di bot. Bila link tetap dibayar, admin "
+            "Pembayaran dibatalkan di bot. Bila tagihan tetap dibayar, admin "
             "diberi tahu agar memeriksa.",
         )
 
 
 async def poll_pending(bot, db: Database, limit: int = 5) -> int:
-    """Periksa tagihan yang masih menunggu pembayaran."""
+    """Periksa kredit top up untuk tagihan yang masih menunggu pembayaran."""
 
     settings = await db.get_settings()
     if not is_ready(settings):
@@ -637,20 +708,36 @@ async def poll_pending(bot, db: Database, limit: int = 5) -> int:
         "ORDER BY id ASC LIMIT ?",
         (limit,),
     )
+    if not rows:
+        return 0
+    try:
+        entries = await asyncio.to_thread(settings_service.credits_sync, settings)
+    except Exception as exc:  # noqa: BLE001 - satu gangguan tidak menghentikan bot
+        logger.info("Cek mutasi SekaliPay gagal: %s", exc)
+        return 0
     settled = 0
     for row in rows:
         try:
-            data = await _run(settings, "payment_status", str(row["gateway_ref"]))
-        except SekalipayError as exc:
-            logger.info("Cek status SekaliPay %s gagal: %s", row["gateway_ref"], exc)
-            continue
-        if await _sync_row(bot, db, row, data):
-            settled += 1
+            fresh = await _refresh_row(db, settings, row)
+            entry = settings_service.match_credit(
+                entries,
+                str(fresh.get("gateway_ref") or ""),
+                str(fresh.get("invoice") or ""),
+            )
+            if entry is not None:
+                if await settle_paid(bot, db, fresh, entry):
+                    settled += 1
+                continue
+            expires = parse_dt(fresh.get("expires_at"))
+            if expires is not None and expires <= now_utc():
+                await _mark_expired(db, fresh)
+        except Exception:  # noqa: BLE001 - satu tagihan gagal, lanjut
+            logger.exception("Cek tagihan SekaliPay %s gagal.", row.get("gateway_ref"))
     return settled
 
 
 def qr_image(invoice: object, transaction: object) -> None:
-    """SekaliPay memakai halaman pembayaran; bot tidak menyimpan QR lokal."""
+    """SekaliPay memakai halaman/link pembayaran; bot tidak menyimpan QR lokal."""
 
     return None
 
@@ -658,14 +745,16 @@ def qr_image(invoice: object, transaction: object) -> None:
 def payment_text(
     order: Mapping[str, Any], transaction: Mapping[str, Any], store: str
 ) -> str:
-    """Teks instruksi pembayaran SekaliPay."""
+    """Teks instruksi pembayaran QRIS SekaliPay Reseller."""
 
-    base = int(transaction.get("base_amount") or order.get("total_price") or 0)
-    total = int(transaction.get("total_amount") or base)
+    base = _int(transaction.get("base_amount"), 0) or _int(order.get("total_price"), 0)
+    total = _int(transaction.get("total_amount"), 0) or base
     deadline = fmt_deadline(
         transaction.get("expires_at"), order.get("payment_deadline")
     )
-    link = str(transaction.get("payment_link") or "").strip()
+    link = str(
+        transaction.get("payment_link") or transaction.get("qr_url") or ""
+    ).strip()
     lines = [
         f"⚡ <b>{esc(transaction.get('method_label') or LABEL)}</b>",
         "",
@@ -677,20 +766,20 @@ def payment_text(
     if total and total != base:
         lines.append(
             f"Total Bayar: <b>{format_rupiah(total)}</b> "
-            "(termasuk biaya layanan)"
+            "(termasuk biaya channel)"
         )
     lines += [
         f"Status: <b>{esc(status_label(transaction.get('status')))}</b>",
         f"Batas Waktu: {deadline}",
         "",
         "<b>Cara bayar</b>",
-        "1. Buka link pembayaran di bawah.",
-        "2. Pilih QRIS atau kanal lain, lalu bayar sesuai nominal.",
+        "1. Buka link QRIS di bawah, lalu scan atau bayar lewat halaman itu.",
+        "2. Bayar tepat sebesar Total Bayar di atas.",
         "3. Setelah membayar, tekan tombol 🔄 CEK PEMBAYARAN.",
         "Pembayaran dicek sistem tiap 20 detik; pesanan diproses tanpa menunggu admin.",
     ]
     if link:
-        lines += ["", f"Link Pembayaran:\n{esc(link)}"]
+        lines += ["", f"Link QRIS:\n{esc(link)}"]
     if transaction.get("invoice"):
         lines.append("")
         lines.append(f"Nomor Tagihan: <code>{esc(transaction.get('invoice'))}</code>")

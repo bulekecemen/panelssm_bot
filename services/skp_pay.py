@@ -1,7 +1,8 @@
 """Pembayaran QRIS otomatis untuk pesanan katalog SKP.
 
-Tiga gateway yang sudah ada dipakai ulang: SekaliPay merchant, ZANNPAY, dan
-TOKOSHOPP. Tagihan disimpan di ``skp_gateway_orders`` (satu baris per pesanan).
+Tiga gateway yang sudah ada dipakai ulang: SekaliPay **Reseller API** (top up
+QRIS), ZANNPAY, dan TOKOSHOPP. Tagihan disimpan di ``skp_gateway_orders``
+(satu baris per pesanan).
 
 Alur: ``create_payment`` membuat tagihan, webhook atau job ``skp_pay`` (20
 detik) mendeteksi lunas, lalu ``settle`` menandai pesanan lunas dan langsung
@@ -23,7 +24,7 @@ from typing import Any, Mapping
 
 from database import Database
 from services import notify, skp, sekalipay_pay, tokoshopp_pay, zannpay_pay
-from sekalipay.client import SekalipayClient
+from sekalipay.reseller import SekalipayResellerError
 from tokoshopp import TokoshoppClient
 from utils.helpers import esc, fmt_deadline, format_rupiah, now_utc, parse_dt, utc_iso
 from zannpay import ZannpayClient
@@ -75,13 +76,6 @@ def ready(settings: Mapping[str, Any], kind: str) -> bool:
 def _client(kind: str, settings: Mapping[str, Any]) -> Any:
     """Klien gateway siap pakai (sinkron)."""
 
-    if kind == "sekalipay":
-        return SekalipayClient(
-            sekalipay_pay.api_key(settings),
-            sekalipay_pay.secret_key(settings),
-            base_url=sekalipay_pay.base_url(settings),
-            timeout=30.0,
-        )
     if kind == "zannpay":
         return ZannpayClient(
             zannpay_pay.merchant(settings),
@@ -135,25 +129,34 @@ def _create_sync(
 
     note = f"Invoice {reference}"
     if kind == "sekalipay":
-        data = _call(
-            _client(kind, settings),
-            "create_payment",
-            reference,
-            amount,
-            sekalipay_pay.payment_code(settings),
-            name,
-            "",
-            "",
-            sekalipay_pay.callback_url(settings),
-            sekalipay_pay.return_url(settings),
-            note,
-        )
+        try:
+            channel = sekalipay_pay.resolve_channel(settings)
+            if channel is None:
+                raise SkpPayError(
+                    "Tidak ada channel QRIS aktif di akun SekaliPay Reseller."
+                )
+            data = sekalipay_pay.topup_sync(
+                settings,
+                reference,
+                str(channel.get("service") or ""),
+                int(amount),
+            )
+        except SekalipayResellerError as exc:
+            raise SkpPayError(
+                f"Pembayaran otomatis gagal dibuat: {sekalipay_pay.friendly_error(exc)}"
+            ) from exc
+        except SkpPayError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - pesan aman untuk pembeli
+            raise SkpPayError(f"Pembayaran otomatis gagal dibuat: {exc}") from exc
+        link = sekalipay_pay.link_of(data)
         return {
             "external_id": data.get("invoice") or "",
-            "pay_amount": int(data.get("total") or amount),
-            "payment_link": data.get("payment_link") or "",
+            "pay_amount": skp.parse_amount(data.get("amount"), int(amount)) or int(amount),
+            "payment_link": link,
             "qr_url": data.get("qr_link") or "",
-            "expires_at": data.get("expired_at"),
+            "checkout_url": link,
+            "expires_at": data.get("expired_at") or data.get("expires_at"),
             "gateway_status": data.get("status") or "pending",
         }
 
@@ -318,13 +321,15 @@ def _fetch_status(
     """Baca status tagihan dari gateway; kembalikan ``(status, nominal)``."""
 
     if kind == "sekalipay":
-        data = _call(
-            _client(kind, settings), "payment_status", str(row["reference"])
+        entries = sekalipay_pay.credits_sync(settings)
+        entry = sekalipay_pay.match_credit(
+            entries,
+            str(row.get("reference") or ""),
+            str(row.get("external_id") or ""),
         )
-        return (
-            str(data.get("status") or "").lower(),
-            int(data.get("total") or data.get("amount") or 0),
-        )
+        if entry is not None:
+            return "paid", skp.parse_amount(entry.get("amount"), 0)
+        return "pending", 0
 
     if kind == "zannpay":
         status = _call(_client(kind, settings), "get_status", str(row["reference"]))
