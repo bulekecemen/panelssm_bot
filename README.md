@@ -1907,7 +1907,7 @@ tidak pernah dikirim ke chat.
    Bila owner terlanjur salah: admin `ADMIN_IDS` mengirim **/resetowner**, atau
    owner menekan **♻️ Reset ID Owner** di layar Userbot.
 5. `USERBOT_OWNER_ID` di `.env` hanya cadangan bila menu belum diisi.
-6. Jalankan `pip install -r requirements.txt` (memasang `telethon`), lalu restart.
+6. Jalankan `pip install -r requirements.txt` (memasang `pyrofork`/Pyrogram), lalu restart.
 
 `USERBOT_API_ID` / `USERBOT_API_HASH` di `.env` masih dibaca sebagai cadangan
 bila database belum punya nilai. Nilai dari menu bot selalu dipakai lebih dulu.
@@ -1918,26 +1918,14 @@ Menu Admin → **🤖 JADI USERBOT** → baca syarat & peringatan → **✅ Saya
 Lanjutkan** → kirim nomor `+62…` → kirim kode OTP → (bila ada) password 2FA.
 Session aktif langsung tersambung ulang saat bot restart.
 
-### 29.2a Login QR (tanpa OTP)
+### 29.2a Login hanya lewat OTP
 
-Telegram kadang menolak kode OTP dengan pesan *“Incomplete login attempt … sign
-in was not allowed, because this code was previously shared”*. Kode yang
-diketik di chat dianggap dibagikan, jadi login dibatalkan dan kode langsung
-kedaluwarsa. Untuk kasus ini pakai **📷 Login QR (Tanpa OTP)**:
-
-1. Tekan **📷 Login QR (Tanpa OTP)** di layar Userbot (atau di layar Langkah 1).
-2. Bot menampilkan tautan `tg://login?token=…`. Ketuk tautan itu di aplikasi
-   Telegram akun owner, atau salin dan buka di aplikasi tersebut.
-3. Setujui **Masuk ke perangkat ini**. Bot mengirim pesan setelah session aktif.
-4. Bila akun memakai password 2FA, tekan **🔐 Password 2FA** lalu kirim password.
-
-Token QR berlaku sekitar 30 detik. Bila kedaluwarsa sebelum disetujui, bot
-mengirim tautan baru otomatis (maksimal 10 kali). Tombol **🔄 QR Baru** membuat
-token baru kapan saja; **⬅️ Userbot** membatalkan proses. Bila login ulang
-dibatalkan (tombol Batal, `/cancel`, atau kata `batal`), session lama
-disambungkan lagi dan layar menampilkan status sebenarnya: **Aktif**,
-**Terputus (session tersimpan)**, atau **Nonaktif**. Tombol **🔌 Logout /
-Putuskan** menghapus session dari database; akun Telegram tidak dihapus.
+Login QR tidak disediakan lagi. Semua login memakai nomor telepon dan kode
+OTP. Bila login ulang dibatalkan (tombol Batal, `/cancel`, atau kata `batal`),
+session lama disambungkan lagi dan layar menampilkan status sebenarnya:
+**Aktif**, **Terputus (session tersimpan)**, atau **Nonaktif**. Tombol
+**🔌 Logout / Putuskan** menghapus session dari database; akun Telegram tidak
+dihapus.
 
 ### 29.3 Perintah userbot (ketik di Saved Messages)
 

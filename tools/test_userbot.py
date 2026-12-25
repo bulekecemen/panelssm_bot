@@ -228,61 +228,17 @@ async def main():
         ) = original
         await userbot.stop()
 
-    # Login QR: tanpa kode OTP, tautan dikirim, session disimpan setelah disetujui.
-    class FakeToken:
-        token = b"abc"
+    # Login hanya lewat OTP; opsi QR sudah dihapus dari layanan dan menu.
+    import keyboards.admin_kb as admin_kb
 
-    class FakeQRClient:
-        def __init__(self):
-            self.session = FakeSession()
-            self.approved = False
-            self.disconnected = False
-            self.qr_calls = 0
-
-        async def connect(self):
-            return None
-
-        async def sign_in_qrcode(self):
-            self.qr_calls += 1
-            if self.qr_calls == 1:
-                return FakeToken()
-            return FakeMe()
-
-        async def _wait_for_update_login_token(self):
-            self.approved = True
-            return None
-
-        async def get_me(self):
-            return FakeMe()
-
-        async def export_session_string(self):
-            return "session-rahasia-123"
-
-        async def disconnect(self):
-            self.disconnected = True
-
-    qr_client = FakeQRClient()
-    userbot._client = None
-    userbot.get_credentials = fake_credentials
-    userbot.pyrogram_available = lambda: True
-    userbot._new_client = lambda session="", api_id=0, api_hash="": qr_client
-    try:
-        ok, link = await userbot.request_qr(db, 111, None)
-        check("login QR menerima tautan", ok and link.startswith("tg://login"))
-        check("login QR tercatat pending", userbot.has_pending_login(111))
-        task = userbot._qr_tasks.get(111)
-        for _ in range(50):
-            if task is None or task.done():
-                break
-            await asyncio.sleep(0.01)
-        row = await userbot.get_row(db)
-        check("QR disetujui menyimpan session", row is not None and bool(row["session_enc"]))
-        check("QR memakai kredensial aktif", userbot._client is qr_client)
-    finally:
-        userbot.get_credentials = original[1]
-        userbot.pyrogram_available = original[2]
-        userbot._new_client = original[3]
-        await userbot.stop()
+    check("layanan login QR sudah dihapus", not hasattr(userbot, "request_qr"))
+    rules = admin_kb.userbot_rules().inline_keyboard
+    rules_data = [button.callback_data for row in rules for button in row]
+    check("menu syarat userbot tanpa tombol QR", "adm:ub:qr" not in rules_data)
+    step = admin_kb.userbot_phone_step().inline_keyboard
+    step_data = [button.callback_data for row in step for button in row]
+    check("langkah nomor userbot hanya Batal", step_data == ["adm:ub"])
+    check("keyboard QR dihapus", not hasattr(admin_kb, "userbot_qr"))
 
     if not await userbot.configured(db):
         ok, message = await userbot.request_code(db, 111, "+628123456789")
@@ -580,9 +536,20 @@ async def main():
         bool(help_msg.replies) and ".addsaldo" in help_msg.replies[-1],
     )
 
+    account_msg = make_message(".status", sender=999, chat_id=999)
+    await handler.original_callback(handler_client, account_msg)
+    check(
+        "handler menjawab dari akun userbot yang beda dari ID admin",
+        bool(account_msg.replies) and "Status bot" in account_msg.replies[-1],
+    )
+
     no_dot = make_message("status")
     await handler.original_callback(handler_client, no_dot)
     check("handler diam untuk teks tanpa titik", not no_dot.replies)
+
+    outgoing_other = make_message(".status", sender=111, chat_id=222)
+    await handler.original_callback(handler_client, outgoing_other)
+    check("handler diam untuk chat dengan orang lain", not outgoing_other.replies)
 
     other_chat = make_message(".status", sender=111, chat_id=222)
     await handler.original_callback(handler_client, other_chat)
@@ -619,6 +586,21 @@ async def main():
 
     await handler.original_callback(handler_client, SilentMessage())
     check("handler tidak crash saat balasan ditolak", True)
+
+    class FakeInvokeClient:
+        def __init__(self):
+            self.requests = []
+
+        async def invoke(self, request):
+            self.requests.append(type(request).__name__)
+            return None
+
+    invoke_client = FakeInvokeClient()
+    await userbot._request_update_state(invoke_client)
+    check(
+        "state update diminta setelah connect",
+        invoke_client.requests == ["GetState"],
+    )
 
     await db.close()
 

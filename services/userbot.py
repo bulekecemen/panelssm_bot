@@ -14,7 +14,6 @@ berjalan normal dan userbot berstatus nonaktif.
 from __future__ import annotations
 
 import asyncio
-import base64
 import inspect
 import logging
 import time
@@ -57,12 +56,6 @@ _client: Any = None
 _pending: "dict[int, Any]" = {}
 _pending_phone: "dict[int, str]" = {}
 _pending_hash: "dict[int, str]" = {}
-# Bot dan task penunggu untuk login QR (tanpa kode OTP).
-_pending_bot: "dict[int, Any]" = {}
-_qr_tasks: "dict[int, Any]" = {}
-# Token QR Telegram berlaku ~30 detik; ulangi beberapa kali sebelum menyerah.
-QR_WAIT = 30
-QR_ROUNDS = 10
 
 
 async def get_credentials(db) -> "tuple[int, str]":
@@ -266,6 +259,27 @@ def _is_online(client: Any) -> bool:
     return bool(value)
 
 
+async def _request_update_state(client: Any) -> None:
+    """Panggil ``updates.GetState`` seperti ``Client.start`` Pyrogram.
+
+    Tanpa panggilan ini Telegram tidak mulai mengirim update ke session yang
+    tersambung lewat ``connect()`` saja, sehingga perintah di Saved Messages
+    tidak pernah masuk ke handler. Klien palsu di tes dilewati.
+    """
+
+    invoker = getattr(client, "invoke", None)
+    if not callable(invoker):
+        return
+    try:
+        from pyrogram import raw
+
+        await asyncio.wait_for(
+            invoker(raw.functions.updates.GetState()), TIMEOUT
+        )
+    except Exception:  # noqa: BLE001 - koneksi tetap dicoba tanpa GetState
+        logger.warning("Gagal meminta state update userbot.", exc_info=True)
+
+
 async def _initialize(client: Any) -> None:
     """Mulai dispatcher Pyrogram sekali agar update/perintah masuk."""
 
@@ -298,17 +312,6 @@ async def _export_session(client: Any) -> str:
         value = save()
         return str(value or "")
     return ""
-
-
-def _qr_url(result: Any) -> str:
-    """Bangun tautan ``tg://login`` dari hasil ``sign_in_qrcode``."""
-
-    token = getattr(result, "token", None)
-    if not token:
-        return ""
-    if isinstance(token, (bytes, bytearray)):
-        token = base64.b64encode(bytes(token)).decode("ascii")
-    return f"tg://login?token={token}"
 
 
 async def _disconnect(client: Any) -> None:
@@ -413,6 +416,7 @@ async def resume(bot, db) -> None:
             client.me = me
         except Exception:  # noqa: BLE001 - atribut khusus Pyrogram
             pass
+        await _request_update_state(client)
         await _initialize(client)
         if _client is not None:
             await _disconnect(_client)
@@ -434,160 +438,14 @@ async def resume(bot, db) -> None:
 
 
 async def _drop_pending(owner_id: int) -> None:
-    """Hentikan login sementara (termasuk QR) tanpa menyentuh session aktif."""
+    """Hentikan login sementara tanpa menyentuh session aktif."""
 
     key = int(owner_id)
-    task = _qr_tasks.pop(key, None)
-    if task is not None and not task.done() and task is not asyncio.current_task():
-        task.cancel()
-        try:
-            await task
-        except BaseException:  # noqa: BLE001 - task yang dibatalkan boleh diam
-            pass
     client = _pending.pop(key, None)
     _pending_phone.pop(key, None)
     _pending_hash.pop(key, None)
-    _pending_bot.pop(key, None)
     if client is not None:
         await _disconnect(client)
-
-
-async def _qr_notify(bot, owner_id: int, text: str) -> None:
-    """Kirim kabar login QR ke chat owner; diam bila bot tidak tersedia."""
-
-    if bot is None:
-        return
-    try:
-        await bot.send_message(int(owner_id), str(text)[:3500])
-    except Exception:  # noqa: BLE001 - notifikasi tidak boleh menggagalkan login
-        logger.warning("Notifikasi login QR userbot gagal dikirim.", exc_info=True)
-
-
-async def request_qr(db, owner_id: int, bot=None) -> "tuple[bool, str]":
-    """Mulai login lewat QR/link ``tg://login``, tanpa kode OTP.
-
-    Telegram memblokir kode OTP yang dianggap dibagikan (mis. diketik di chat),
-    jadi QR adalah cara yang dianjurkan. Hasil ``(berhasil, url)``.
-    """
-
-    global _client
-    key = int(owner_id)
-    api_id, api_hash = await get_credentials(db)
-    if not (api_id and api_hash):
-        return False, "USERBOT_API_ID / USERBOT_API_HASH belum diatur. Buka Admin → Userbot → 🔑 API ID & Hash."
-    if not pyrogram_available():
-        return False, "Paket Pyrogram belum terpasang. Jalankan pip install -r requirements.txt."
-    await _drop_pending(key)
-    suspended = _client
-    if suspended is not None:
-        await _disconnect(suspended)
-        _client = None
-    try:
-        client = _new_client("", api_id, api_hash)
-        await asyncio.wait_for(client.connect(), TIMEOUT)
-        await _initialize(client)
-        token = await asyncio.wait_for(client.sign_in_qrcode(), TIMEOUT)
-        url = _qr_url(token)
-        if not url:
-            raise RuntimeError("Telegram tidak memberi token QR.")
-    except Exception as exc:  # noqa: BLE001 - pesan ke admin
-        logger.warning("Gagal memulai login QR userbot: %s", exc)
-        if suspended is not None:
-            try:
-                await asyncio.wait_for(suspended.connect(), TIMEOUT)
-                _client = suspended
-            except Exception:  # noqa: BLE001 - biarkan resume berikutnya mencoba
-                logger.warning("Session userbot lama belum bisa disambungkan.")
-        return False, _friendly_error(exc)
-    _pending[key] = client
-    _pending_phone[key] = ""
-    _pending_hash[key] = ""
-    _pending_bot[key] = bot
-    _qr_tasks[key] = asyncio.create_task(_watch_qr(db, key, client, token))
-    return True, url
-
-
-async def _wait_qr_update(client: Any, timeout: int) -> None:
-    """Tunggu Telegram mengirim UpdateLoginToken setelah QR dipindai."""
-
-    waiter = getattr(client, "_wait_for_update_login_token", None)
-    if not callable(waiter):
-        raise asyncio.TimeoutError
-    result = waiter()
-    if inspect.isawaitable(result):
-        await asyncio.wait_for(result, timeout)
-
-
-async def _watch_qr(db, owner_id: int, client: Any, token: Any) -> None:
-    """Tunggu persetujuan QR. Kirim tautan baru bila token kedaluwarsa."""
-
-    key = int(owner_id)
-    bot = _pending_bot.get(key)
-    try:
-        for _ in range(QR_ROUNDS):
-            try:
-                await _wait_qr_update(client, QR_WAIT)
-                result = await client.sign_in_qrcode()
-            except (asyncio.TimeoutError, TimeoutError):
-                try:
-                    result = await client.sign_in_qrcode()
-                except Exception as exc:  # noqa: BLE001 - QR tidak bisa dibuat lagi
-                    logger.warning("QR userbot gagal dibuat ulang: %s", exc)
-                    await _qr_notify(
-                        bot,
-                        key,
-                        "❌ Login QR berhenti: " + _friendly_error(exc)
-                        + "\nBuka Admin → Userbot untuk mencoba lagi.",
-                    )
-                    await _drop_pending(key)
-                    return
-                url = _qr_url(result)
-                if url:
-                    await _qr_notify(
-                        bot, key, "🔄 QR lama kedaluwarsa. Ini tautan baru:\n" + url
-                    )
-                else:
-                    activated, message = await _activate(db, key, client, "", bot)
-                    await _qr_notify(bot, key, message)
-                    return
-                continue
-            except Exception as exc:  # noqa: BLE001 - termasuk 2FA
-                name = type(exc).__name__.lower()
-                if "password" in name or "sessionpassword" in name:
-                    await _qr_notify(
-                        bot,
-                        key,
-                        "🔐 QR disetujui, tetapi akun memakai password 2FA. "
-                        "Buka Admin → Userbot → 🔐 Password 2FA, lalu kirim password.",
-                    )
-                    return
-                logger.warning("Login QR userbot gagal: %s", exc)
-                await _qr_notify(
-                    bot, key, "❌ Login QR gagal: " + _friendly_error(exc)
-                )
-                await _drop_pending(key)
-                return
-            # Masih berupa token berarti QR belum disetujui; tampilkan tautan baru.
-            if getattr(result, "token", None):
-                url = _qr_url(result)
-                if url:
-                    await _qr_notify(
-                        bot, key, "🔄 QR diperbarui. Ini tautan baru:\n" + url
-                    )
-                continue
-            # QR disetujui: simpan session.
-            activated, message = await _activate(db, key, client, "", bot)
-            await _qr_notify(bot, key, message)
-            if not activated:
-                return
-            return
-        await _qr_notify(
-            bot, key, "⌛ QR tidak disetujui. Buka Admin → Userbot untuk mencoba lagi."
-        )
-        await _drop_pending(key)
-    finally:
-        if _qr_tasks.get(key) is asyncio.current_task():
-            _qr_tasks.pop(key, None)
 
 
 async def request_code(db, owner_id: int, phone: str) -> "tuple[bool, str]":
@@ -611,6 +469,7 @@ async def request_code(db, owner_id: int, phone: str) -> "tuple[bool, str]":
     try:
         client = _new_client("", api_id, api_hash)
         await asyncio.wait_for(client.connect(), TIMEOUT)
+        await _request_update_state(client)
         sent = await asyncio.wait_for(client.send_code(phone), TIMEOUT)
         _pending[int(owner_id)] = client
         _pending_phone[int(owner_id)] = phone
@@ -662,7 +521,7 @@ async def submit_password(
     client = _pending.get(int(owner_id))
     phone = _pending_phone.get(int(owner_id))
     if client is None:
-        return "error", "Sesi login tidak ditemukan. Tekan JADI USERBOT atau 📷 Login QR lagi."
+        return "error", "Sesi login tidak ditemukan. Tekan JADI USERBOT lagi."
     try:
         await asyncio.wait_for(client.check_password(password), TIMEOUT)
     except Exception as exc:  # noqa: BLE001
@@ -702,6 +561,7 @@ async def _activate(
             client.me = me
         except Exception:  # noqa: BLE001 - atribut khusus Pyrogram
             pass
+        await _request_update_state(client)
         await _initialize(client)
         if _client is not None and _client is not client:
             await _disconnect(_client)
@@ -709,10 +569,8 @@ async def _activate(
         _pending.pop(int(owner_id), None)
         _pending_phone.pop(int(owner_id), None)
         _pending_hash.pop(int(owner_id), None)
-        _pending_bot.pop(int(owner_id), None)
         await db.audit(int(owner_id), "userbot_login", device[:120])
-        # Menu perintah §6.4 langsung tersedia setelah login, termasuk login QR
-        # yang tidak membawa objek bot utama.
+        # Menu perintah §6.4 langsung tersedia setelah login.
         from services import userbot_menu
 
         userbot_menu.register(client, db, bot, int(owner_id))
@@ -871,16 +729,11 @@ async def stop() -> None:
     _client = None
     if client is not None:
         await _disconnect(client)
-    for task in list(_qr_tasks.values()):
-        if not task.done():
-            task.cancel()
-    _qr_tasks.clear()
     for item in list(_pending.values()):
         await _disconnect(item)
     _pending.clear()
     _pending_phone.clear()
     _pending_hash.clear()
-    _pending_bot.clear()
 
 
 def _friendly_error(exc: Exception) -> str:
@@ -892,8 +745,8 @@ def _friendly_error(exc: Exception) -> str:
         "PhoneNumberBanned": "Nomor ini diblokir Telegram.",
         "PhoneCodeInvalid": "Kode OTP salah. Coba lagi.",
         "PhoneCodeExpired": (
-            "Kode OTP kedaluwarsa atau ditolak Telegram karena kode dianggap "
-            "dibagikan. Pakai 📷 Login QR (tanpa OTP)."
+            "Kode OTP kedaluwarsa atau ditolak Telegram. Tunggu beberapa menit, "
+            "lalu minta kode baru dari JADI USERBOT."
         ),
         "PhoneCodeEmpty": "Kode OTP kosong. Minta kode baru.",
         "SessionPasswordNeeded": (
@@ -919,8 +772,8 @@ def _friendly_error(exc: Exception) -> str:
         return "Kode OTP salah. Coba lagi."
     if "PHONE_CODE_EXPIRED" in upper:
         return (
-            "Kode OTP kedaluwarsa atau ditolak Telegram karena kode dianggap "
-            "dibagikan. Pakai 📷 Login QR (tanpa OTP)."
+            "Kode OTP kedaluwarsa atau ditolak Telegram. Tunggu beberapa menit, "
+            "lalu minta kode baru dari JADI USERBOT."
         )
     if "PASSWORD_HASH_INVALID" in upper:
         return "Password 2FA salah."
@@ -934,7 +787,8 @@ def _friendly_error(exc: Exception) -> str:
     if "previously shared" in low or "sign in was not allowed" in low:
         return (
             "Telegram menolak login ini karena kode OTP dianggap dibagikan. "
-            "Pakai 📷 Login QR (tanpa OTP)."
+            "Tunggu beberapa menit, lalu coba lagi dari JADI USERBOT. Jangan "
+            "kirim kode OTP ke chat lain."
         )
     return text[:200]
 
@@ -966,11 +820,11 @@ __all__ = [
     "get_row",
     "logout",
     "request_code",
-    "request_qr",
     "resume",
     "status",
     "stop",
     "submit_code",
     "submit_password",
     "pyrogram_available",
+    "_request_update_state",
 ]

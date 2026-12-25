@@ -88,10 +88,10 @@ def register(client: Any, db, bot, owner_id: int) -> bool:
             sender_id = int(getattr(sender, "id", 0) or 0)
             chat_id = int(getattr(getattr(message, "chat", None), "id", 0) or 0)
             outgoing = bool(getattr(message, "outgoing", False))
-            if sender_id != int(owner_id):
-                return
-            # Hanya pesan ke diri sendiri (Saved Messages), bukan chat orang lain.
-            if chat_id != int(owner_id) or not outgoing:
+            # Hanya pesan keluar di Saved Messages akun userbot itu sendiri,
+            # bukan chat dengan orang lain dan bukan pesan masuk. ID akun
+            # userbot boleh berbeda dari ID admin yang menekan login.
+            if not outgoing or not sender_id or chat_id != sender_id:
                 return
             reply = await dispatch(db, bot, int(owner_id), text)
         except Exception:  # noqa: BLE001 - userbot tidak boleh mati karena satu perintah
