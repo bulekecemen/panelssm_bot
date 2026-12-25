@@ -115,36 +115,22 @@ def userbot_menu(
 
 
 def userbot_rules() -> InlineKeyboardMarkup:
-    """Halaman syarat & peringatan sebelum login userbot."""
+    """Halaman syarat & peringatan sebelum login userbot (OTP saja)."""
 
     return kb(
         [
             [btn("✅ Saya Mengerti, Lanjutkan", "adm:ub:go", style="success")],
-            [btn("📷 Login QR (Tanpa OTP)", "adm:ub:qr", style="primary")],
             [btn("❌ Batal", "adm:ub", style="danger")],
         ]
     )
 
 
 def userbot_phone_step() -> InlineKeyboardMarkup:
-    """Pilihan cara login: kode OTP atau QR."""
+    """Tombol saat menunggu nomor atau kode OTP."""
 
     return kb(
         [
-            [btn("📷 Login QR (Tanpa OTP)", "adm:ub:qr", style="success")],
             [btn("❌ Batal", "adm:ub", style="danger")],
-        ]
-    )
-
-
-def userbot_qr() -> InlineKeyboardMarkup:
-    """Tombol selama login QR berjalan."""
-
-    return kb(
-        [
-            [btn("🔐 Password 2FA", "adm:ub:qrpass", style="primary")],
-            [btn("🔄 QR Baru", "adm:ub:qr", style="success")],
-            [btn("⬅️ Userbot", "adm:ub", style="primary")],
         ]
     )
 
@@ -673,13 +659,11 @@ def zannpay_menu(configured: bool = False) -> InlineKeyboardMarkup:
 
 
 def sekalipay_menu(configured: bool = False) -> InlineKeyboardMarkup:
-    """Pengaturan gateway SekaliPay (API key, secret, kode metode, tes)."""
+    """Pengaturan gateway SekaliPay Reseller (API key, channel QRIS, tes)."""
 
     rows: "list[list[InlineKeyboardButton]]" = [
         [btn("🔑 Simpan / Perbarui API Key", "adm:slp:key", style="primary")],
-        [btn("🔐 Simpan / Perbarui Secret Key", "adm:slp:secret", style="primary")],
-        [btn("💳 Ubah Kode Metode", "adm:slp:code", style="primary")],
-        [btn("↩️ Ubah Return URL", "adm:slp:return", style="primary")],
+        [btn("💳 Ubah Kode Channel QRIS", "adm:slp:code", style="primary")],
         [btn("🧪 Tes Koneksi API", "adm:slp:test", style="success")],
     ]
     if configured:
@@ -688,7 +672,14 @@ def sekalipay_menu(configured: bool = False) -> InlineKeyboardMarkup:
         )
     if not configured:
         rows.insert(
-            0, [btn("📖 Cara Mendapatkan Kredensial", "adm:slp:cara", style="primary")]
+            0,
+            [
+                btn(
+                    "📖 Cara Mendapatkan API Key Reseller",
+                    "adm:slp:cara",
+                    style="primary",
+                )
+            ],
         )
     rows.append([btn("⬅️ Payment Gateway", "adm:pk", style="primary")])
     return kb(rows)

@@ -22,7 +22,7 @@ from utils.helpers import utc_iso  # noqa: E402
 from admin import panel as admin_panel  # noqa: E402
 from handlers import user as user_handlers  # noqa: E402
 from keyboards import admin_kb, menus  # noqa: E402
-from services import animations, sekalipay_pay  # noqa: E402
+from services import animations, sekalipay_flow, sekalipay_pay  # noqa: E402
 
 ADMIN_ID = 12345
 BUYER_ID = 777
@@ -198,8 +198,12 @@ async def main() -> None:
         text, kb = await admin_click(ctx, "adm:slp")
         check("Payment Gateway SEKALIPAY" in text, "layar SekaliPay terbuka")
         check(
-            ("📖 Cara Mendapatkan Kredensial", "adm:slp:cara") in flat(kb),
+            ("📖 Cara Mendapatkan API Key Reseller", "adm:slp:cara") in flat(kb),
             "tombol cara tampil saat belum dikonfigurasi",
+        )
+        check(
+            not any(cb in ("adm:slp:secret", "adm:slp:return") for _, cb in flat(kb)),
+            "tombol secret key dan return URL merchant sudah hilang",
         )
         check(
             not any(cb == "adm:slp:add" for _, cb in flat(kb)),
@@ -208,27 +212,39 @@ async def main() -> None:
 
         print("2) Aktivasi sebelum kredensial ditolak")
         text, _ = await admin_click(ctx, "adm:slp:add")
-        check("Isi API key dan Secret Key SekaliPay lebih dulu" in text, "aktivasi dini ditolak")
+        check("Isi API Key Reseller SekaliPay lebih dulu" in text, "aktivasi dini ditolak")
         rows = await db.fetchall("SELECT * FROM payment_methods")
         check(len(rows) == 0, "belum ada metode SekaliPay di database")
 
-        print("3) Simpan API key dan Secret Key lewat input admin")
+        print("3) Simpan API key Reseller lewat input admin")
+        check(
+            sekalipay_pay.payment_code({}) == "QRIS_CUSTOM"
+            and sekalipay_pay.payment_code(await db.get_settings()) == "QRIS_CUSTOM",
+            "kode channel bawaan QRIS_CUSTOM",
+        )
+        check(
+            sekalipay_pay.base_url({"sekalipay_base_url": "https://sekalipay.com"})
+            == "https://sekalipay.com/api",
+            "base URL dinormalisasi ke /api",
+        )
         text, kb = await admin_click(ctx, "adm:slp:key")
-        check("API Key SekaliPay" in text, "prompt API key tampil")
+        check("API Key Reseller SekaliPay" in text, "prompt API key reseller tampil")
         check(ctx.user_data.get("admin_input", {}).get("kind") == "sekalipay_key", "state input API key diset")
 
-        text, kb = await admin_text(ctx, "mk_live_test_key_123456")
+        text, kb = await admin_text(ctx, "sk_live_test_key_123456")
         settings = await db.get_settings()
         raw_key = settings.get("sekalipay_api_key", "")
         check(secretbox.is_sealed(raw_key), "API key tersimpan terenkripsi")
         check(
-            secretbox.unseal(raw_key) == "mk_live_test_key_123456",
+            secretbox.unseal(raw_key) == "sk_live_test_key_123456",
             "API key bisa dibuka kembali oleh gateway",
         )
         check(bool(settings.get("sekalipay_api_key_updated_at")), "waktu update API key tercatat")
-        check("API key SEKALIPAY" in text and "disimpan" in text, "konfirmasi simpan API key tampil")
+        check("API key Reseller SEKALIPAY" in text and "disimpan" in text, "konfirmasi simpan API key tampil")
         check(not ctx.user_data.get("admin_input"), "state input dibersihkan setelah simpan")
-        check(ctx.bot.sent and "API key SEKALIPAY" in ctx.bot.sent[-1], "pesan konfirmasi dikirim")
+        check(ctx.bot.sent and "API key Reseller SEKALIPAY" in ctx.bot.sent[-1], "pesan konfirmasi dikirim")
+        check(sekalipay_pay.is_configured(settings), "gateway siap hanya dengan API key Reseller")
+        check(not settings.get("sekalipay_secret_key"), "secret key tidak lagi diminta")
 
         # Input tidak valid tidak menimpa kredensial.
         await admin_click(ctx, "adm:slp:key")
@@ -236,47 +252,35 @@ async def main() -> None:
         settings = await db.get_settings()
         check(
             secretbox.unseal(settings.get("sekalipay_api_key", ""))
-            == "mk_live_test_key_123456",
+            == "sk_live_test_key_123456",
             "API key tidak valid tidak menimpa nilai lama",
         )
         check("tidak valid" in text.lower(), "pesan tolak API key tidak valid tampil")
-
-        await admin_click(ctx, "adm:slp:secret")
-        text, kb = await admin_text(ctx, "sec_live_test_secret_123456")
-        settings = await db.get_settings()
-        raw_secret = settings.get("sekalipay_secret_key", "")
-        check(secretbox.is_sealed(raw_secret), "Secret key tersimpan terenkripsi")
         check(
-            secretbox.unseal(raw_secret) == "sec_live_test_secret_123456",
-            "Secret key bisa dibuka kembali oleh gateway",
+            sekalipay_pay.api_key({"skp_api_key": "sk_live_fallback_123456"})
+            == "sk_live_fallback_123456",
+            "API key jatuh ke setelan SekaliPay Reseller katalog bila gateway kosong",
         )
-        check(sekalipay_pay.is_configured(settings), "gateway dianggap siap setelah key + secret")
 
-        print("4) Kode metode dan Return URL")
+        print("4) Kode channel QRIS")
         await admin_click(ctx, "adm:slp:code")
-        text, _ = await admin_text(ctx, "qris_sp")
+        text, _ = await admin_text(ctx, "qris_custom")
         settings = await db.get_settings()
-        check(settings.get("sekalipay_payment_code") == "QRIS_SP", "kode metode disimpan kapital")
-        check(sekalipay_pay.payment_code(settings) == "QRIS_SP", "gateway membaca kode QRIS_SP")
+        check(settings.get("sekalipay_payment_code") == "QRIS_CUSTOM", "kode channel disimpan kapital")
+        check(sekalipay_pay.payment_code(settings) == "QRIS_CUSTOM", "gateway membaca kode QRIS_CUSTOM")
 
-        await admin_click(ctx, "adm:slp:return")
-        text, _ = await admin_text(ctx, "https://contoh.test/selesai")
+        await admin_click(ctx, "adm:slp:code")
+        text, _ = await admin_text(ctx, "bad code!")
         check(
-            sekalipay_pay.return_url(await db.get_settings()) == "https://contoh.test/selesai",
-            "Return URL tersimpan",
-        )
-        await admin_click(ctx, "adm:slp:return")
-        text, _ = await admin_text(ctx, "bukan-url")
-        check(
-            sekalipay_pay.return_url(await db.get_settings()) == "https://contoh.test/selesai",
-            "Return URL tidak valid ditolak",
+            sekalipay_pay.payment_code(await db.get_settings()) == "QRIS_CUSTOM",
+            "kode channel tidak valid ditolak",
         )
 
         print("5) Menu terkonfigurasi tidak membocorkan rahasia")
         text, kb = await admin_click(ctx, "adm:slp")
         check(
-            "mk_live_test_key_123456" not in text and "sec_live_test_secret_123456" not in text,
-            "nilai penuh rahasia tidak tampil di layar admin",
+            "sk_live_test_key_123456" not in text and "Reseller API" in text,
+            "nilai penuh API key tidak tampil dan layar memakai Reseller API",
         )
         check(
             ("➕ Aktifkan Metode SekaliPay", "adm:slp:add") in flat(kb),
@@ -413,6 +417,155 @@ async def main() -> None:
             not any(str(row["kind"]) == "sekalipay" for row in active),
             "metode SekaliPay nonaktif tidak muncul di daftar pembeli",
         )
+
+        print("10) Alur QRIS SekaliPay Reseller (top up + mutasi kredit)")
+        settings = await db.get_settings()
+        orig_channel = sekalipay_pay.resolve_channel
+        orig_topup = sekalipay_pay.topup_sync
+        orig_credit = sekalipay_pay.credit_for
+        orig_credits = sekalipay_pay.credits_sync
+        calls: "list[tuple[str, str, int]]" = []
+        topup_link = {"value": "https://pay.test/qris"}
+
+        def fake_channel(_settings):
+            return {
+                "service": "QRIS_CUSTOM",
+                "name": "QRIS",
+                "type": "QRIS",
+                "status": "on",
+                "minimum": 1000,
+                "maximum": 10000000,
+            }
+
+        def fake_topup(_settings, ref, code, amount):
+            calls.append((str(ref), str(code), int(amount)))
+            return {
+                "invoice": "INV-TOPUP-1",
+                "ref_id": ref,
+                "amount": int(amount) + 700,
+                "price": int(amount),
+                "fees": 700,
+                "payment_code": code,
+                "status": "pending",
+                "payment_link": topup_link["value"],
+                "qr_link": "https://qr.test/1",
+                "expired_at": "2099-01-01T00:00:00+00:00",
+            }
+
+        credit: "dict[str, object]" = {}
+
+        def fake_credit(_settings, ref_id="", invoice=""):
+            if not credit:
+                return None
+            if credit.get("ref_id") == ref_id or credit.get("invoice") == invoice:
+                return dict(credit)
+            return None
+
+        def fake_credits(_settings):
+            return [dict(credit)] if credit else []
+
+        sekalipay_pay.resolve_channel = fake_channel
+        sekalipay_pay.topup_sync = fake_topup
+        sekalipay_pay.credit_for = fake_credit
+        sekalipay_pay.credits_sync = fake_credits
+        try:
+            order_row = await db.fetchone("SELECT * FROM orders WHERE id = ?", (order_id,))
+            tx = await sekalipay_flow.ensure_transaction(
+                db, "smm", dict(order_row), settings, dict(method)
+            )
+            ref = str(tx["gateway_ref"])
+            check(ref.startswith("PSSM-") and len(ref) <= 50, "ref_id top up berawalan PSSM- dan maks 50 karakter")
+            check(calls == [(ref, "QRIS_CUSTOM", 10000)], "top up dibuat dengan channel QRIS dan nominal pesanan")
+            check(int(tx["base_amount"]) == 10000, "base_amount = nominal yang masuk saldo")
+            check(int(tx["total_amount"]) == 10700, "total_amount = amount dari respons (termasuk biaya)")
+            check(tx["payment_link"] == "https://pay.test/qris", "link pembayaran tersimpan")
+            check(tx["checkout_url"] == "https://pay.test/qris", "checkout_url diisi link agar QR lokal tidak diminta")
+            tx_again = await sekalipay_flow.ensure_transaction(
+                db, "smm", dict(order_row), settings, dict(method)
+            )
+            check(
+                tx_again["gateway_ref"] == ref and len(calls) == 1,
+                "membuka ulang tagihan memakai ref_id yang sama",
+            )
+
+            text = sekalipay_flow.payment_text(dict(order_row), dict(tx), "Toko Uji")
+            check("10.700" in text and "Total Bayar" in text, "teks tagihan menampilkan total termasuk biaya")
+            check("https://pay.test/qris" in text, "teks tagihan menampilkan link QRIS")
+
+            # Link belum terbit: baris lama dilengkapi dengan ref_id yang sama.
+            await db.execute(
+                "UPDATE sekalipay_orders SET payment_link = '', qr_url = '', checkout_url = '', invoice = '' WHERE id = ?",
+                (int(tx["id"]),),
+            )
+            ok, msg, refreshed = await sekalipay_flow.check_and_settle(
+                ctx.bot, db, settings, "smm", order_id
+            )
+            check(not ok and "belum terdeteksi" in msg.lower(), "tagihan belum lunas dilaporkan menunggu")
+            check(
+                refreshed and refreshed.get("payment_link") == "https://pay.test/qris"
+                and calls[-1][0] == ref,
+                "link yang belum terbit dilengkapi ulang dengan ref_id sama",
+            )
+
+            # Pembayaran kurang dari nominal tidak melunasi pesanan.
+            credit.update({"ref_id": ref, "invoice": "INV-TOPUP-1", "amount": 9000, "direction": "credit", "type": "topup"})
+            ok, msg, row_min = await sekalipay_flow.check_and_settle(
+                ctx.bot, db, settings, "smm", order_id
+            )
+            check(not ok and row_min and row_min["status"] == "mismatch", "saldo masuk kurang ditandai mismatch")
+            await db.execute(
+                "UPDATE sekalipay_orders SET status = 'pending', gateway_status = 'pending' WHERE id = ?",
+                (int(tx["id"]),),
+            )
+
+            # Mutasi kredit penuh melunasi sekali saja.
+            credit["amount"] = 10000
+            ok, msg, row_paid = await sekalipay_flow.check_and_settle(
+                ctx.bot, db, settings, "smm", order_id
+            )
+            check(row_paid is not None and row_paid["status"] == "paid", "kredit penuh menandai tagihan lunas")
+            pays = await db.fetchall("SELECT * FROM payments WHERE order_id = ?", (order_id,))
+            check(len(pays) == 1 and int(pays[0]["amount"]) == 10700, "pembayaran tercatat sekali sebesar total bayar")
+            oh = await db.fetchone("SELECT * FROM orders WHERE id = ?", (order_id,))
+            check(oh["payment_status"] in ("awaiting_verification", "paid"), "pesanan dilanjutkan ke verifikasi otomatis")
+            ok2, msg2, row2 = await sekalipay_flow.check_and_settle(
+                ctx.bot, db, settings, "smm", order_id
+            )
+            check(not ok2 and "sudah lunas" in msg2.lower(), "cek ulang setelah lunas tidak memproses ganda")
+            pays = await db.fetchall("SELECT * FROM payments WHERE order_id = ?", (order_id,))
+            check(len(pays) == 1, "tidak ada pembayaran ganda")
+
+            # Polling memakai mutasi kredit yang sama.
+            await db.execute(
+                "UPDATE orders SET payment_status = 'pending_payment', order_status = 'pending' WHERE id = ?",
+                (order_id,),
+            )
+            await db.execute(
+                "UPDATE sekalipay_orders SET status = 'pending', gateway_status = 'pending', order_id = ? WHERE id = ?",
+                (order_id + 500, int(tx["id"])),
+            )
+            await db.execute("PRAGMA foreign_keys = OFF")
+            await db.execute(
+                "INSERT INTO orders(invoice, user_id, user_telegram_id, service_id, provider_id, "
+                "provider_service_id, service_name, target, quantity, provider_rate, unit_price, "
+                "total_price, unique_code, pay_amount, payment_status, order_status, "
+                "created_at, updated_at, payment_deadline) "
+                "VALUES('INV-SLP-POLL', 1, ?, 1, 1, '1', 'Layanan Uji', 'target', 1, '1000', "
+                "'10000', 10000, 123, 10123, 'pending_payment', 'pending', ?, ?, ?)",
+                (BUYER_ID, now, now, "2099-01-01T00:00:00+00:00"),
+            )
+            poll_order = await db.fetchone("SELECT * FROM orders WHERE invoice = 'INV-SLP-POLL'")
+            await db.execute(
+                "UPDATE sekalipay_orders SET order_id = ? WHERE id = ?",
+                (int(poll_order["id"]), int(tx["id"])),
+            )
+            settled = await sekalipay_flow.poll_pending(ctx.bot, db, limit=5)
+            check(settled == 1, "polling job melunasi tagihan dari mutasi kredit")
+        finally:
+            sekalipay_pay.resolve_channel = orig_channel
+            sekalipay_pay.topup_sync = orig_topup
+            sekalipay_pay.credit_for = orig_credit
+            sekalipay_pay.credits_sync = orig_credits
     finally:
         close = getattr(db, "close", None)
         if close is not None:
