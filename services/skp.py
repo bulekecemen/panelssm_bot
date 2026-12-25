@@ -419,6 +419,17 @@ def error_message(exc: Exception) -> str:
         "CODE_NOT_FOUND_OR_INACTIVE": "Channel pembayaran tidak aktif. Pilih channel lain.",
         "TOPUP_DAILY_LIMIT": "Batas top up harian akun sudah tercapai.",
         "TRX_DAILY_LIMIT": "Batas transaksi harian akun sudah tercapai.",
+        "CARD_DAILY_LIMIT": (
+            "Batas harian pembayaran kartu tercapai. Pakai channel lain atau "
+            "coba lagi besok."
+        ),
+        "CARD_AMOUNT_LIMIT": (
+            "Nominal melebihi batas pembayaran kartu. Pakai channel lain."
+        ),
+        "CARD_TOO_FAST": (
+            "Pembayaran kartu sebelumnya baru saja dibuat. Tunggu sebentar "
+            "lalu coba lagi."
+        ),
         "INTERNAL_SERVER_ERROR": "Server SekaliPay sedang gangguan. Coba lagi.",
         "NOT_CONFIGURED": "API key SekaliPay Reseller belum diisi.",
     }
@@ -1253,7 +1264,9 @@ def _cart(order: Mapping[str, Any]) -> "dict[str, Any]":
             payload["zone_id"] = clean_text(target.get(zone_key, ""), 60)
         cart["note"] = _json_dump(payload)
     else:
-        note = "|".join(part for part in (main_value, clean_text(target.get(zone_key, ""), 60)) if part)
+        # Produk biasa/H2H: note berisi tujuan utama saja (maks 50 karakter),
+        # sedangkan zone/server dikirim di field terpisah carts.*.zone_id.
+        note = "|".join(part for part in values if part) or main_value
         cart["note"] = note[:NOTE_LIMIT]
         if zone_key:
             cart["zone_id"] = clean_text(target.get(zone_key, ""), 60)
@@ -1261,32 +1274,56 @@ def _cart(order: Mapping[str, Any]) -> "dict[str, Any]":
 
 
 def _result_text(data: Mapping[str, Any]) -> "tuple[str, str]":
-    """Ambil hasil lisensi/H2H/SMM dan status dispatch dari data transaksi."""
+    """Ambil hasil lisensi/H2H/SMM dan status dispatch dari data transaksi.
+
+    Reseller API mengirim ``h2h_results`` dan ``smm_results`` sebagai array
+    di level atas respons (sejajar dengan ``data``), jadi keduanya dicocokkan
+    ke item lewat ``variant_id``.
+    """
 
     lines: "list[str]" = []
     dispatch = clean_text(data.get("dispatch_status") or "", 20)
-    items = data.get("items")
-    if not isinstance(items, list):
-        items = []
-    for item in items:
-        if not isinstance(item, dict):
-            continue
+    items = data.get("items") if isinstance(data.get("items"), list) else []
+    top_h2h = data.get("h2h_results")
+    top_smm = data.get("smm_results")
+
+    def _rows(raw: Any) -> "list[dict[str, Any]]":
+        if isinstance(raw, dict):
+            return [raw]
+        if isinstance(raw, list):
+            return [row for row in raw if isinstance(row, dict)]
+        return []
+
+    def _matched(raw: Any, item: Mapping[str, Any], index: int) -> "list[dict[str, Any]]":
+        rows = _rows(raw)
+        if not rows:
+            return []
+        variant = str(item.get("variant_id") or item.get("item_id") or "").strip()
+        if variant:
+            found = [
+                row for row in rows
+                if str(row.get("variant_id") or "").strip() == variant
+            ]
+            if found:
+                return found
+        if len(items) == 1:
+            return rows
+        if 0 <= index < len(rows) and len(rows) == len(items):
+            return [rows[index]]
+        return []
+
+    def _add_results(item: Mapping[str, Any], index: int) -> None:
+        nonlocal dispatch
         if item.get("dispatch_status"):
             dispatch = clean_text(item.get("dispatch_status"), 20)
-        license_value = item.get("product_license") or item.get("license")
-        if license_value:
-            if isinstance(license_value, (dict, list)):
-                license_value = _json_dump(license_value)
-            lines.append(f"Lisensi/Produk: {clean_text(license_value, 800)}")
-        note = item.get("seller_note")
-        if note:
-            lines.append(f"Catatan penjual: {clean_text(note, 400)}")
-        h2h = item.get("h2h_results") or {}
-        if isinstance(h2h, dict):
+        for h2h in _matched(item.get("h2h_results") or top_h2h, item, index):
+            if h2h.get("dispatch_status"):
+                dispatch = clean_text(h2h.get("dispatch_status"), 20)
             if h2h.get("sn"):
                 lines.append(f"SN: {clean_text(h2h.get('sn'), 200)}")
-            if h2h.get("dispatch_message"):
-                lines.append(f"Status provider: {clean_text(h2h.get('dispatch_message'), 200)}")
+            message = h2h.get("log_message") or h2h.get("dispatch_message")
+            if message:
+                lines.append(f"Status provider: {clean_text(message, 200)}")
             units = h2h.get("units")
             if isinstance(units, list):
                 for unit in units:
@@ -1295,8 +1332,7 @@ def _result_text(data: Mapping[str, Any]) -> "tuple[str, str]":
                             f"Unit {unit.get('unit') or '-'}: {clean_text(unit.get('sn'), 120)}"
                             f" ({clean_text(unit.get('dispatch_status') or '', 30)})"
                         )
-        smm = item.get("smm_results") or {}
-        if isinstance(smm, dict):
+        for smm in _matched(item.get("smm_results") or top_smm, item, index):
             parts = [
                 f"Status: {clean_text(smm.get('status'), 40)}" if smm.get("status") else "",
                 f"Awal: {smm.get('start_count')}" if smm.get("start_count") is not None else "",
@@ -1304,10 +1340,29 @@ def _result_text(data: Mapping[str, Any]) -> "tuple[str, str]":
                 f"Terkirim: {smm.get('delivered_count')}"
                 if smm.get("delivered_count") is not None
                 else "",
+                f"Refund: {format_rupiah(smm.get('refund_amount'))}"
+                if _int(smm.get("refund_amount")) > 0
+                else "",
             ]
             text = " | ".join(part for part in parts if part)
             if text:
                 lines.append(f"SMM: {text}")
+
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            continue
+        license_value = item.get("product_license") or item.get("license")
+        if license_value:
+            if isinstance(license_value, (dict, list)):
+                license_value = _json_dump(license_value)
+            lines.append(f"Lisensi/Produk: {clean_text(license_value, 800)}")
+        note = item.get("seller_note")
+        if note:
+            lines.append(f"Catatan penjual: {clean_text(note, 400)}")
+        _add_results(item, index)
+    if not items:
+        # Respons sebagian hanya berisi hasil tanpa array items.
+        _add_results({}, 0)
     return "\n".join(lines)[:2500], dispatch
 
 
@@ -1341,8 +1396,18 @@ async def _apply_trx(
     update_status = str(order.get("status"))
     if status in PAID_TRX:
         update_status = "completed" if status == "completed" or dispatch == "completed" else "processing"
-    if status in FAILED_TRX:
+    elif status in FAILED_TRX:
         update_status = "canceled" if status in ("canceled", "cancelled") else "failed"
+    elif status == "pending" or (source == "submit" and not status):
+        # Transaksi yang sudah dikirim tetapi masih pending harus masuk antrean
+        # polling (status processing), bukan tetap paid/submit_failed.
+        if source == "submit" or str(order.get("status")) in (
+            "processing",
+            "submitting",
+            "paid",
+            "submit_failed",
+        ):
+            update_status = "processing"
     if dispatch in ("completed", "partial"):
         update_status = "completed" if dispatch == "completed" else "partial"
     if dispatch == "failed" and status not in PAID_TRX:
@@ -1668,9 +1733,11 @@ async def create_topup(
 
     amount = _int(amount)
     code = clean_text(code, 60)
-    if amount < 1000:
+    # Batas nominal dibaca dari channel (minimum/maximum /v1/balance/channels),
+    # bukan angka tetap. Di sini hanya tolak nominal yang tidak masuk akal.
+    if amount <= 0:
         raise SekalipayResellerError(
-            "Nominal top up minimal Rp1.000.", "AMOUNT_MINIMUM"
+            "Nominal top up tidak valid.", "INVALID_AMOUNT"
         )
     async with _TOPUP_LOCK:
         if order_id:

@@ -584,6 +584,7 @@ def payment_methods_list(
             btn("📱 Tambah QRIS", "adm:pm:qris", style="success"),
         ]
     )
+    rows.append([btn("⚡ SEKALIPAY", "adm:slp", style="success")])
     rows.append([btn("💠 ZANNPAY", "adm:znp", style="success")])
     rows.append([btn("🛍️ TOKOSHOPP", "adm:tks", style="primary")])
     rows.append([btn("⬅️ Admin", "adm:home", style="primary")])
@@ -618,10 +619,11 @@ def payment_method_actions(method: Mapping[str, Any]) -> InlineKeyboardMarkup:
 
 
 def gateway_menu() -> InlineKeyboardMarkup:
-    """Menu Payment Gateway: ZANNPAY di urutan paling atas."""
+    """Menu Payment Gateway: SekaliPay, ZANNPAY, lalu gateway lain."""
 
     return kb(
         [
+            [btn("⚡ SEKALIPAY", "adm:slp", style="success")],
             [btn("💠 ZANNPAY", "adm:znp", style="success")],
             [btn("🛍️ TOKOSHOPP", "adm:tks", style="primary")],
             [btn("🛒 SEKALIPAY RESELLER", "adm:skpc", style="success")],
@@ -665,6 +667,28 @@ def zannpay_menu(configured: bool = False) -> InlineKeyboardMarkup:
     if not configured:
         rows.insert(
             0, [btn("📖 Cara Mendapatkan Kredensial", "adm:znp:cara", style="primary")]
+        )
+    rows.append([btn("⬅️ Payment Gateway", "adm:pk", style="primary")])
+    return kb(rows)
+
+
+def sekalipay_menu(configured: bool = False) -> InlineKeyboardMarkup:
+    """Pengaturan gateway SekaliPay (API key, secret, kode metode, tes)."""
+
+    rows: "list[list[InlineKeyboardButton]]" = [
+        [btn("🔑 Simpan / Perbarui API Key", "adm:slp:key", style="primary")],
+        [btn("🔐 Simpan / Perbarui Secret Key", "adm:slp:secret", style="primary")],
+        [btn("💳 Ubah Kode Metode", "adm:slp:code", style="primary")],
+        [btn("↩️ Ubah Return URL", "adm:slp:return", style="primary")],
+        [btn("🧪 Tes Koneksi API", "adm:slp:test", style="success")],
+    ]
+    if configured:
+        rows.append(
+            [btn("➕ Aktifkan Metode SekaliPay", "adm:slp:add", style="success")]
+        )
+    if not configured:
+        rows.insert(
+            0, [btn("📖 Cara Mendapatkan Kredensial", "adm:slp:cara", style="primary")]
         )
     rows.append([btn("⬅️ Payment Gateway", "adm:pk", style="primary")])
     return kb(rows)
