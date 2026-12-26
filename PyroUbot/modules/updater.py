@@ -1,3 +1,4 @@
+import asyncio
 import os
 import platform
 import subprocess
@@ -11,7 +12,9 @@ from PyroUbot import *
 
 
 async def ngentod(client, message):
-    out = subprocess.check_output(["git", "pull"]).decode("UTF-8")
+    out = (
+        await asyncio.to_thread(subprocess.check_output, ["git", "pull"])
+    ).decode("UTF-8")
     if "Already up to date." in str(out):
         return await message.reply(out, quote=True)
     elif int(len(str(out))) > 4096:

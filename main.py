@@ -27,6 +27,9 @@ from config import (
     BASE_DIR,
     BOT_NAME,
     BOT_TOKEN,
+    USERBOT_API_HASH,
+    USERBOT_API_ID,
+    USERBOT_EMBEDDED_ENABLED,
     WEBHOOK_PATH,
     WEBHOOK_SECRET,
     WEBHOOK_SECRET_VALID,
@@ -84,7 +87,9 @@ def _install_userbot_requirements() -> bool:
     import shutil
 
     target = _userbot_deps_dir()
-    req = BASE_DIR / "requirements.txt"
+    req = BASE_DIR / "requirements-userbot.txt"
+    if not req.is_file():
+        req = BASE_DIR / "requirements.txt"
     if not req.is_file():
         return False
     # Folder deps lama bisa berisi paket berat yang sudah dihapus dari
@@ -92,8 +97,21 @@ def _install_userbot_requirements() -> bool:
     if target.exists():
         logger.warning("Menghapus folder deps lama di %s sebelum pasang ulang...", target)
         shutil.rmtree(target, ignore_errors=True)
+    probe = target.parent if target.parent.exists() else BASE_DIR
+    try:
+        free = shutil.disk_usage(probe).free
+    except OSError:
+        free = 0
+    if free and free < 200 * 1024 * 1024:
+        logger.error(
+            "Disk tersisa %.0f MB (minimal 200 MB). Instalasi dependensi "
+            "PyroUbot dibatalkan; kosongkan disk lalu restart server.",
+            free / 1_000_000,
+        )
+        return False
     logger.warning(
-        "Dependensi PyroUbot belum lengkap; memasang requirements.txt ke %s...",
+        "Dependensi PyroUbot belum lengkap; memasang %s ke %s...",
+        req.name,
         target,
     )
     try:
@@ -138,6 +156,20 @@ async def _start_pyroubot() -> None:
 
     import importlib
     import sys
+
+    if not USERBOT_EMBEDDED_ENABLED:
+        logger.info(
+            "PyroUbot embedded dimatikan (USERBOT_EMBEDDED_ENABLED=0). "
+            "Jalankan proses terpisah: python -m PyroUbot"
+        )
+        return
+    token_filled = bool(os.getenv("USERBOT_BOT_TOKEN", "").strip())
+    if not (token_filled or USERBOT_API_ID or USERBOT_API_HASH):
+        logger.info(
+            "PyroUbot tidak dijalankan: USERBOT_BOT_TOKEN, USERBOT_API_ID, dan "
+            "USERBOT_API_HASH belum diisi."
+        )
+        return
 
     try:
         try:

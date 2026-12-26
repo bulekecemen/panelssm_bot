@@ -364,6 +364,10 @@ async def main():
         _callbacks(admin_kb.userbot_menu()) == ["adm:home"],
     )
 
+    # status() tadi membuka ulang koneksi database PyroUbot; tutup agar proses
+    # uji tidak menggantung saat interpreter keluar.
+    await ub_db.close_db()
+
     if FAILS:
         print("\nGAGAL:", len(FAILS))
         raise SystemExit(1)

@@ -15,6 +15,14 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+# Uji berjalan mandiri: pakai database sementara dan admin uji, jangan menyentuh
+# data/ maupun .env server.
+_TMP = tempfile.TemporaryDirectory()
+os.environ.setdefault("ADMIN_IDS", "12345")
+os.environ.setdefault("PAYMENT_KEY_SECRET", "uji")
+os.environ.setdefault("DB_PATH", os.path.join(_TMP.name, "data", "panel.db"))
+os.environ.setdefault("WEBHOOK_URL", "")
+
 from database import Database  # noqa: E402
 from utils import helpers, secretbox  # noqa: E402
 from utils.helpers import utc_iso  # noqa: E402

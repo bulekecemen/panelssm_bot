@@ -30,6 +30,7 @@ from config import (
     UNIQUE_CODE_MAX,
     UNIQUE_CODE_MIN,
 )
+from utils import sqlsafe
 from utils.helpers import now_utc, utc_iso
 
 logger = logging.getLogger(__name__)
@@ -932,6 +933,7 @@ class Database:
 
         # Kunci idempotensi pembayaran online per pesanan.
         for table in ("orders", "nokos_orders"):
+            table = sqlsafe.ident(table, ("orders", "nokos_orders"))
             cursor = await self.conn.execute(f"PRAGMA table_info({table})")
             columns = {row["name"] for row in await cursor.fetchall()}
             await cursor.close()
@@ -957,6 +959,7 @@ class Database:
 
         # Kolom pembayaran transfer bank (kode unik) untuk pesanan SMM & nokos.
         for table in ("orders", "nokos_orders"):
+            table = sqlsafe.ident(table, ("orders", "nokos_orders"))
             cursor = await self.conn.execute(f"PRAGMA table_info({table})")
             columns = {row["name"] for row in await cursor.fetchall()}
             await cursor.close()
@@ -966,6 +969,8 @@ class Database:
                 ("payment_method", "TEXT NOT NULL DEFAULT 'transfer_bank'"),
             )
             for column, kind in additions:
+                column = sqlsafe.ident(column, {name for name, _ in additions})
+                kind = sqlsafe.ident(kind.split()[0], {"INTEGER", "TEXT", "REAL"}) + kind[len(kind.split()[0]):]
                 if column in columns:
                     continue
                 await self.conn.execute(
@@ -1025,6 +1030,7 @@ class Database:
 
         # Nomor pengiriman bukti (1, 2, 3, ...) untuk riwayat kirim ulang.
         for table in ("payments", "nokos_payments"):
+            table = sqlsafe.ident(table, ("payments", "nokos_payments"))
             cursor = await self.conn.execute(f"PRAGMA table_info({table})")
             columns = {row["name"] for row in await cursor.fetchall()}
             await cursor.close()
@@ -1076,6 +1082,7 @@ class Database:
 
         # SN/ nomor referensi dari webhook prabayar & pascabayar.
         for table in ("orders", "nokos_orders"):
+            table = sqlsafe.ident(table, ("orders", "nokos_orders"))
             cursor = await self.conn.execute(f"PRAGMA table_info({table})")
             columns = {row["name"] for row in await cursor.fetchall()}
             await cursor.close()

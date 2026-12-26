@@ -16,7 +16,10 @@ from attrify import Attrify as Atr
 from gc import get_objects
 from pyrogram import enums
 from PIL import Image, ImageDraw, ImageFont
-from pymediainfo import MediaInfo
+try:
+    from pymediainfo import MediaInfo
+except ImportError:  # opsional: hanya dipakai info media
+    MediaInfo = None
 from pyrogram.enums import ChatType
 from pyrogram.errors import *
 
@@ -204,6 +207,8 @@ def extract_type_and_text(message):
 
 class Media_Info:
     def data(media):
+        if MediaInfo is None:
+            raise RuntimeError("pymediainfo belum terpasang")
         found = False
         media_info = MediaInfo.parse(media)
         for track in media_info.tracks:

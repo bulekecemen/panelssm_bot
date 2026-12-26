@@ -362,6 +362,9 @@ BACKUP_SEND_TO_ADMIN: bool = _clean(os.getenv("BACKUP_SEND_TO_ADMIN"), "1") == "
 # (API development tools). Kosong = fitur userbot nonaktif, bot tetap jalan.
 USERBOT_API_ID: int = _env_int("USERBOT_API_ID", 0)
 USERBOT_API_HASH: str = _clean(os.getenv("USERBOT_API_HASH"))
+# 1 = PyroUbot ikut berjalan di dalam main.py (embedded). 0 = jangan jalankan
+# PyroUbot dari main.py; jalankan proses terpisah ``python -m PyroUbot``.
+USERBOT_EMBEDDED_ENABLED: bool = _clean(os.getenv("USERBOT_EMBEDDED_ENABLED"), "1") != "0"
 # Hanya ID ini yang boleh membuka userbot. Kosong = admin pertama di ADMIN_IDS.
 # Nilai ini bisa diganti saat bot berjalan dari menu Admin → Userbot → ID Owner.
 USERBOT_OWNER_ID: int = _env_int(

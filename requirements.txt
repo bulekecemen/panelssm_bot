@@ -32,3 +32,4 @@ emoji==2.16.0
 # opencv-python-headless dan numpy sengaja tidak dipasang: ukurannya besar
 # (~115 MB) dan hanya dipakai perintah .tiny (gif/mp4) di modul stickers.
 # Perintah stiker lain tetap jalan tanpa paket itu.
+cryptography==51.0.1

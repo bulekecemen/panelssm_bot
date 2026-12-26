@@ -1,3 +1,4 @@
+import asyncio
 import random
 import re
 import os
@@ -109,21 +110,30 @@ async def _(client, callback_query):
 @PY.CALLBACK("reboot")
 async def _(client, callback_query):
     user_id = callback_query.from_user.id
-    if user_id not in await get_list_from_vars(client.me.id, "ADMIN_USERS"):
+    if user_id != OWNER_ID and user_id not in await get_list_from_vars(
+        client.me.id, "ADMIN_USERS"
+    ):
         return await callback_query.answer("tombol ini bukan untuk lu", True)
+    if not os.path.isfile("start.sh"):
+        return await callback_query.answer("start.sh tidak ada di server", True)
     await callback_query.answer("system berhasil di restart", True)
-    subprocess.call(["bash", "start.sh"])
+    await asyncio.to_thread(subprocess.call, ["bash", "start.sh"])
 
 @PY.CALLBACK("update")
 async def _(client, callback_query):
-    out = subprocess.check_output(["git", "pull"]).decode("UTF-8")
     user_id = callback_query.from_user.id
     if not user_id == OWNER_ID:
         return await callback_query.answer("tombol ini bukan untuk lu", True)
+    proc = await asyncio.to_thread(
+        subprocess.run,
+        ["git", "pull"],
+        capture_output=True,
+        text=True,
+    )
+    out = proc.stdout or proc.stderr or ""
     if "Already up to date." in str(out):
         return await callback_query.answer("ꜱudah terupdate", True)
-    else:
-        await callback_query.answer("ꜱedang memproꜱeꜱ update.....", True)
+    await callback_query.answer("ꜱedang memproꜱeꜱ update.....", True)
     os.execl(sys.executable, sys.executable, "-m", "PyroUbot")
 
 

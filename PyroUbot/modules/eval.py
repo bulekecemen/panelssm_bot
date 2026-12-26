@@ -1,5 +1,7 @@
+import asyncio
 import os
 import platform
+import signal
 import subprocess
 import sys
 import traceback
@@ -44,17 +46,31 @@ async def _(client, message):
 
 @PY.CALLBACK("cb_restart")
 async def cb_restart(client, callback_query):
+    if callback_query.from_user.id != OWNER_ID:
+        return await callback_query.answer("tombol ini bukan untuk lu", True)
     await callback_query.message.delete()
-    os.system(f"kill -9 {os.getpid()} && python3 -m PyroUbot")
+    os.execl(sys.executable, sys.executable, "-m", "PyroUbot")
 
 @PY.CALLBACK("cb_gitpull")
 async def cb_gitpull(client, callback_query):
+    if callback_query.from_user.id != OWNER_ID:
+        return await callback_query.answer("tombol ini bukan untuk lu", True)
     await callback_query.message.delete()
-    os.system(f"kill -9 {os.getpid()} && git pull && python3 -m PyroUbot")
+    proc = await asyncio.to_thread(
+        subprocess.run,
+        ["git", "pull"],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        return await callback_query.message.reply_text(
+            f"git pull gagal: {proc.stderr or proc.stdout}"
+        )
+    os.execl(sys.executable, sys.executable, "-m", "PyroUbot")
     
 async def handle_shutdown(message):
     await message.reply("✅ System berhasil dimatikan", quote=True)
-    os.system(f"kill -9 {os.getpid()}")
+    os.kill(os.getpid(), signal.SIGTERM)
 
 
 async def handle_restart(message):
