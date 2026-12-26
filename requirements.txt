@@ -9,10 +9,9 @@ flask==3.0.3
 pyrofork==2.3.69
 
 # --- Dependensi PyroUbot (userbot, port dari paket PyroUbot) ---
-# py-tgcalls versi terbaru dipakai karena ntgcalls 1.2.1 (pin kode asli)
-# tidak tersedia untuk Python 3.12+.
-py-tgcalls==3.0.1
-uvloop==0.24.0
+# py-tgcalls + ntgcalls (biner ±140 MB) dan uvloop (±17 MB) sengaja tidak
+# dipasang agar muat di kuota disk Pterodactyl. Pemanggilan suara (modul
+# vctools) nonaktif tanpa py-tgcalls; modul lain tetap jalan.
 psutil==7.2.2
 requests==2.34.2
 pytz==2026.6

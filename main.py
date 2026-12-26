@@ -81,10 +81,17 @@ def _install_userbot_requirements() -> bool:
     import subprocess
     import sys
 
+    import shutil
+
     target = _userbot_deps_dir()
     req = BASE_DIR / "requirements.txt"
     if not req.is_file():
         return False
+    # Folder deps lama bisa berisi paket berat yang sudah dihapus dari
+    # requirements (ntgcalls ±140 MB, opencv/numpy) dan memenuhi disk.
+    if target.exists():
+        logger.warning("Menghapus folder deps lama di %s sebelum pasang ulang...", target)
+        shutil.rmtree(target, ignore_errors=True)
     logger.warning(
         "Dependensi PyroUbot belum lengkap; memasang requirements.txt ke %s...",
         target,
