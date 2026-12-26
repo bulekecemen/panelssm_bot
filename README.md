@@ -1951,6 +1951,12 @@ database PyroUbot, lalu tersambung lagi otomatis saat bot restart. Admin
 dan masa aktif diatur dari bot manajemen (`/start`, `.addadmin`, `.prem`,
 dll.) atau dari userbot.
 
+Owner (`USERBOT_OWNER_ID`) selalu bisa membuat userbot tanpa perlu masuk
+daftar premium. Bila bot manajemen tidak membalas `/start`, buka `/admin` →
+**🤖 Userbot**: di sana tertulis alasan bot gagal start (token/API kosong
+atau pesan error Telegram), dan periksa apakah username di log
+`[PyroUbot] Bot manajemen aktif: @...` sama dengan bot yang kamu chat.
+
 ### 29.3 Perintah userbot
 
 Semua perintah modul PyroUbot bisa dipakai di **Saved Messages, chat

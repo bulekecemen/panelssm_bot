@@ -13,7 +13,13 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-_state = {"started": False, "bot_started": False, "tasks": [], "lock": None}
+_state = {
+    "started": False,
+    "bot_started": False,
+    "bot_error": "",
+    "tasks": [],
+    "lock": None,
+}
 
 
 def _get_lock() -> asyncio.Lock:
@@ -28,6 +34,9 @@ async def _start_management_bot() -> None:
     from PyroUbot import API_HASH, API_ID, BOT_TOKEN, bot
 
     if not (BOT_TOKEN and API_ID and API_HASH):
+        _state["bot_error"] = (
+            "USERBOT_BOT_TOKEN, USERBOT_API_ID, atau USERBOT_API_HASH belum diisi."
+        )
         logger.warning(
             "Bot manajemen PyroUbot tidak dijalankan: isi USERBOT_BOT_TOKEN, "
             "USERBOT_API_ID, dan USERBOT_API_HASH di .env. Tanpa itu perintah "
@@ -37,8 +46,10 @@ async def _start_management_bot() -> None:
     try:
         await bot.start()
     except Exception as exc:  # noqa: BLE001 - bot toko tetap jalan
+        _state["bot_error"] = f"Bot manajemen gagal start: {exc}"
         logger.warning("Bot manajemen PyroUbot gagal start: %s", exc)
         return
+    _state["bot_error"] = ""
     _state["bot_started"] = True
     print(f"[PyroUbot] Bot manajemen aktif: @{bot.me.username}")
 
@@ -88,6 +99,7 @@ async def status() -> dict:
         "api_filled": False,
         "owner_id": 0,
         "bot_username": "",
+        "bot_error": _state.get("bot_error", ""),
         "connected": 0,
         "saved": None,
     }

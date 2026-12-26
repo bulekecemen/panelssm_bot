@@ -450,6 +450,8 @@ async def _show_userbot(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         if username:
             bot_label += f" (@{esc(username)})"
         lines.append(f"Bot manajemen: <b>{bot_label}</b>")
+        if data.get("bot_error"):
+            lines.append(f"⚠️ {esc(str(data.get('bot_error')))}")
         lines.append(
             f"Token bot manajemen (<code>USERBOT_BOT_TOKEN</code>): "
             f"<b>{mark(data.get('token_filled'))} "
