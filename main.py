@@ -78,6 +78,39 @@ def _userbot_deps_dir() -> Path:
     return BASE_DIR / "deps"
 
 
+def _log_largest_dirs(limit: int = 12) -> None:
+    """Catat folder terbesar di BASE_DIR untuk mencari penyebab disk penuh."""
+
+    import shutil
+
+    try:
+        used = shutil.disk_usage(BASE_DIR)
+        logger.error(
+            "Sisa disk %.0f MB dari %.0f MB.", used.free / 1_000_000, used.total / 1_000_000
+        )
+        sizes = []
+        for item in BASE_DIR.iterdir():
+            try:
+                total = 0
+                if item.is_dir() and not item.is_symlink():
+                    for p in item.rglob("*"):
+                        try:
+                            if p.is_file() and not p.is_symlink():
+                                total += p.stat().st_size
+                        except OSError:
+                            continue
+                else:
+                    total = item.stat().st_size
+                sizes.append((total, item.name))
+            except OSError:
+                continue
+        sizes.sort(reverse=True)
+        for size, name in sizes[:limit]:
+            logger.error("  %8.1f MB  %s", size / 1_000_000, name)
+    except Exception:  # noqa: BLE001 - hanya diagnostik
+        logger.warning("Gagal menghitung ukuran folder.", exc_info=True)
+
+
 def _install_userbot_requirements() -> bool:
     """Pasang dependensi ke folder deps bila dependensi PyroUbot belum ada."""
 
@@ -101,17 +134,23 @@ def _install_userbot_requirements() -> bool:
     if target.exists():
         logger.warning("Menghapus folder deps lama di %s sebelum pasang ulang...", target)
         shutil.rmtree(target, ignore_errors=True)
+    # Sisa cache/temp pip dari percobaan sebelumnya ikut memenuhi disk.
+    shutil.rmtree(Path.home() / ".cache" / "pip", ignore_errors=True)
+    for leftover in Path("/tmp").glob("pip-*"):
+        shutil.rmtree(leftover, ignore_errors=True)
     probe = target.parent if target.parent.exists() else BASE_DIR
     try:
         free = shutil.disk_usage(probe).free
     except OSError:
         free = 0
-    if free and free < 200 * 1024 * 1024:
+    if free and free < 250 * 1024 * 1024:
         logger.error(
-            "Disk tersisa %.0f MB (minimal 200 MB). Instalasi dependensi "
-            "PyroUbot dibatalkan; kosongkan disk lalu restart server.",
+            "Disk tersisa %.0f MB (minimal 250 MB; dependensi butuh +-180 MB). "
+            "Instalasi dependensi PyroUbot dibatalkan; kosongkan disk lalu "
+            "restart server.",
             free / 1_000_000,
         )
+        _log_largest_dirs()
         return False
     logger.warning(
         "Dependensi PyroUbot belum lengkap; memasang %s ke %s...",
@@ -145,6 +184,7 @@ def _install_userbot_requirements() -> bool:
         logger.warning(
             "Instalasi dependensi PyroUbot gagal (kode %s): %s", proc.returncode, tail
         )
+        _log_largest_dirs()
         return False
     if str(target) not in sys.path:
         sys.path.insert(0, str(target))
