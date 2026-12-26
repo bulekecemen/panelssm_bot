@@ -148,7 +148,8 @@ async def _ingest_pay(provider: str, raw: str) -> "tuple[int, int, str]":
 @app.route("/webhook/pay", methods=["POST"], defaults={"provider": "generic"})
 @app.route("/webhook/pay/<provider>", methods=["POST"])
 def pay_webhook_endpoint(provider: str):
-    raw = request.get_data(as_text=True)[:4000]
+    # Jangan potong body: HMAC harus dihitung dari body mentah lengkap.
+    raw = request.get_data(as_text=True)
     try:
         status, log_id, message = asyncio.run(_ingest_pay(provider, raw))
     except Exception:  # noqa: BLE001 - jangan mengaku sukses bila DB gagal
@@ -179,7 +180,32 @@ async def _ingest_skp(payload: dict) -> "tuple[int, str]":
 
 @app.route("/webhook/sekalipay/orders", methods=["POST"])
 def skp_webhook_endpoint():
-    """Webhook Reseller API: order.paid/completed/canceled/item.sent/test."""
+    """Webhook Reseller API: order.paid/completed/canceled/item.sent/test.
+
+    Endpoint ini wajib terautentikasi: HMAC body (X-Signature) atau token
+    X-Webhook-Token yang sama dengan PAY_WEBHOOK_SECRET / secret provider
+    ``sekalipay`` di PAY_WEBHOOK_SECRETS. Tanpa secret, endpoint menolak (503).
+    """
+
+    raw = request.get_data(as_text=True)
+    secret = PAY_WEBHOOK_SECRETS.get("sekalipay") or PAY_WEBHOOK_SECRET
+    if not secret:
+        return (
+            jsonify(
+                {
+                    "status": False,
+                    "message": "PAY_WEBHOOK_SECRET belum diatur",
+                }
+            ),
+            503,
+        )
+    signature = pay_webhook.signature_from_headers(request.headers)
+    if not (
+        pay_webhook.signature_matches(secret, signature, raw.encode())
+        or pay_webhook.token_matches(secret, _token())
+    ):
+        logger.warning("Webhook SekaliPay Reseller ditolak: autentikasi tidak valid.")
+        return jsonify({"status": False, "message": "autentikasi tidak valid"}), 401
 
     try:
         status, message = asyncio.run(_ingest_skp(_payload()))

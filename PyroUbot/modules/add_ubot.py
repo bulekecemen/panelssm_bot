@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 from datetime import datetime
 
 from pyrogram.enums import SentCodeType
@@ -56,7 +57,11 @@ async def _(client, callback_query):
             reply_markup=InlineKeyboardMarkup(buttons),
         )
     premium_users, ultra_premium_users = await get_list_from_vars(client.me.id, "PREM_USERS"), await get_list_from_vars(client.me.id, "ULTRA_PREM")
-    if user_id not in premium_users and user_id not in ultra_premium_users:
+    if (
+        user_id != OWNER_ID
+        and user_id not in premium_users
+        and user_id not in ultra_premium_users
+    ):
         buttons = [
             [InlineKeyboardButton("ʟᴀɴᴊᴜᴛᴋᴀɴ", callback_data="bayar_dulu")],
             [InlineKeyboardButton("ᴋᴇᴍʙᴀʟɪ", callback_data=f"home {user_id}")],
@@ -142,7 +147,11 @@ async def _(client, callback_query):
             reply_markup=InlineKeyboardMarkup(buttons),
         )
     premium_users, ultra_premium_users = await get_list_from_vars(client.me.id, "PREM_USERS"), await get_list_from_vars(client.me.id, "ULTRA_PREM")
-    if user_id not in premium_users and user_id not in ultra_premium_users:
+    if (
+        user_id != OWNER_ID
+        and user_id not in premium_users
+        and user_id not in ultra_premium_users
+    ):
         buttons = [
             [InlineKeyboardButton("💸 ʙᴇʟɪ ᴜꜱᴇʀʙᴏᴛ 💸", callback_data="bahan")],
             [InlineKeyboardButton("ᴋᴇᴍʙᴀʟɪ", callback_data=f"home {user_id}")],
@@ -289,7 +298,11 @@ async def _(client, callback_query):
     )
     await new_client.start()
     if not user_id == new_client.me.id:
-        ubot._ubot.remove(new_client)
+        for _lst, _val in ((ubot._ubot, new_client), (ubot._get_my_id, new_client.me.id)):
+            with contextlib.suppress(ValueError):
+                _lst.remove(_val)
+        with contextlib.suppress(Exception):
+            await new_client.stop()
         return await bot_msg.edit(
             "<b>ʜᴀʀᴀᴘ ɢᴜɴᴀᴋᴀɴ ɴᴏᴍᴇʀ ᴛᴇʟᴇɢʀᴀᴍ ᴀɴᴅᴀ ᴅɪ ᴀᴋᴜɴ ᴀɴᴅᴀ sᴀᴀᴛ ɪɴɪ ᴅᴀɴ ʙᴜᴋᴀɴ ɴᴏᴍᴇʀ ᴛᴇʟᴇɢʀᴀᴍ ᴅᴀʀɪ ᴀᴋᴜɴ ʟᴀɪɴ</>"
         )
@@ -316,13 +329,16 @@ async def _(client, callback_query):
             reply_markup=InlineKeyboardMarkup(buttons))
     await bash("rm -rf *session*")
     await install_my_peer(new_client)
-    try:
-        await new_client.join_chat("CANXSTORE")
-        await new_client.join_chat("businestelegrammember")
-        await new_client.join_chat("canxstore2")
-    except UserAlreadyParticipant:
-        pass
+    for _chat in ("CANXSTORE", "businestelegrammember", "canxstore2"):
+        try:
+            await new_client.join_chat(_chat)
+        except UserAlreadyParticipant:
+            pass
+        except Exception as exc:  # noqa: BLE001 - gagal join tidak membatalkan login
+            print(f"[PyroUbot] Gagal join {_chat}: {exc}")
 
+    if not LOGS_MAKER_UBOT:
+        return None
     return await bot.send_message(
         LOGS_MAKER_UBOT,
         f"""
@@ -414,6 +430,11 @@ async def _(client, message):
 @PY.BOT("getubot")
 @PY.ADMIN
 async def _(client, callback_query):
+    if not ubot._ubot:
+        return await bot.send_message(
+            callback_query.from_user.id,
+            "<b>Belum ada userbot yang terdaftar.</b>",
+        )
     await bot.send_message(
         callback_query.from_user.id,
         await MSG.UBOT(0),

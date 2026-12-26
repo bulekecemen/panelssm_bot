@@ -1951,6 +1951,12 @@ database PyroUbot, lalu tersambung lagi otomatis saat bot restart. Admin
 dan masa aktif diatur dari bot manajemen (`/start`, `.addadmin`, `.prem`,
 dll.) atau dari userbot.
 
+Owner (`USERBOT_OWNER_ID`) selalu bisa membuat userbot tanpa perlu masuk
+daftar premium. Bila bot manajemen tidak membalas `/start`, buka `/admin` →
+**🤖 Userbot**: di sana tertulis alasan bot gagal start (token/API kosong
+atau pesan error Telegram), dan periksa apakah username di log
+`[PyroUbot] Bot manajemen aktif: @...` sama dengan bot yang kamu chat.
+
 ### 29.3 Perintah userbot
 
 Semua perintah modul PyroUbot bisa dipakai di **Saved Messages, chat
@@ -1986,9 +1992,14 @@ Notifikasi pelanggan dari bot toko tetap berjalan seperti biasa.
      No space left on device` → kuota disk server penuh saat memasang paket.
      `opencv-python-headless` dan `numpy` (±115 MB) sudah dihapus dari
      `requirements.txt` karena hanya dipakai perintah `.tiny` (gif/mp4).
-     Hapus folder `deps/` lewat File Manager Pterodactyl (atau Reinstall
-     Server), tarik kode terbaru, lalu Start. Egg baru kini juga menghapus
-     `deps/` lama sebelum memasang ulang dan menarik kode sebelum `pip`.
+     `py-tgcalls`/`ntgcalls` (±140 MB) dan `uvloop` (±17 MB) juga dihapus;
+     tanpa `py-tgcalls`, modul panggilan suara (`vctools`) tidak dimuat,
+     modul lain tetap jalan. Hapus folder `deps/` lewat File Manager
+     Pterodactyl (atau Reinstall Server), tarik kode terbaru, lalu Start.
+     Egg baru menghapus `deps/` lama sebelum memasang ulang dan menarik kode
+     sebelum `pip`; bot juga menghapus `deps/` lama saat pasang ulang
+     otomatis. Bila masih penuh, naikkan **Disk Space** server atau hapus
+     file lama di `/home/container` (backup, log, file sesi).
    - `ModuleNotFoundError: No module named 'aiohttp'` (atau modul lain) →
      dependensi belum lengkap, biasanya karena `pip` masih memakai
      `requirements.txt` lama sebelum kode terbaru ditarik. Bot kini mencoba

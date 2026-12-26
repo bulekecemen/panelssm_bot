@@ -70,6 +70,8 @@ class Ubot(Client):
     _handler_keys = set()
 
     def __init__(self, **kwargs):
+        # Template pesan PyroUbot memakai tag HTML.
+        kwargs.setdefault("parse_mode", ParseMode.HTML)
         super().__init__(**kwargs)
         # Klien placeholder (``ubot = Ubot(name="ubot")``) belum punya API,
         # jadi tidak perlu membuat PyTgCalls.
@@ -209,6 +211,7 @@ bot = Bot(
     api_id=API_ID or 0,
     api_hash=API_HASH or "00000000000000000000000000000000",
     in_memory=True,
+    parse_mode=ParseMode.HTML,
 )
 
 ubot = Ubot(name="ubot")

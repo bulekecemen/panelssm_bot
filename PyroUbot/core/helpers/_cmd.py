@@ -218,22 +218,27 @@ class PY:
     @staticmethod
     def START(func):
         async def function(client, message):
-            seved_users = await get_list_from_vars(client.me.id, "SAVED_USERS")
-            user_id = message.from_user.id
-            if user_id != OWNER_ID:
-                if user_id not in seved_users:
-                    await add_to_vars(client.me.id, "SAVED_USERS", user_id)
-                user_link = f"<a href=tg://user?id={message.from_user.id}>{message.from_user.first_name} {message.from_user.last_name or ''}</a>"
-                formatted_text = f"{user_link}\n\n{message.text}"
-                buttons = [
-                    [InlineKeyboardButton("👤 ᴅᴀᴘᴀᴛᴋᴀɴ ᴘʀᴏғɪʟ 👤", callback_data=f"profil {message.from_user.id}"),
-                    InlineKeyboardButton("🗯 ᴊᴀᴡᴀʙ ᴘᴇsᴀɴ 🗯", callback_data=f"jawab_pesan {message.from_user.id}")],
-                ]
-                await bot.send_message(
-                    OWNER_ID,
-                    formatted_text,
-                    reply_markup=InlineKeyboardMarkup(buttons),
-                )
+            # Pemberitahuan ke owner bersifat opsional: jangan sampai /start
+            # gagal dibalas hanya karena database atau ID owner bermasalah.
+            user = getattr(message, "from_user", None)
+            if user is not None and user.id != OWNER_ID:
+                try:
+                    seved_users = await get_list_from_vars(client.me.id, "SAVED_USERS")
+                    if user.id not in seved_users:
+                        await add_to_vars(client.me.id, "SAVED_USERS", user.id)
+                    user_link = f"<a href=tg://user?id={user.id}>{user.first_name or ''} {user.last_name or ''}</a>"
+                    formatted_text = f"{user_link}\n\n{message.text}"
+                    buttons = [
+                        [InlineKeyboardButton("👤 ᴅᴀᴘᴀᴛᴋᴀɴ ᴘʀᴏғɪʟ 👤", callback_data=f"profil {user.id}"),
+                        InlineKeyboardButton("🗯 ᴊᴀᴡᴀʙ ᴘᴇsᴀɴ 🗯", callback_data=f"jawab_pesan {user.id}")],
+                    ]
+                    await bot.send_message(
+                        OWNER_ID,
+                        formatted_text,
+                        reply_markup=InlineKeyboardMarkup(buttons),
+                    )
+                except Exception as exc:  # noqa: BLE001 - balasan /start tetap jalan
+                    logger.warning("Notifikasi pengguna baru ke owner gagal: %s", exc)
             return await func(client, message)
 
         return function

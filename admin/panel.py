@@ -36,7 +36,7 @@ from services import (
     zannpay_pay as zannpay_service,
 )
 from services.smm_api import ProviderError, get_adapter, mask_key
-from utils import helpers, secretbox, validators
+from utils import helpers, secretbox, sqlsafe, validators
 from utils.helpers import (
     LOCAL_TZ,
     esc,
@@ -450,6 +450,8 @@ async def _show_userbot(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         if username:
             bot_label += f" (@{esc(username)})"
         lines.append(f"Bot manajemen: <b>{bot_label}</b>")
+        if data.get("bot_error"):
+            lines.append(f"⚠️ {esc(str(data.get('bot_error')))}")
         lines.append(
             f"Token bot manajemen (<code>USERBOT_BOT_TOKEN</code>): "
             f"<b>{mark(data.get('token_filled'))} "
@@ -3526,7 +3528,10 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
     if kind in ("cat_percent", "cat_fixed", "svc_percent", "svc_fixed", "svc_manual"):
         target_id = int(pending.get("id") or 0)
-        table = "categories" if kind.startswith("cat_") else "services"
+        table = sqlsafe.ident(
+            "categories" if kind.startswith("cat_") else "services",
+            {"categories", "services"},
+        )
         column_map = {
             "cat_percent": "markup_percent",
             "cat_fixed": "markup_fixed",
@@ -3534,7 +3539,7 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             "svc_fixed": "markup_fixed",
             "svc_manual": "manual_price",
         }
-        column = column_map[kind]
+        column = sqlsafe.column(column_map[kind], set(column_map.values()))
         if kind.endswith("_percent"):
             value = validators.parse_percent(text)
             if value is None:
@@ -3671,7 +3676,10 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             )
             message = "URL API diperbarui."
         elif kind in ("provider_key", "provider_secret"):
-            column = "api_key" if kind == "provider_key" else "api_secret"
+            column = sqlsafe.column(
+                "api_key" if kind == "provider_key" else "api_secret",
+                {"api_key", "api_secret"},
+            )
             label = "API Key" if kind == "provider_key" else "Secret Key"
             if len(text) < 4:
                 await fail(f"{label} terlalu pendek.")

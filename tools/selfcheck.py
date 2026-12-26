@@ -1620,7 +1620,7 @@ async def run() -> None:
         )
         tks_sealed = secretbox.seal("tksRahasia123456")
         check(
-            tks_sealed.startswith("enc:v1:")
+            tks_sealed.startswith("enc:v2:")
             and "Rahasia" not in tks_sealed
             and tokoshopp_service.api_key({"tokoshopp_api_key": tks_sealed})
             == "tksRahasia123456"
@@ -2121,11 +2121,12 @@ async def run() -> None:
                     "numpy",
                     "uvloop",
                     "py-tgcalls",
+                    "cryptography",
                 }
                 check(
                     termux_names == server_names - heavy_native,
                     "Termux: requirements-termux.txt berisi paket ringan "
-                    "(tanpa pillow/opencv/numpy/uvloop/py-tgcalls)",
+                    "(tanpa pillow/opencv/numpy/uvloop/py-tgcalls/cryptography)",
                 )
             check(
                 "python-pillow" in receipts.install_hint(),
