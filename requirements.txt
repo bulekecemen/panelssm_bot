@@ -7,3 +7,28 @@ pillow==11.3.0
 qrcode==8.0
 flask==3.0.3
 pyrofork==2.3.69
+
+# --- Dependensi PyroUbot (userbot, port dari paket PyroUbot) ---
+# py-tgcalls versi terbaru dipakai karena ntgcalls 1.2.1 (pin kode asli)
+# tidak tersedia untuk Python 3.12+.
+py-tgcalls==3.0.1
+uvloop==0.24.0
+psutil==7.2.2
+requests==2.34.2
+pytz==2026.6
+python-dateutil==4.0.0
+aiohttp==3.9.5
+aiofiles==25.1.0
+beautifulsoup4==4.15.0
+bs4==0.0.2
+telegraph==2.2.0
+gtts==2.5.4
+gpytranslate==1.5.1
+yt-dlp==2026.12.12
+youtube-search-python==1.6.6
+wget==3.2
+attrify==3.0
+Unidecode==1.4.0
+emoji==2.16.0
+opencv-python-headless==4.10.0.82
+numpy==1.26.4

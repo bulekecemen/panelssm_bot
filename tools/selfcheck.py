@@ -2112,10 +2112,20 @@ async def run() -> None:
                     "pillow" not in termux_names,
                     "Termux: requirements-termux.txt tanpa pillow",
                 )
+                # Paket berat (native) hanya untuk server Linux. Termux memakai
+                # paket bawaan untuk Pillow dan melewati modul yang butuh paket
+                # native (uvloop, py-tgcalls, opencv/numpy).
+                heavy_native = {
+                    "pillow",
+                    "opencv-python-headless",
+                    "numpy",
+                    "uvloop",
+                    "py-tgcalls",
+                }
                 check(
-                    termux_names == server_names - {"pillow"},
-                    "Termux: requirements-termux.txt sama dengan requirements.txt "
-                    "tanpa pillow",
+                    termux_names == server_names - heavy_native,
+                    "Termux: requirements-termux.txt berisi paket ringan "
+                    "(tanpa pillow/opencv/numpy/uvloop/py-tgcalls)",
                 )
             check(
                 "python-pillow" in receipts.install_hint(),
@@ -3891,6 +3901,34 @@ async def run() -> None:
         )
 
         await db.close()
+
+    # ------------------------------------------------ Egg Pterodactyl + userbot
+    egg_path = root_dir / "deploy" / "egg-penelssmstore-userbot-pterodactyl.json"
+    check(egg_path.is_file(), "Egg Pterodactyl + PyroUbot tersedia")
+    if egg_path.is_file():
+        egg = json.loads(egg_path.read_text(encoding="utf-8"))
+        egg_envs = [v.get("env_variable") for v in egg.get("variables", [])]
+        ub_keys = {
+            "USERBOT_BOT_TOKEN",
+            "USERBOT_API_ID",
+            "USERBOT_API_HASH",
+            "USERBOT_OWNER_ID",
+            "USERBOT_MAX_BOT",
+            "USERBOT_LOGS_GROUP",
+            "USERBOT_DEVS",
+            "USERBOT_BLACKLIST_CHAT",
+            "USERBOT_RMBG_API",
+            "USERBOT_DB_PATH",
+        }
+        check(
+            ub_keys.issubset(set(egg_envs)) and len(egg_envs) == len(set(egg_envs)),
+            "Egg PyroUbot memuat semua variabel USERBOT_* tanpa duplikat",
+        )
+        startup_cmd = str(egg.get("startup", ""))
+        check(
+            "for v in USERBOT_BOT_TOKEN" in startup_cmd and "unset" in startup_cmd,
+            "Startup egg meng-unset USERBOT_* kosong agar nilai .env terbaca",
+        )
 
     print("\n" + "=" * 60)
     if FAILED:
