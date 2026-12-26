@@ -66,6 +66,95 @@ COMMANDS = [
 ]
 
 
+def _userbot_deps_dir() -> Path:
+    """Folder deps yang dipakai Pterodactyl (PYTHONPATH), atau ./deps."""
+
+    for part in os.getenv("PYTHONPATH", "").split(os.pathsep):
+        if part and Path(part).name == "deps":
+            return Path(part)
+    return BASE_DIR / "deps"
+
+
+def _install_userbot_requirements() -> bool:
+    """Pasang requirements.txt ke folder deps bila dependensi PyroUbot belum ada."""
+
+    import subprocess
+    import sys
+
+    target = _userbot_deps_dir()
+    req = BASE_DIR / "requirements.txt"
+    if not req.is_file():
+        return False
+    logger.warning(
+        "Dependensi PyroUbot belum lengkap; memasang requirements.txt ke %s...",
+        target,
+    )
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pip",
+                "install",
+                "--no-cache-dir",
+                "--no-compile",
+                "--target",
+                str(target),
+                "-r",
+                str(req),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=900,
+        )
+    except Exception:  # noqa: BLE001 - bot toko tetap jalan tanpa userbot
+        logger.exception("Gagal menjalankan pip untuk dependensi PyroUbot.")
+        return False
+    if proc.returncode != 0:
+        tail = "\n".join((proc.stderr or proc.stdout or "").strip().splitlines()[-12:])
+        logger.warning(
+            "Instalasi dependensi PyroUbot gagal (kode %s): %s", proc.returncode, tail
+        )
+        return False
+    if str(target) not in sys.path:
+        sys.path.insert(0, str(target))
+    import importlib
+
+    importlib.invalidate_caches()
+    logger.info("Dependensi PyroUbot selesai dipasang ke %s.", target)
+    return True
+
+
+async def _start_pyroubot() -> None:
+    """Impor PyroUbot; bila dependensi hilang, pasang dulu lalu coba lagi."""
+
+    import importlib
+    import sys
+
+    try:
+        try:
+            from PyroUbot import runtime as userbot_runtime
+        except ModuleNotFoundError as exc:
+            logger.warning(
+                "PyroUbot gagal dimuat (%s); mencoba memasang dependensi.", exc
+            )
+            if not await asyncio.to_thread(_install_userbot_requirements):
+                logger.error(
+                    "PyroUbot tidak dijalankan: dependensi belum lengkap. "
+                    "Hapus folder deps lalu restart server."
+                )
+                return
+            for name in list(sys.modules):
+                if name == "PyroUbot" or name.startswith("PyroUbot."):
+                    sys.modules.pop(name, None)
+            importlib.invalidate_caches()
+            from PyroUbot import runtime as userbot_runtime
+        await userbot_runtime.start()
+    except Exception:  # noqa: BLE001 - bot toko tetap jalan tanpa userbot
+        logger.exception("PyroUbot gagal dimuat; bot utama tetap berjalan.")
+
+
 async def post_init(application: Application) -> None:
     db = await open_database()
     application.bot_data["db"] = db
@@ -126,15 +215,8 @@ async def post_init(application: Application) -> None:
     setup_jobs(application, sync_interval)
 
     # PyroUbot (pengganti userbot lama): bot manajemen + semua userbot.
-    # Diimpor di dalam fungsi agar kegagalan PyroUbot tidak menghentikan bot toko.
-    try:
-        from PyroUbot import runtime as userbot_runtime
-
-        application.bot_data["pyroubot_task"] = asyncio.create_task(
-            userbot_runtime.start()
-        )
-    except Exception:  # noqa: BLE001 - bot toko tetap jalan tanpa userbot
-        logger.exception("PyroUbot gagal dimuat; bot utama tetap berjalan.")
+    # Dijalankan di latar agar kegagalan PyroUbot tidak menghentikan bot toko.
+    application.bot_data["pyroubot_task"] = asyncio.create_task(_start_pyroubot())
 
     logger.info("%s aktif. Admin terdaftar: %s", BOT_NAME, ADMIN_IDS or "(kosong)")
 

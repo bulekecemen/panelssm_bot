@@ -264,7 +264,7 @@
             "name": "Auto Update",
             "description": "1 = git pull setiap start (butuh git di image). 0 = mati.",
             "env_variable": "AUTO_UPDATE",
-            "default_value": "0",
+            "default_value": "1",
             "user_viewable": true,
             "user_editable": true,
             "rules": "required|boolean",

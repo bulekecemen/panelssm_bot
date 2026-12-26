@@ -1989,6 +1989,12 @@ Notifikasi pelanggan dari bot toko tetap berjalan seperti biasa.
      Hapus folder `deps/` lewat File Manager Pterodactyl (atau Reinstall
      Server), tarik kode terbaru, lalu Start. Egg baru kini juga menghapus
      `deps/` lama sebelum memasang ulang dan menarik kode sebelum `pip`.
+   - `ModuleNotFoundError: No module named 'aiohttp'` (atau modul lain) →
+     dependensi belum lengkap, biasanya karena `pip` masih memakai
+     `requirements.txt` lama sebelum kode terbaru ditarik. Bot kini mencoba
+     memasang ulang `requirements.txt` otomatis saat PyroUbot gagal diimpor
+     (lihat log `Dependensi PyroUbot selesai dipasang`). Pastikan kode sudah
+     terbaru (`BRANCH=main`), `AUTO_UPDATE=1` di tab Startup, lalu restart.
    - `Userbot <nama> gagal tersambung: ...` → sesi tidak valid. Login ulang
      lewat bot manajemen.
 5. Coba perintah tanpa prefix lain: `.ping`, lalu `.help`. Bila prefix pernah
