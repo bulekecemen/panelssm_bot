@@ -4,10 +4,10 @@
         "version": "PTDL_v2",
         "update_url": null
     },
-    "exported_at": "2026-12-26T00:00:00+00:00",
+    "exported_at": "2026-12-26T12:00:00+00:00",
     "name": "PENELSSMSTORE + PyroUbot - Bot Telegram SMM Panel",
     "author": "bulekecemen@users.noreply.github.com",
-    "description": "Egg Python untuk bot Telegram PENELSSMSTORE (jual layanan SMM, pembayaran manual + verifikasi admin, API SMM) beserta userbot PyroUbot.\n\nBawaan: long polling, jadi tidak butuh port/domain. Mode webhook bisa diaktifkan dari tab Startup (isi Mode Webhook).\nToken dan pengaturan dibaca dari variabel di tab Startup (setara isi .env).\nVariabel USERBOT_* (bot manajemen, API ID/Hash, owner, dll.) tersedia di tab Startup. Kosongkan kolom USERBOT_* bila ingin memakai nilai dari file .env. USERBOT_BOT_TOKEN wajib bot terpisah dari BOT_TOKEN.\nData SQLite, log, dan backup tersimpan di folder server sehingga aman saat restart.",
+    "description": "Egg Python untuk bot Telegram PENELSSMSTORE (jual layanan SMM, pembayaran manual + verifikasi admin, API SMM) beserta userbot PyroUbot di proses yang sama.\n\nBawaan: long polling, jadi tidak butuh port/domain. Mode webhook bisa diaktifkan dari tab Startup (isi Mode Webhook).\nToken dan pengaturan dibaca dari variabel di tab Startup (setara isi .env).\nVariabel USERBOT_* (bot manajemen, API ID/Hash, owner, dll.) tersedia di tab Startup. Kosongkan kolom USERBOT_* bila ingin memakai nilai dari file .env. USERBOT_BOT_TOKEN wajib bot terpisah dari BOT_TOKEN. USERBOT_EMBEDDED_ENABLED=0 memakai mode proses terpisah (python -m PyroUbot).\nDependensi ringan: tanpa py-tgcalls/ntgcalls, uvloop, opencv, numpy.\nWebhook SekaliPay Reseller wajib memakai PAY_WEBHOOK_SECRET atau secret provider sekalipay di PAY_WEBHOOK_SECRETS.\nData SQLite, log, dan backup tersimpan di folder server sehingga aman saat restart.",
     "features": null,
     "docker_images": {
         "Python 3.12": "ghcr.io/parkervcp/yolks:python_3.12",
@@ -15,7 +15,7 @@
         "Python 3.14": "ghcr.io/parkervcp/yolks:python_3.14"
     },
     "file_denylist": [],
-    "startup": "if [[ \"{{AUTO_UPDATE}}\" == \"1\" ]] && [[ -d /home/container/.git ]] && command -v git >/dev/null 2>&1; then git -C /home/container pull --ff-only || echo \"Auto update gagal, lanjut start.\"; fi; if [ -f /home/container/requirements.txt ] && { [ ! -f /home/container/deps/.requirements.stamp ] || [ /home/container/requirements.txt -nt /home/container/deps/.requirements.stamp ]; }; then rm -rf /home/container/deps && pip install --no-cache-dir --no-compile --target /home/container/deps -r /home/container/requirements.txt && touch /home/container/deps/.requirements.stamp; fi; for v in USERBOT_BOT_TOKEN USERBOT_API_ID USERBOT_API_HASH USERBOT_OWNER_ID USERBOT_MAX_BOT USERBOT_LOGS_GROUP USERBOT_DEVS USERBOT_BLACKLIST_CHAT USERBOT_RMBG_API USERBOT_DB_PATH; do if [ -z \"${!v}\" ]; then unset \"$v\"; fi; done; PYTHONPATH=/home/container/deps PYTHONUNBUFFERED=1 $(command -v python || echo /usr/local/bin/python) /home/container/{{PY_FILE}}",
+    "startup": "if [[ \"{{AUTO_UPDATE}}\" == \"1\" ]] && [[ -d /home/container/.git ]] && command -v git >/dev/null 2>&1; then git -C /home/container pull --ff-only || echo \"Auto update gagal, lanjut start.\"; fi; if [ -f /home/container/requirements.txt ] && [ \"$(sha256sum /home/container/requirements.txt | cut -d' ' -f1)\" != \"$(cat /home/container/deps/.requirements.stamp 2>/dev/null)\" ]; then rm -rf /home/container/deps && pip install --no-cache-dir --no-compile --target /home/container/deps -r /home/container/requirements.txt && sha256sum /home/container/requirements.txt | cut -d' ' -f1 > /home/container/deps/.requirements.stamp; fi; for v in USERBOT_BOT_TOKEN USERBOT_API_ID USERBOT_API_HASH USERBOT_OWNER_ID USERBOT_MAX_BOT USERBOT_LOGS_GROUP USERBOT_DEVS USERBOT_BLACKLIST_CHAT USERBOT_RMBG_API USERBOT_DB_PATH; do if [ -z \"${!v}\" ]; then unset \"$v\"; fi; done; PYTHONPATH=/home/container/deps PYTHONUNBUFFERED=1 $(command -v python || echo /usr/local/bin/python) /home/container/{{PY_FILE}}",
     "config": {
         "files": "{}",
         "startup": "{\n    \"done\": \"Memulai polling Telegram\"\n}",
@@ -24,7 +24,7 @@
     },
     "scripts": {
         "installation": {
-            "script": "#!/bin/bash\r\n# ============================================================\r\n#  PENELSSMSTORE - instalasi bot Telegram SMM Panel\r\n#  File server: /mnt/server  (= /home/container saat runtime)\r\n# ============================================================\r\nset -e\r\n\r\ncd /mnt/server\r\necho \"==> Menyiapkan dependensi sistem\"\r\napt-get update -y >/dev/null\r\napt-get install -y git curl ca-certificates >/dev/null\r\n\r\nif [ \"${USER_UPLOAD}\" == \"1\" ] || [ \"${USER_UPLOAD}\" == \"true\" ]; then\r\n    echo \"==> USER_UPLOAD aktif: file diunggah manual, clone dilewati.\"\r\nelif [ ! -d /mnt/server/.git ] && [ -z \"$(ls -A /mnt/server)\" ] && [ -n \"${GIT_ADDRESS}\" ]; then\r\n    echo \"==> Mengambil kode dari ${GIT_ADDRESS}\"\r\n    if [ -n \"${BRANCH}\" ]; then\r\n        git clone --single-branch --branch \"${BRANCH}\" \"${GIT_ADDRESS}\" .\r\n    else\r\n        git clone \"${GIT_ADDRESS}\" .\r\n    fi\r\nelse\r\n    echo \"==> Folder tidak kosong, clone dilewati.\"\r\nfi\r\n\r\nif [ ! -f /mnt/server/requirements.txt ]; then\r\n    echo \"!! requirements.txt tidak ditemukan. Unggah file bot ke /home/container lalu instal ulang.\"\r\n    exit 1\r\nfi\r\n\r\nif [ ! -f /mnt/server/.env ] && [ -f /mnt/server/.env.example ]; then\r\n    cp /mnt/server/.env.example /mnt/server/.env\r\n    echo \"==> .env dibuat dari .env.example (nilai bisa diisi lewat tab Startup).\"\r\nfi\r\n\r\nmkdir -p /mnt/server/data /mnt/server/logs /mnt/server/backups\r\n\r\necho \"==> Memasang paket Python ke folder deps\"\r\nrm -rf /mnt/server/deps\r\npip install --no-cache-dir --no-compile --upgrade --target /mnt/server/deps -r /mnt/server/requirements.txt && touch /mnt/server/deps/.requirements.stamp\r\n\r\necho \"==> Instalasi selesai. Tekan Start.\"\r\nexit 0\r\n",
+            "script": "#!/bin/bash\r\n# ============================================================\r\n#  PENELSSMSTORE - instalasi bot Telegram SMM Panel\r\n#  File server: /mnt/server  (= /home/container saat runtime)\r\n# ============================================================\r\nset -e\r\n\r\ncd /mnt/server\r\necho \"==> Menyiapkan dependensi sistem\"\r\napt-get update -y >/dev/null\r\napt-get install -y git curl ca-certificates >/dev/null\r\n\r\nif [ \"${USER_UPLOAD}\" == \"1\" ] || [ \"${USER_UPLOAD}\" == \"true\" ]; then\r\n    echo \"==> USER_UPLOAD aktif: file diunggah manual, clone dilewati.\"\r\nelif [ ! -d /mnt/server/.git ] && [ -z \"$(ls -A /mnt/server)\" ] && [ -n \"${GIT_ADDRESS}\" ]; then\r\n    echo \"==> Mengambil kode dari ${GIT_ADDRESS}\"\r\n    if [ -n \"${BRANCH}\" ]; then\r\n        git clone --single-branch --branch \"${BRANCH}\" \"${GIT_ADDRESS}\" .\r\n    else\r\n        git clone \"${GIT_ADDRESS}\" .\r\n    fi\r\nelse\r\n    echo \"==> Folder tidak kosong, clone dilewati.\"\r\nfi\r\n\r\nif [ ! -f /mnt/server/requirements.txt ]; then\r\n    echo \"!! requirements.txt tidak ditemukan. Unggah file bot ke /home/container lalu instal ulang.\"\r\n    exit 1\r\nfi\r\n\r\nif [ ! -f /mnt/server/.env ] && [ -f /mnt/server/.env.example ]; then\r\n    cp /mnt/server/.env.example /mnt/server/.env\r\n    echo \"==> .env dibuat dari .env.example (nilai bisa diisi lewat tab Startup).\"\r\nfi\r\n\r\nmkdir -p /mnt/server/data /mnt/server/logs /mnt/server/backups\r\n\r\necho \"==> Memasang paket Python ke folder deps\"\r\nrm -rf /mnt/server/deps\r\npip install --no-cache-dir --no-compile --upgrade --target /mnt/server/deps -r /mnt/server/requirements.txt && sha256sum /mnt/server/requirements.txt | cut -d' ' -f1 > /mnt/server/deps/.requirements.stamp\r\n\r\necho \"==> Instalasi selesai. Tekan Start.\"\r\nexit 0\r\n",
             "container": "python:3.12-slim-bookworm",
             "entrypoint": "bash"
         }
@@ -262,7 +262,7 @@
         },
         {
             "name": "Auto Update",
-            "description": "1 = git pull setiap start (butuh git di image). 0 = mati.",
+            "description": "1 = git pull setiap start (butuh git di image). 0 = mati. Dependensi dipasang ulang otomatis hanya bila isi requirements.txt berubah.",
             "env_variable": "AUTO_UPDATE",
             "default_value": "1",
             "user_viewable": true,
@@ -342,7 +342,7 @@
         },
         {
             "name": "Secret Webhook Pembayaran",
-            "description": "Secret global webhook pembayaran untuk provider yang tidak punya secret sendiri.",
+            "description": "Secret global webhook pembayaran. Wajib diisi agar webhook SekaliPay Reseller (/webhook/sekalipay/orders) menerima notifikasi; endpoint memeriksa HMAC X-Signature atau token X-Webhook-Token dari secret ini.",
             "env_variable": "PAY_WEBHOOK_SECRET",
             "default_value": "",
             "user_viewable": true,
@@ -352,12 +352,22 @@
         },
         {
             "name": "Secret per Provider",
-            "description": "Secret khusus tiap layanan, format nama:secret dipisah koma. Contoh: tripay:abc123,midtrans:def456. Kosong = semua memakai Secret Webhook Pembayaran.",
+            "description": "Secret khusus tiap layanan, format nama:secret dipisah koma. Contoh: sekalipay:abc123,tripay:def456. Kosong = semua memakai Secret Webhook Pembayaran.",
             "env_variable": "PAY_WEBHOOK_SECRETS",
             "default_value": "",
             "user_viewable": true,
             "user_editable": true,
             "rules": "nullable|string",
+            "field_type": "text"
+        },
+        {
+            "name": "PyroUbot di Bot Utama (Embedded)",
+            "description": "1 = PyroUbot ikut berjalan di dalam main.py (bawaan). 0 = main.py tidak menjalankan PyroUbot; jalankan proses terpisah python -m PyroUbot (lihat deploy/pyroubot.service atau PANDUAN-BERDAMPINGAN.md).",
+            "env_variable": "USERBOT_EMBEDDED_ENABLED",
+            "default_value": "1",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|boolean",
             "field_type": "text"
         },
         {

@@ -79,7 +79,7 @@ def _userbot_deps_dir() -> Path:
 
 
 def _install_userbot_requirements() -> bool:
-    """Pasang requirements.txt ke folder deps bila dependensi PyroUbot belum ada."""
+    """Pasang dependensi ke folder deps bila dependensi PyroUbot belum ada."""
 
     import subprocess
     import sys
@@ -87,9 +87,13 @@ def _install_userbot_requirements() -> bool:
     import shutil
 
     target = _userbot_deps_dir()
-    req = BASE_DIR / "requirements-userbot.txt"
+    # requirements.txt memuat dependensi bot toko sekaligus PyroUbot. Jangan
+    # pakai requirements-userbot.txt saja: folder deps dihapus dulu, jadi bot
+    # toko (telegram, flask, dll.) ikut hilang bila hanya paket userbot yang
+    # dipasang.
+    req = BASE_DIR / "requirements.txt"
     if not req.is_file():
-        req = BASE_DIR / "requirements.txt"
+        req = BASE_DIR / "requirements-userbot.txt"
     if not req.is_file():
         return False
     # Folder deps lama bisa berisi paket berat yang sudah dihapus dari
