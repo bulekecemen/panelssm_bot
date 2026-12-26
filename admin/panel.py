@@ -417,11 +417,81 @@ async def _show_dashboard(
     if warnings:
         text += "\n" + "\n".join(warnings)
 
-    kb = admin_kb.admin_home()
+    uid = int(update.effective_user.id) if update.effective_user else 0
+    kb = admin_kb.admin_home(show_userbot=is_owner(uid))
     if query and update.callback_query:
         await helpers.render(update.callback_query, text, kb)
     else:
         await _reply(update, text, kb)
+
+
+async def _show_userbot(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Status PyroUbot (bot manajemen, token/API, jumlah userbot) + petunjuk."""
+
+    try:
+        from PyroUbot import runtime as userbot_runtime
+
+        data = await userbot_runtime.status()
+        error = ""
+    except Exception:  # noqa: BLE001 - panel tetap jalan tanpa PyroUbot
+        logger.exception("Status PyroUbot gagal dibaca.")
+        data = {}
+        error = "Modul PyroUbot gagal dimuat. Cek log bot."
+
+    def mark(ok) -> str:
+        return "✅" if ok else "❌"
+
+    lines = ["🤖 <b>Userbot PyroUbot</b>", ""]
+    if error:
+        lines.append(f"⚠️ {esc(error)}")
+    else:
+        bot_label = "🟢 Aktif" if data.get("bot_active") else "⚪ Nonaktif"
+        username = data.get("bot_username")
+        if username:
+            bot_label += f" (@{esc(username)})"
+        lines.append(f"Bot manajemen: <b>{bot_label}</b>")
+        lines.append(
+            f"Token bot manajemen (<code>USERBOT_BOT_TOKEN</code>): "
+            f"<b>{mark(data.get('token_filled'))} "
+            f"{'terisi' if data.get('token_filled') else 'belum diisi'}</b>"
+        )
+        lines.append(
+            f"API ID &amp; Hash (<code>USERBOT_API_ID</code>/<code>USERBOT_API_HASH</code>): "
+            f"<b>{mark(data.get('api_filled'))} "
+            f"{'terisi' if data.get('api_filled') else 'belum diisi'}</b>"
+        )
+        lines.append(f"Owner ID: <code>{data.get('owner_id') or '-'}</code>")
+        connected = int(data.get("connected") or 0)
+        saved = data.get("saved")
+        if saved is None:
+            lines.append(f"Userbot tersambung: <b>{connected}</b>")
+        else:
+            lines.append(
+                f"Userbot: <b>{connected}</b> tersambung, "
+                f"<b>{saved}</b> tersimpan di database"
+            )
+
+    lines += [
+        "",
+        "<b>Cara login userbot</b>",
+        "1. Isi <code>USERBOT_BOT_TOKEN</code>, <code>USERBOT_API_ID</code>, "
+        "dan <code>USERBOT_API_HASH</code> di <code>.env</code> (atau tab Startup), "
+        "lalu restart bot.",
+        "2. Buka bot manajemen PyroUbot di Telegram, lalu kirim <code>/start</code>.",
+        "3. Tekan tombol buat userbot, kirim nomor Telegram, lalu kirim kode OTP "
+        "(boleh pakai spasi, contoh <code>1 2 3 4 5</code>).",
+        "4. Bila akun memakai verifikasi dua langkah, kirim password 2FA saat diminta.",
+        "",
+        "Perintah userbot dipakai dari akun userbot sendiri di Saved Messages, "
+        "chat pribadi, atau grup. Contoh: <code>.help</code>, <code>.ping</code>.",
+        "",
+        "Bot manajemen harus bot lain dari <code>BOT_TOKEN</code> bot toko.",
+    ]
+    kb = admin_kb.userbot_menu()
+    if update.callback_query:
+        await helpers.render(update.callback_query, "\n".join(lines), kb)
+    else:
+        await _reply(update, "\n".join(lines), kb)
 
 
 # ------------------------------------------------------------------ laporan
@@ -2221,7 +2291,7 @@ async def _route(
     db = get_db(context)
     uid = int(update.effective_user.id)
 
-    if section == "roles" and not is_owner(uid):
+    if section in ("roles", "ub") and not is_owner(uid):
         await helpers.render(
             update.callback_query,
             "⛔ Menu ini hanya untuk owner.",
@@ -2237,6 +2307,10 @@ async def _route(
             "Hubungi owner untuk mengatur hak admin.",
             admin_kb.back_admin(),
         )
+        return
+
+    if section == "ub":
+        await _show_userbot(update, context)
         return
 
     if section == "roles":

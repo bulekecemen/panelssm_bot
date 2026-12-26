@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 import re
@@ -63,6 +64,10 @@ class Ubot(Client):
     _get_my_id = []
     _translate = {}
     _get_my_peer = {}
+    # Semua handler dari modul disimpan di sini supaya userbot yang login
+    # setelah modul dimuat (atau setelah /restart) tetap mendapat handler.
+    _handler_registry = []
+    _handler_keys = set()
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -71,14 +76,61 @@ class Ubot(Client):
         self.call_py = (
             PyTgCalls(self) if PyTgCalls is not None and kwargs.get("api_id") else None
         )
+        self._handlers_attached = 0
+
+    @staticmethod
+    def _callback_location(func):
+        """Ambil lokasi fungsi asli di modul (lewati pembungkus _cmd.py)."""
+
+        current = func
+        for _ in range(6):
+            code = getattr(current, "__code__", None)
+            if code is None:
+                break
+            if not code.co_filename.endswith("_cmd.py"):
+                return code.co_filename, code.co_firstlineno
+            inner = None
+            for cell in getattr(current, "__closure__", None) or ():
+                try:
+                    value = cell.cell_contents
+                except ValueError:
+                    continue
+                if callable(value) and hasattr(value, "__code__"):
+                    inner = value
+                    break
+            if inner is current:
+                break
+            current = inner or current
+            if current is func:
+                break
+        code = getattr(current, "__code__", None)
+        if code is not None:
+            return code.co_filename, code.co_firstlineno
+        return None, id(func)
 
     def on_message(self, filters=None, group=-1):
         def decorator(func):
+            filename, line = Ubot._callback_location(func)
+            key = (filename, line, group)
+            # Modul bisa diimpor ulang; jangan daftarkan handler ganda.
+            if key in Ubot._handler_keys:
+                return func
+            Ubot._handler_keys.add(key)
+            Ubot._handler_registry.append((func, filters, group))
             for ub in self._ubot:
                 ub.add_handler(MessageHandler(func, filters), group)
+                ub._handlers_attached = len(Ubot._handler_registry)
             return func
 
         return decorator
+
+    def _attach_handlers(self) -> None:
+        """Pasang handler modul yang belum terpasang ke klien ini."""
+
+        while self._handlers_attached < len(Ubot._handler_registry):
+            func, filters, group = Ubot._handler_registry[self._handlers_attached]
+            self.add_handler(MessageHandler(func, filters), group)
+            self._handlers_attached += 1
 
     def set_prefix(self, user_id, prefix):
         self._prefix[user_id] = prefix
@@ -134,7 +186,9 @@ class Ubot(Client):
         await super().start()
         if self.call_py is not None:
             try:
-                await self.call_py.start()
+                # Panggilan suara opsional: jangan sampai userbot gagal
+                # tersambung (atau menunggu lama) karena py-tgcalls.
+                await asyncio.wait_for(self.call_py.start(), timeout=20)
             except Exception as exc:  # noqa: BLE001 - panggilan suara opsional
                 logger.warning("Panggilan suara (py-tgcalls) gagal start: %s", exc)
         handler = await get_pref(self.me.id)
@@ -145,6 +199,7 @@ class Ubot(Client):
         self._ubot.append(self)
         self._get_my_id.append(self.me.id)
         self._translate[self.me.id] = "id"
+        self._attach_handlers()
         print(f"[INFO] - ({self.me.id}) - STARTED")
 
 

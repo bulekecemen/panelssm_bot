@@ -1,5 +1,4 @@
 import asyncio
-import importlib
 from datetime import datetime
 
 from pyrogram.enums import SentCodeType
@@ -8,6 +7,13 @@ from pyrogram.types import *
 from pyrogram.raw import functions
 
 from PyroUbot import *
+
+
+def normalize_phone_code(raw) -> str:
+    """Rapikan kode OTP: ``12345`` atau ``1 2 3 4 5`` -> ``1 2 3 4 5``."""
+
+    digits = "".join(str(raw or "").split())
+    return " ".join(digits)
 
 
 @PY.BOT("start")
@@ -248,7 +254,7 @@ async def _(client, callback_query):
         await new_client.sign_in(
             phone_number.strip(),
             code.phone_code_hash,
-            phone_code=" ".join(str(otp_code)),
+            phone_code=normalize_phone_code(otp_code),
         )
     except PhoneCodeInvalid as PCI:
         return await bot.send_message(user_id, PCI)
@@ -267,7 +273,7 @@ async def _(client, callback_query):
             return await bot.send_message(user_id, "<blockquote>ᴘᴇᴍʙᴀᴛᴀʟᴀɴ ᴏᴛᴏᴍᴀᴛɪꜱ!\nɴɢᴜɴᴀᴋᴀɴ /ꜱᴛᴀʀᴛ ᴜɴᴛᴜᴋ ᴍᴇᴍᴜʟᴀɪ ᴜʟᴀɴɢ</blockquote>")
         if await is_cancel(callback_query, two_step_code.text):
             return
-        new_code = two_step_code.text
+        new_code = two_step_code.text.strip()
         try:
             await new_client.check_password(new_code)
         except Exception as error:
@@ -294,8 +300,6 @@ async def _(client, callback_query):
         session_string=session_string,
     )
 #    await remove_from_vars(client.me.id, "PREM_USERS", user_id)
-    for mod in loadModule():
-        importlib.reload(importlib.import_module(f"PyroUbot.modules.{mod}"))
     SH = await ubot.get_prefix(new_client.me.id)
     buttons = [
             [InlineKeyboardButton("ᴋᴇᴍʙᴀʟɪ", callback_data=f"home {user_id}")],
@@ -377,10 +381,6 @@ async def _(client, callback_query):
                         ubot._get_my_id.remove(X.me.id)
                         UB = Ubot(**_ubot_)
                         await UB.start()
-                        for mod in loadModule():
-                            importlib.reload(
-                                importlib.import_module(f"PyroUbot.modules.{mod}")
-                            )
                         return await callback_query.edit_message_text(
                             f"ʀᴇꜱᴛᴀʀᴛ ʙᴇʀʜᴀꜱɪʟ ᴅɪʟᴀᴋᴜᴋᴀɴ !\n\n ɴᴀᴍᴇ: {UB.me.first_name} {UB.me.last_name or ''} | {UB.me.id}"
                         )
@@ -404,10 +404,6 @@ async def _(client, message):
                         ubot._get_my_id.remove(X.me.id)
                         UB = Ubot(**_ubot_)
                         await UB.start()
-                        for mod in loadModule():
-                            importlib.reload(
-                                importlib.import_module(f"PyroUbot.modules.{mod}")
-                            )
                         return await msg.edit(
                             f"ʀᴇꜱᴛᴀʀᴛ ʙᴇʀʜᴀꜱɪʟ ᴅɪʟᴀᴋᴜᴋᴀɴ !\n\n ɴᴀᴍᴇ: {UB.me.first_name} {UB.me.last_name or ''} | `{UB.me.id}`"
                         )

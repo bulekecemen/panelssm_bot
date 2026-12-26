@@ -6,6 +6,7 @@ runtime di dalam bot utama.
 """
 
 import asyncio
+import importlib
 import os
 import tempfile
 
@@ -184,6 +185,95 @@ async def main():
         bot.add_handler is not None,
     )
 
+    # Userbot yang login setelah modul dimuat (lewat bot manajemen) harus
+    # tetap mendapat semua handler modul lewat Ubot.start().
+    from PyroUbot import Ubot
+
+    late_client = FakeClient()
+    late_client._handlers_attached = 0
+    Ubot._attach_handlers(late_client)
+    check(
+        "userbot yang login belakangan mendapat handler modul",
+        len(getattr(late_client, "handlers", [])) >= 50,
+    )
+    ubot._ubot.append(late_client)
+    late_msg = SimpleNamespace(
+        text=".help",
+        command=None,
+        chat=SimpleNamespace(id=555, type=None),
+        from_user=SimpleNamespace(id=555, is_self=True),
+        outgoing=True,
+        id=1,
+        mentioned=False,
+        via_bot=None,
+        service=None,
+        media=None,
+        empty=None,
+        reply_to_message=None,
+        sender_chat=None,
+    )
+    late_matches = []
+    for handler in late_client.handlers:
+        try:
+            matched = await handler.filters(late_client, late_msg)
+        except Exception:  # noqa: BLE001 - filter lain boleh butuh objek asli
+            matched = False
+        if matched is True:
+            late_matches.append(handler)
+    ubot._ubot.remove(late_client)
+    check(
+        "perintah .help cocok untuk userbot yang login belakangan",
+        len(late_matches) == 1,
+    )
+
+    # Daftar handler tidak boleh bertambah bila modul dimuat ulang.
+    before_handlers = len(ubot._handler_registry)
+
+    def _dummy_handler(client, message):
+        return None
+
+    ubot.on_message(None)(_dummy_handler)
+    added_once = len(ubot._handler_registry)
+    ubot.on_message(None)(_dummy_handler)
+    check(
+        "handler ganda dari impor ulang diabaikan",
+        added_once == before_handlers + 1
+        and len(ubot._handler_registry) == added_once,
+    )
+    # Bersihkan entri uji agar klien lain tidak ikut mendapat handler dummy.
+    ubot._handler_registry.pop()
+    code = _dummy_handler.__code__
+    ubot._handler_keys.discard((code.co_filename, code.co_firstlineno, -1))
+    for ub in ubot._ubot:
+        ub._handlers_attached = min(ub._handlers_attached, len(ubot._handler_registry))
+
+    # TOP_CMD tidak boleh menggagalkan perintah saat bot manajemen nonaktif.
+    from PyroUbot.core.helpers import PY
+
+    called = []
+
+    async def _top_inner(client, message):
+        called.append(True)
+        return "ok"
+
+    top_wrapper = PY.TOP_CMD(_top_inner)
+    top_result = await top_wrapper(
+        SimpleNamespace(me=SimpleNamespace(id=555)),
+        SimpleNamespace(command=["ping"], text=".ping"),
+    )
+    check(
+        "TOP_CMD tetap menjalankan perintah tanpa bot manajemen",
+        called == [True] and top_result == "ok",
+    )
+
+    # Kode OTP dengan atau tanpa spasi harus diterima.
+    add_ubot_mod = importlib.import_module("PyroUbot.modules.add_ubot")
+    check(
+        "OTP tanpa spasi dan dengan spasi dinormalkan",
+        add_ubot_mod.normalize_phone_code("12345") == "1 2 3 4 5"
+        and add_ubot_mod.normalize_phone_code("1 2 3 4 5") == "1 2 3 4 5",
+    )
+
     # ------------------------------------------------ fallback ask & keyboard
     from pyrogram import Client
 
@@ -243,6 +333,36 @@ async def main():
     await runtime.stop()
     check("runtime PyroUbot berhenti bersih", runtime._state["started"] is False)
     check("runtime menutup sesi HTTP", session.closed is True)
+
+    status = await runtime.status()
+    check(
+        "status PyroUbot: token & API belum diisi",
+        status["token_filled"] is False and status["api_filled"] is False,
+    )
+    check("status PyroUbot: bot manajemen nonaktif", status["bot_active"] is False)
+    check(
+        "status PyroUbot: jumlah userbot nol",
+        status["connected"] == 0 and status["saved"] == 0,
+    )
+
+    # ---------------------------------------------------- menu admin Userbot
+    from keyboards import admin_kb
+
+    def _callbacks(markup):
+        return [b.callback_data for row in markup.inline_keyboard for b in row]
+
+    check(
+        "menu admin owner menampilkan tombol Userbot",
+        "adm:ub" in _callbacks(admin_kb.admin_home(show_userbot=True)),
+    )
+    check(
+        "menu admin non-owner tanpa tombol Userbot",
+        "adm:ub" not in _callbacks(admin_kb.admin_home(show_userbot=False)),
+    )
+    check(
+        "tombol kembali layar Userbot",
+        _callbacks(admin_kb.userbot_menu()) == ["adm:home"],
+    )
 
     if FAILS:
         print("\nGAGAL:", len(FAILS))

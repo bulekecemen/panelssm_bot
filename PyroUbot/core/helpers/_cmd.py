@@ -124,10 +124,18 @@ class PY:
     @staticmethod
     def TOP_CMD(func):
         async def function(client, message):
-            cmd = message.command[0].lower()
-            top = await get_vars(bot.me.id, cmd, "modules")
-            get = int(top) + 1 if top else 1
-            await set_vars(bot.me.id, cmd, get, "modules")
+            # Statistik pemakaian perintah bersifat opsional. Jangan sampai
+            # perintah (.prefix, .ping, dll.) gagal hanya karena bot
+            # manajemen belum aktif atau database variabel bermasalah.
+            try:
+                bot_id = getattr(getattr(bot, "me", None), "id", None)
+                if bot_id and message.command:
+                    cmd = message.command[0].lower()
+                    top = await get_vars(bot_id, cmd, "modules")
+                    get = int(top) + 1 if top else 1
+                    await set_vars(bot_id, cmd, get, "modules")
+            except Exception:  # noqa: BLE001
+                pass
             return await func(client, message)
 
         return function        

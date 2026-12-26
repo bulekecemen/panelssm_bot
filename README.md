@@ -1911,6 +1911,10 @@ Cara kerja:
   database toko). Tidak perlu MongoDB.
 - PyroUbot juga bisa dijalankan mandiri: `python -m PyroUbot`.
 
+Owner bisa melihat status PyroUbot (bot manajemen aktif atau belum, token/API
+terisi atau belum, jumlah userbot) beserta petunjuk singkat login di panel
+admin: `/admin` → **🤖 Userbot**.
+
 ### 29.1 Persiapan
 
 1. Buat bot baru di @BotFather untuk bot manajemen PyroUbot. Jangan pakai
@@ -1931,6 +1935,12 @@ Cara kerja:
 | `USERBOT_RMBG_API` | — | API remove.bg untuk modul stiker |
 
 3. Jalankan `pip install -r requirements.txt`, lalu restart bot.
+
+Egg Pterodactyl baru yang sudah memuat semua variabel `USERBOT_*` di tab
+Startup ada di `deploy/egg-penelssmstore-userbot-pterodactyl.json`. Impor
+egg lewat **Admin Panel → Nests → Import Egg**, lalu buat server dengan egg
+tersebut. Kolom `USERBOT_*` di tab Startup boleh dikosongkan bila nilainya
+ingin diisi lewat file `.env`.
 
 ### 29.2 Login userbot
 
@@ -1956,6 +1966,27 @@ di `.help` (bila bot manajemen aktif) atau di file `PyroUbot/modules/*.py`
 Catatan: notifikasi pesanan otomatis lewat userbot lama (SMM, nokos,
 deposit) sudah tidak ada karena seluruh kode userbot lama diganti PyroUbot.
 Notifikasi pelanggan dari bot toko tetap berjalan seperti biasa.
+
+### 29.3.1 Bila perintah userbot tidak menjawab
+
+1. Pastikan bot sudah di-restart setelah update kode. Userbot yang login
+   setelah modul dimuat kini langsung mendapat handler, tetapi restart tetap
+   diperlukan setelah memperbarui kode.
+2. Buka `/admin` → **🤖 Userbot**. Bot manajemen harus **Aktif** dan jumlah
+   userbot tersambung harus lebih dari 0.
+3. Kirim perintah dari akun userbot sendiri di Saved Messages. Akun lain tidak
+   akan memicu perintah (filter `filters.me`).
+4. Cek log/Console:
+   - `[PyroUbot] Bot manajemen aktif: @...` → bot manajemen jalan.
+   - `[INFO] - (<id>) - STARTED` → userbot tersambung.
+   - `Modul PyroUbot <nama> gagal dimuat: ...` → dependensi belum terpasang.
+     Jalankan ulang `pip install -r requirements.txt` (atau Reinstall Server
+     di Pterodactyl).
+   - `Userbot <nama> gagal tersambung: ...` → sesi tidak valid. Login ulang
+     lewat bot manajemen.
+5. Coba perintah tanpa prefix lain: `.ping`, lalu `.help`. Bila prefix pernah
+   diubah dan lupa, kirim `.prefix .` untuk kembali ke titik. Bila prefix sudah
+   bukan `.`, pakai prefix yang terakhir dipakai (misal `!help`).
 
 ### 29.4 Uji otomatis
 

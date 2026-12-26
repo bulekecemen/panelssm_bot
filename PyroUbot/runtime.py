@@ -78,6 +78,44 @@ async def _run_safe(func, label: str) -> None:
         logger.exception("Tugas latar PyroUbot gagal: %s", label)
 
 
+async def status() -> dict:
+    """Ringkasan status PyroUbot untuk panel admin (tanpa koneksi jaringan)."""
+
+    info = {
+        "started": _state["started"],
+        "bot_active": _state["bot_started"],
+        "token_filled": False,
+        "api_filled": False,
+        "owner_id": 0,
+        "bot_username": "",
+        "connected": 0,
+        "saved": None,
+    }
+    try:
+        from PyroUbot import API_HASH, API_ID, BOT_TOKEN, OWNER_ID, bot, ubot
+    except Exception:  # noqa: BLE001 - PyroUbot gagal dimuat
+        return info
+
+    info.update(
+        token_filled=bool(BOT_TOKEN),
+        api_filled=bool(API_ID and API_HASH),
+        owner_id=int(OWNER_ID or 0),
+        connected=len(ubot._ubot),
+    )
+    if _state["bot_started"]:
+        try:
+            info["bot_username"] = bot.me.username or ""
+        except Exception:  # noqa: BLE001
+            info["bot_username"] = ""
+    try:
+        from PyroUbot.core.database import get_userbots
+
+        info["saved"] = len(await get_userbots())
+    except Exception:  # noqa: BLE001 - database belum siap
+        info["saved"] = None
+    return info
+
+
 async def start() -> None:
     """Mulai PyroUbot di event loop yang sedang berjalan (sekali saja)."""
 
