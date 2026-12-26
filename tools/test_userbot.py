@@ -228,6 +228,61 @@ async def main():
         ) = original
         await userbot.stop()
 
+    # Kode OTP dengan spasi (mis. "1 2 3 4 5") harus diterima dan spasi dibuang.
+    class FakeOtpClient:
+        def __init__(self):
+            self.sign_in_args = None
+
+        async def connect(self):
+            return None
+
+        async def send_code(self, phone):
+            return FakeSent()
+
+        async def sign_in(self, *args, **kwargs):
+            self.sign_in_args = (args, kwargs)
+            return FakeMe()
+
+        async def get_me(self):
+            return FakeMe()
+
+        async def export_session_string(self):
+            return "session-rahasia-123"
+
+        async def disconnect(self):
+            return None
+
+    otp_client = FakeOtpClient()
+    original_login = (
+        userbot.get_credentials,
+        userbot.pyrogram_available,
+        userbot._new_client,
+        userbot._client,
+    )
+    userbot.get_credentials = fake_credentials
+    userbot.pyrogram_available = lambda: True
+    userbot._new_client = lambda session="", api_id=0, api_hash="": otp_client
+    userbot._client = None
+    try:
+        ok, _ = await userbot.request_code(db, 111, "+628123456789")
+        check("kode OTP siap dimasukkan", ok)
+        state, _ = await userbot.submit_code(db, 111, "1 2 3 4 5", None)
+        check("kode OTP dengan spasi diterima", state == "active")
+        args, _ = otp_client.sign_in_args or ((), {})
+        check(
+            "spasi dibuang sebelum sign_in",
+            len(args) == 3 and args[2] == "12345",
+        )
+        check("normalisasi kode hanya angka", userbot._normalize_code("1 2-3 4 5") == "12345")
+    finally:
+        (
+            userbot.get_credentials,
+            userbot.pyrogram_available,
+            userbot._new_client,
+            userbot._client,
+        ) = original_login
+        await userbot.stop()
+
     # Login hanya lewat OTP; opsi QR sudah dihapus dari layanan dan menu.
     import keyboards.admin_kb as admin_kb
 

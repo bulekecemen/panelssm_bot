@@ -3634,7 +3634,10 @@ async def _userbot_input(
             update,
             "✅ "
             + esc(message)
-            + "\n\n📨 <b>Langkah 2</b>\nKirim kode OTP dari aplikasi Telegram.",
+            + "\n\n📨 <b>Langkah 2</b>\n"
+            "Kirim kode OTP dari aplikasi Telegram <b>dengan spasi</b> di "
+            "antara angka, contoh: <code>1 2 3 4 5</code>.\n"
+            "Spasi dibuang otomatis.",
             back,
         )
         return
