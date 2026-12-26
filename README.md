@@ -1915,7 +1915,9 @@ bila database belum punya nilai. Nilai dari menu bot selalu dipakai lebih dulu.
 ### 29.2 Alur login
 
 Menu Admin → **🤖 JADI USERBOT** → baca syarat & peringatan → **✅ Saya Mengerti,
-Lanjutkan** → kirim nomor `+62…` → kirim kode OTP → (bila ada) password 2FA.
+Lanjutkan** → kirim nomor `+62…` → kirim kode OTP **dengan spasi** di antara
+angka (contoh `1 2 3 4 5`) → (bila ada) password 2FA. Spasi dibuang otomatis
+sebelum kode dikirim ke Telegram.
 Session aktif langsung tersambung ulang saat bot restart.
 
 ### 29.2a Login hanya lewat OTP

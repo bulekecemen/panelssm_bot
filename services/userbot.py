@@ -488,6 +488,16 @@ async def request_code(db, owner_id: int, phone: str) -> "tuple[bool, str]":
         return False, _friendly_error(exc)
 
 
+def _normalize_code(value: str) -> str:
+    """Ambil angka saja dari kode OTP.
+
+    Owner dianjurkan mengetik kode dengan spasi (mis. ``1 2 3 4 5``).
+    Spasi dibuang di sini.
+    """
+
+    return "".join(ch for ch in str(value or "") if ch.isdigit())
+
+
 async def submit_code(
     db, owner_id: int, code: str, bot=None
 ) -> "tuple[str, str]":
@@ -498,11 +508,12 @@ async def submit_code(
     code_hash = _pending_hash.get(int(owner_id))
     if client is None or not phone or not code_hash:
         return "error", "Sesi login tidak ditemukan. Tekan JADI USERBOT lagi."
+    clean_code = _normalize_code(code)
+    if not 3 <= len(clean_code) <= 10:
+        return "error", "Kode OTP tidak valid. Coba lagi."
     try:
         await asyncio.wait_for(
-            client.sign_in(
-                phone_number=phone, phone_code=code, phone_code_hash=code_hash
-            ),
+            client.sign_in(phone, code_hash, clean_code),
             TIMEOUT,
         )
     except Exception as exc:  # noqa: BLE001 - termasuk SessionPasswordNeeded
@@ -786,9 +797,8 @@ def _friendly_error(exc: Exception) -> str:
     low = text.lower()
     if "previously shared" in low or "sign in was not allowed" in low:
         return (
-            "Telegram menolak login ini karena kode OTP dianggap dibagikan. "
-            "Tunggu beberapa menit, lalu coba lagi dari JADI USERBOT. Jangan "
-            "kirim kode OTP ke chat lain."
+            "Telegram menolak login ini. Tunggu beberapa menit, lalu minta "
+            "kode baru dari JADI USERBOT."
         )
     return text[:200]
 
@@ -826,5 +836,6 @@ __all__ = [
     "submit_code",
     "submit_password",
     "pyrogram_available",
+    "_normalize_code",
     "_request_update_state",
 ]
