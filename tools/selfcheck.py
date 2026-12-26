@@ -3920,10 +3920,15 @@ async def run() -> None:
             "USERBOT_BLACKLIST_CHAT",
             "USERBOT_RMBG_API",
             "USERBOT_DB_PATH",
+            "USERBOT_EMBEDDED_ENABLED",
         }
         check(
             ub_keys.issubset(set(egg_envs)) and len(egg_envs) == len(set(egg_envs)),
             "Egg PyroUbot memuat semua variabel USERBOT_* tanpa duplikat",
+        )
+        check(
+            "sha256sum" in str(egg.get("startup", "")),
+            "Egg memasang ulang deps hanya bila isi requirements.txt berubah",
         )
         startup_cmd = str(egg.get("startup", ""))
         check(

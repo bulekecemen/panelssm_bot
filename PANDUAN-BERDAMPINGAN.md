@@ -39,11 +39,12 @@ berebut update, error 409).
 
 ## Dependensi ringan (disk Pterodactyl)
 
-`requirements.txt` berisi dependensi bot toko. `requirements-userbot.txt`
-berisi dependensi minimum PyroUbot (tanpa `py-tgcalls`/`ntgcalls` ±140 MB,
-`uvloop`, `opencv`, `numpy`). Saat dependensi PyroUbot hilang, `main.py`
-memasang `requirements-userbot.txt` ke folder `deps` bila sisa disk minimal
-200 MB. Bila disk penuh:
+`requirements.txt` berisi dependensi bot toko sekaligus dependensi PyroUbot
+yang ringan (tanpa `py-tgcalls`/`ntgcalls` ±140 MB, `uvloop`, `opencv`,
+`numpy`). `requirements-userbot.txt` adalah daftar minimum khusus PyroUbot
+(dipakai bila `requirements.txt` tidak ada). Saat dependensi PyroUbot hilang,
+`main.py` memasang ulang `requirements.txt` ke folder `deps` bila sisa disk
+minimal 200 MB. Bila disk penuh:
 
 ```bash
 rm -rf deps
