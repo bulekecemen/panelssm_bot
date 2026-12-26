@@ -1982,6 +1982,13 @@ Notifikasi pelanggan dari bot toko tetap berjalan seperti biasa.
    - `Modul PyroUbot <nama> gagal dimuat: ...` → dependensi belum terpasang.
      Jalankan ulang `pip install -r requirements.txt` (atau Reinstall Server
      di Pterodactyl).
+   - `ERROR: Could not install packages due to an OSError: [Errno 28]
+     No space left on device` → kuota disk server penuh saat memasang paket.
+     `opencv-python-headless` dan `numpy` (±115 MB) sudah dihapus dari
+     `requirements.txt` karena hanya dipakai perintah `.tiny` (gif/mp4).
+     Hapus folder `deps/` lewat File Manager Pterodactyl (atau Reinstall
+     Server), tarik kode terbaru, lalu Start. Egg baru kini juga menghapus
+     `deps/` lama sebelum memasang ulang dan menarik kode sebelum `pip`.
    - `Userbot <nama> gagal tersambung: ...` → sesi tidak valid. Login ulang
      lewat bot manajemen.
 5. Coba perintah tanpa prefix lain: `.ping`, lalu `.help`. Bila prefix pernah
