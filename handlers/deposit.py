@@ -21,7 +21,6 @@ from services import (
     deposit_pay,
     deposits,
     notify,
-    userbot as userbot_service,
     wallet,
 )
 from utils import helpers, i18n
@@ -565,19 +564,6 @@ async def _notify_admins(
             await notify.send(context.bot, admin_id, caption, kb)
         except Exception:  # noqa: BLE001 - satu admin gagal tidak menghentikan
             logger.warning("Gagal mengirim deposit ke admin %s", admin_id, exc_info=True)
-    # Salinan ringkas ke chat userbot owner (bila tersambung & tidak mute).
-    try:
-        await userbot_service.notify_message(
-            db,
-            "💳 DEPOSIT BARU\n\n"
-            f"Kode: {deposit['code']}\n"
-            f"Pengguna: {name} ({int(deposit['telegram_id'])})\n"
-            f"Nominal: {format_rupiah(deposit['amount'])}\n"
-            f"Status: menunggu verifikasi\nID deposit: {int(deposit['id'])}",
-            key=f"deposit:{int(deposit['id'])}",
-        )
-    except Exception:  # noqa: BLE001 - notifikasi tidak boleh mengganggu deposit
-        logger.debug("Notifikasi deposit ke userbot gagal.", exc_info=True)
 
 
 async def _check_auto(

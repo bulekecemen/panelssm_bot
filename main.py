@@ -44,7 +44,7 @@ from handlers import (
     skp as skp_handlers,
     user as user_handlers,
 )
-from services import chatlog, receipts as receipts_service, userbot as userbot_service
+from services import chatlog, receipts as receipts_service
 from services.jobs import setup_jobs
 from utils import helpers
 from utils.logger import setup_logging
@@ -125,14 +125,16 @@ async def post_init(application: Application) -> None:
         sync_interval = 300
     setup_jobs(application, sync_interval)
 
-    # ID owner bisa diatur dari menu bot; muat sebelum handler menerima update.
-    await userbot_service.load_owner(db)
+    # PyroUbot (pengganti userbot lama): bot manajemen + semua userbot.
+    # Diimpor di dalam fungsi agar kegagalan PyroUbot tidak menghentikan bot toko.
+    try:
+        from PyroUbot import runtime as userbot_runtime
 
-    # Sambungkan ulang userbot owner dari session terenkripsi (bila ada).
-    # Dijalankan di latar agar koneksi Pyrogram tidak menunda startup bot.
-    application.bot_data["userbot_task"] = asyncio.create_task(
-        userbot_service.resume(application.bot, db)
-    )
+        application.bot_data["pyroubot_task"] = asyncio.create_task(
+            userbot_runtime.start()
+        )
+    except Exception:  # noqa: BLE001 - bot toko tetap jalan tanpa userbot
+        logger.exception("PyroUbot gagal dimuat; bot utama tetap berjalan.")
 
     logger.info("%s aktif. Admin terdaftar: %s", BOT_NAME, ADMIN_IDS or "(kosong)")
 
@@ -152,7 +154,19 @@ async def post_init(application: Application) -> None:
 
 
 async def post_shutdown(application: Application) -> None:
-    await userbot_service.stop()
+    task = application.bot_data.pop("pyroubot_task", None)
+    if task is not None:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+    try:
+        from PyroUbot import runtime as userbot_runtime
+
+        await userbot_runtime.stop()
+    except Exception:  # noqa: BLE001
+        logger.warning("PyroUbot gagal berhenti dengan bersih.", exc_info=True)
     db = application.bot_data.get("db")
     if db is not None:
         await db.close()
@@ -180,9 +194,6 @@ def register_handlers(application: Application) -> None:
     )
     application.add_handler(CommandHandler("id", common.id_command))
     application.add_handler(CommandHandler("webhooklog", common.webhooklog_command))
-    application.add_handler(
-        CommandHandler("resetowner", common.resetowner_command)
-    )
     application.add_handler(CommandHandler("cancel", common.cancel))
     # Setiap router callback dibungkus kunci proses per chat: tombol yang
     # ditekan beruntun tidak dijalankan bersamaan atau dua kali.
@@ -325,42 +336,60 @@ def _prepare_event_loop() -> None:
 
 
 def _run_polling_with_retry(
-    application: Application, attempts: int = 5, delay: float = 10.0
+    application: Application,
+    attempts: int = 0,
+    delay: float = 10.0,
+    max_delay: float = 60.0,
 ) -> None:
     """Jalankan polling; coba lagi bila koneksi awal ke Telegram gagal.
 
-    Di jaringan seluler, ``get_me`` saat start bisa timeout sesaat. Tanpa
-    percobaan ulang, bot langsung berhenti dan hanya menampilkan traceback.
+    Di jaringan seluler atau hosting, ``get_me`` saat start bisa timeout atau
+    ditolak sesaat. Bila koneksi putus, bot menunggu lalu mencoba lagi tanpa
+    berhenti (``attempts=0``). Tanpa ini, bot mati dan hanya menampilkan
+    traceback. ``RetryAfter`` juga ditunggu sesuai waktu dari Telegram.
     """
 
-    from telegram.error import NetworkError
+    from telegram.error import InvalidToken, NetworkError, RetryAfter
 
-    for attempt in range(1, attempts + 1):
+    attempt = 0
+    wait = delay
+    while True:
+        attempt += 1
         try:
             application.run_polling(
                 allowed_updates=Update.ALL_TYPES,
                 drop_pending_updates=False,
             )
             return
-        except NetworkError as exc:
-            if attempt >= attempts:
+        except InvalidToken as exc:
+            logger.critical(
+                "BOT_TOKEN ditolak Telegram. Periksa token dari @BotFather "
+                "di tab Startup / .env lalu restart: %s",
+                exc,
+            )
+            raise
+        except (NetworkError, RetryAfter) as exc:
+            if isinstance(exc, RetryAfter):
+                wait = max(wait, float(exc.retry_after.total_seconds()))
+            if attempts and attempt >= attempts:
                 logger.critical(
-                    "Tidak dapat terhubung ke Telegram setelah %s percobaan: %s\n"
-                    "Periksa internet, DNS, atau VPN di perangkat ini. Bila "
-                    "memakai Termux, coba: curl -m 15 https://api.telegram.org",
+                    "Tidak dapat terhubung ke Telegram setelah %s percobaan: "
+                    "%s: %s\nPeriksa internet, DNS, atau proxy di server ini.",
                     attempts,
+                    type(exc).__name__,
                     exc,
                 )
                 raise
             logger.warning(
-                "Koneksi ke Telegram gagal (%s). Mencoba lagi dalam %.0f "
-                "detik (%s/%s).",
+                "Koneksi ke Telegram gagal (%s: %s). Mencoba lagi dalam %.0f "
+                "detik (percobaan %s).",
+                type(exc).__name__,
                 exc,
-                delay,
+                wait,
                 attempt,
-                attempts,
             )
-            time.sleep(delay)
+            time.sleep(wait)
+            wait = min(wait * 2, max_delay)
             # run_polling menutup event loop saat gagal; siapkan loop baru.
             _prepare_event_loop()
 

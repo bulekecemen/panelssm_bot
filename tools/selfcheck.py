@@ -2112,10 +2112,20 @@ async def run() -> None:
                     "pillow" not in termux_names,
                     "Termux: requirements-termux.txt tanpa pillow",
                 )
+                # Paket berat (native) hanya untuk server Linux. Termux memakai
+                # paket bawaan untuk Pillow dan melewati modul yang butuh paket
+                # native (uvloop, py-tgcalls, opencv/numpy).
+                heavy_native = {
+                    "pillow",
+                    "opencv-python-headless",
+                    "numpy",
+                    "uvloop",
+                    "py-tgcalls",
+                }
                 check(
-                    termux_names == server_names - {"pillow"},
-                    "Termux: requirements-termux.txt sama dengan requirements.txt "
-                    "tanpa pillow",
+                    termux_names == server_names - heavy_native,
+                    "Termux: requirements-termux.txt berisi paket ringan "
+                    "(tanpa pillow/opencv/numpy/uvloop/py-tgcalls)",
                 )
             check(
                 "python-pillow" in receipts.install_hint(),

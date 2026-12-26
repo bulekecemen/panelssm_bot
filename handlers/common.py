@@ -169,17 +169,6 @@ async def on_animation(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = update.effective_user
-    pending = context.user_data.get("admin_input") or {}
-    if (
-        user
-        and is_admin(user.id)
-        and str(pending.get("kind") or "").startswith("ub_")
-    ):
-        db = context.application.bot_data.get("db")
-        if db is not None:
-            from services import userbot as userbot_service
-
-            await userbot_service.cancel_login(db, context.bot, int(user.id))
     for key in (
         "state",
         "draft",
@@ -225,28 +214,6 @@ _WEBHOOK_STATE = {
     3: "❔ tidak cocok",
     4: "⚠️ gagal",
 }
-
-
-async def resetowner_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Pulihkan owner ke .env bila ID owner di database salah ketik (khusus admin)."""
-
-    user = update.effective_user
-    if not is_admin(user.id if user else None):
-        await unknown_command(update, context)
-        return
-    db = context.application.bot_data.get("db")
-    if db is None or update.message is None:
-        return
-    from services import userbot as userbot_service
-
-    if not await userbot_service.get_saved_owner(db):
-        await update.message.reply_text(
-            "ℹ️ ID owner di database belum diatur. Owner memakai nilai .env / "
-            "admin pertama."
-        )
-        return
-    ok, message = await userbot_service.reset_owner(db, int(user.id))
-    await update.message.reply_text(("✅ " if ok else "❌ ") + message)
 
 
 async def webhooklog_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

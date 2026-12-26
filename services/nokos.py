@@ -29,7 +29,6 @@ from services import (
     notify,
     receipts,
     recovery,
-    userbot as userbot_service,
 )
 from services.nokos_api import NokosError, NokosProviderClient
 from services.orders import payment_label
@@ -262,7 +261,6 @@ async def create_order(
     order = await db.fetchone("SELECT * FROM nokos_orders WHERE id = ?", (order_id,))
     if order is None:  # pragma: no cover - proteksi tambahan
         raise RuntimeError("Pesanan nokos gagal dibaca setelah dibuat.")
-    await userbot_service.notify_owner(db, "nokos_new", _notify_row(order))
     return order
 
 
@@ -461,9 +459,6 @@ async def approve_payment(
             note="Pembayaran diverifikasi admin",
         )
 
-    await userbot_service.notify_owner(
-        db, "nokos_paid", _notify_row(order)
-    )
     await notify.notify_user(
         bot,
         order["user_telegram_id"],
@@ -619,7 +614,6 @@ async def pay_with_balance(
         )
 
     new_balance = balance - total
-    await userbot_service.notify_owner(db, "nokos_paid", _notify_row(order))
     await notify.notify_user(
         bot,
         int(telegram_id),
@@ -798,24 +792,6 @@ async def request_resend(
     return True, "Pelanggan diminta mengirim ulang bukti pembayaran."
 
 
-def _notify_row(order: Mapping[str, Any]) -> dict[str, Any]:
-    """Bentuk data pesanan nokos untuk notifikasi userbot."""
-
-    return {
-        "id": order.get("id"),
-        "invoice": order.get("invoice"),
-        "service_name": (
-            f"{order.get('product_text') or '-'} — "
-            f"{order.get('country_text') or '-'}"
-        ),
-        "target": order.get("operator") or "-",
-        "quantity": 1,
-        "total_price": order.get("total_price"),
-        "user_telegram_id": order.get("user_telegram_id"),
-        "phone": order.get("phone"),
-    }
-
-
 async def _mark_failed(
     bot: Bot, db: Database, order: Mapping[str, Any], reason: str
 ) -> "tuple[bool, str]":
@@ -826,9 +802,6 @@ async def _mark_failed(
     )
     await db.audit(
         None, "nokos_buy_failed", f"{order['invoice']}: {str(reason)[:200]}"
-    )
-    await userbot_service.notify_owner(
-        db, "nokos_failed", _notify_row(order), str(reason)
     )
     await notify.notify_user(
         bot,

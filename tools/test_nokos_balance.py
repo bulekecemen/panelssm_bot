@@ -46,7 +46,6 @@ async def main():
     nokos_service.notify = SimpleNamespace(
         notify_user=noop, notify_admins=noop
     )
-    nokos_service.userbot_service = SimpleNamespace(notify_owner=noop)
     nokos_service.channel = SimpleNamespace(notify=noop)
     nokos_service._issue_receipt_safe = noop
     nokos_service.buy_number = fake_buy

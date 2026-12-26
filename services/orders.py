@@ -27,7 +27,6 @@ from services import (
     pricing,
     receipts,
     recovery,
-    userbot as userbot_service,
 )
 from services.smm_api import ProviderError, get_adapter
 from utils import i18n
@@ -273,7 +272,6 @@ async def create_order(
     order = await db.fetchone("SELECT * FROM orders WHERE id = ?", (order_id,))
     if order is None:  # pragma: no cover - proteksi tambahan
         raise RuntimeError("Pesanan gagal dibaca setelah dibuat.")
-    await userbot_service.notify_owner(db, "new", order)
     return order
 
 
@@ -693,7 +691,6 @@ async def approve_payment(bot: Bot, db: Database, order_id: int, admin_id: int) 
             note="Pembayaran diverifikasi admin",
         )
 
-    await userbot_service.notify_owner(db, "paid", order)
     await notify.notify_user(
         bot,
         order["user_telegram_id"],
@@ -863,7 +860,6 @@ async def pay_with_balance(
         )
 
     new_balance = balance - total
-    await userbot_service.notify_owner(db, "paid", order)
     try:
         await notify.notify_user(
             bot,
@@ -1061,7 +1057,6 @@ async def _mark_submission_failed(
     await db.audit(
         None, "submission_failed", f"{order['invoice']}: {str(reason)[:200]}"
     )
-    await userbot_service.notify_owner(db, "failed", order, str(reason))
     await notify.notify_user(
         bot,
         order["user_telegram_id"],
@@ -1669,8 +1664,6 @@ async def set_order_status(
         (status, utc_iso(), order_id),
     )
     await db.audit(admin_id, "status_manual", f"{order['invoice']} -> {status}")
-    if status == "failed":
-        await userbot_service.notify_owner(db, "failed", order, "Status diubah admin")
     await notify.notify_user(
         bot,
         order["user_telegram_id"],
