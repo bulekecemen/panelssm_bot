@@ -1,6 +1,6 @@
 """Hak akses admin per bagian menu.
 
-Owner (``USERBOT_OWNER_ID``) selalu punya semua hak. Admin lain memakai baris
+Owner (admin pertama di ``ADMIN_IDS``) selalu punya semua hak. Admin lain memakai baris
 ``admin_roles``; tanpa baris, semua hak dianggap aktif supaya perilaku admin
 lama tidak berubah. Owner dapat mematikan satu bagian untuk satu admin dari
 menu Admin → Hak Admin.

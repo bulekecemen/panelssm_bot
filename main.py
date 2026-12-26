@@ -27,9 +27,6 @@ from config import (
     BASE_DIR,
     BOT_NAME,
     BOT_TOKEN,
-    USERBOT_API_HASH,
-    USERBOT_API_ID,
-    USERBOT_EMBEDDED_ENABLED,
     WEBHOOK_PATH,
     WEBHOOK_SECRET,
     WEBHOOK_SECRET_VALID,
@@ -67,175 +64,6 @@ COMMANDS = [
     BotCommand("id", "Lihat Telegram ID saya"),
     BotCommand("cancel", "Batalkan proses berjalan"),
 ]
-
-
-def _userbot_deps_dir() -> Path:
-    """Folder deps yang dipakai Pterodactyl (PYTHONPATH), atau ./deps."""
-
-    for part in os.getenv("PYTHONPATH", "").split(os.pathsep):
-        if part and Path(part).name == "deps":
-            return Path(part)
-    return BASE_DIR / "deps"
-
-
-def _log_largest_dirs(limit: int = 12) -> None:
-    """Catat folder terbesar di BASE_DIR untuk mencari penyebab disk penuh."""
-
-    import shutil
-
-    try:
-        used = shutil.disk_usage(BASE_DIR)
-        logger.error(
-            "Sisa disk %.0f MB dari %.0f MB.", used.free / 1_000_000, used.total / 1_000_000
-        )
-        sizes = []
-        for item in BASE_DIR.iterdir():
-            try:
-                total = 0
-                if item.is_dir() and not item.is_symlink():
-                    for p in item.rglob("*"):
-                        try:
-                            if p.is_file() and not p.is_symlink():
-                                total += p.stat().st_size
-                        except OSError:
-                            continue
-                else:
-                    total = item.stat().st_size
-                sizes.append((total, item.name))
-            except OSError:
-                continue
-        sizes.sort(reverse=True)
-        for size, name in sizes[:limit]:
-            logger.error("  %8.1f MB  %s", size / 1_000_000, name)
-    except Exception:  # noqa: BLE001 - hanya diagnostik
-        logger.warning("Gagal menghitung ukuran folder.", exc_info=True)
-
-
-def _install_userbot_requirements() -> bool:
-    """Pasang dependensi ke folder deps bila dependensi PyroUbot belum ada."""
-
-    import subprocess
-    import sys
-
-    import shutil
-
-    target = _userbot_deps_dir()
-    # requirements.txt memuat dependensi bot toko sekaligus PyroUbot. Jangan
-    # pakai requirements-userbot.txt saja: folder deps dihapus dulu, jadi bot
-    # toko (telegram, flask, dll.) ikut hilang bila hanya paket userbot yang
-    # dipasang.
-    req = BASE_DIR / "requirements.txt"
-    if not req.is_file():
-        req = BASE_DIR / "requirements-userbot.txt"
-    if not req.is_file():
-        return False
-    # Folder deps lama bisa berisi paket berat yang sudah dihapus dari
-    # requirements (ntgcalls ±140 MB, opencv/numpy) dan memenuhi disk.
-    if target.exists():
-        logger.warning("Menghapus folder deps lama di %s sebelum pasang ulang...", target)
-        shutil.rmtree(target, ignore_errors=True)
-    # Sisa cache/temp pip dari percobaan sebelumnya ikut memenuhi disk.
-    shutil.rmtree(Path.home() / ".cache" / "pip", ignore_errors=True)
-    for leftover in Path("/tmp").glob("pip-*"):
-        shutil.rmtree(leftover, ignore_errors=True)
-    probe = target.parent if target.parent.exists() else BASE_DIR
-    try:
-        free = shutil.disk_usage(probe).free
-    except OSError:
-        free = 0
-    if free and free < 250 * 1024 * 1024:
-        logger.error(
-            "Disk tersisa %.0f MB (minimal 250 MB; dependensi butuh +-180 MB). "
-            "Instalasi dependensi PyroUbot dibatalkan; kosongkan disk lalu "
-            "restart server.",
-            free / 1_000_000,
-        )
-        _log_largest_dirs()
-        return False
-    logger.warning(
-        "Dependensi PyroUbot belum lengkap; memasang %s ke %s...",
-        req.name,
-        target,
-    )
-    try:
-        target.mkdir(parents=True, exist_ok=True)
-        proc = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "pip",
-                "install",
-                "--no-cache-dir",
-                "--no-compile",
-                "--target",
-                str(target),
-                "-r",
-                str(req),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=900,
-        )
-    except Exception:  # noqa: BLE001 - bot toko tetap jalan tanpa userbot
-        logger.exception("Gagal menjalankan pip untuk dependensi PyroUbot.")
-        return False
-    if proc.returncode != 0:
-        tail = "\n".join((proc.stderr or proc.stdout or "").strip().splitlines()[-12:])
-        logger.warning(
-            "Instalasi dependensi PyroUbot gagal (kode %s): %s", proc.returncode, tail
-        )
-        _log_largest_dirs()
-        return False
-    if str(target) not in sys.path:
-        sys.path.insert(0, str(target))
-    import importlib
-
-    importlib.invalidate_caches()
-    logger.info("Dependensi PyroUbot selesai dipasang ke %s.", target)
-    return True
-
-
-async def _start_pyroubot() -> None:
-    """Impor PyroUbot; bila dependensi hilang, pasang dulu lalu coba lagi."""
-
-    import importlib
-    import sys
-
-    if not USERBOT_EMBEDDED_ENABLED:
-        logger.info(
-            "PyroUbot embedded dimatikan (USERBOT_EMBEDDED_ENABLED=0). "
-            "Jalankan proses terpisah: python -m PyroUbot"
-        )
-        return
-    token_filled = bool(os.getenv("USERBOT_BOT_TOKEN", "").strip())
-    if not (token_filled or USERBOT_API_ID or USERBOT_API_HASH):
-        logger.info(
-            "PyroUbot tidak dijalankan: USERBOT_BOT_TOKEN, USERBOT_API_ID, dan "
-            "USERBOT_API_HASH belum diisi."
-        )
-        return
-
-    try:
-        try:
-            from PyroUbot import runtime as userbot_runtime
-        except ModuleNotFoundError as exc:
-            logger.warning(
-                "PyroUbot gagal dimuat (%s); mencoba memasang dependensi.", exc
-            )
-            if not await asyncio.to_thread(_install_userbot_requirements):
-                logger.error(
-                    "PyroUbot tidak dijalankan: dependensi belum lengkap. "
-                    "Hapus folder deps lalu restart server."
-                )
-                return
-            for name in list(sys.modules):
-                if name == "PyroUbot" or name.startswith("PyroUbot."):
-                    sys.modules.pop(name, None)
-            importlib.invalidate_caches()
-            from PyroUbot import runtime as userbot_runtime
-        await userbot_runtime.start()
-    except Exception:  # noqa: BLE001 - bot toko tetap jalan tanpa userbot
-        logger.exception("PyroUbot gagal dimuat; bot utama tetap berjalan.")
 
 
 async def post_init(application: Application) -> None:
@@ -297,10 +125,6 @@ async def post_init(application: Application) -> None:
         sync_interval = 300
     setup_jobs(application, sync_interval)
 
-    # PyroUbot (pengganti userbot lama): bot manajemen + semua userbot.
-    # Dijalankan di latar agar kegagalan PyroUbot tidak menghentikan bot toko.
-    application.bot_data["pyroubot_task"] = asyncio.create_task(_start_pyroubot())
-
     logger.info("%s aktif. Admin terdaftar: %s", BOT_NAME, ADMIN_IDS or "(kosong)")
 
     for admin_id in ADMIN_IDS:
@@ -319,19 +143,6 @@ async def post_init(application: Application) -> None:
 
 
 async def post_shutdown(application: Application) -> None:
-    task = application.bot_data.pop("pyroubot_task", None)
-    if task is not None:
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-    try:
-        from PyroUbot import runtime as userbot_runtime
-
-        await userbot_runtime.stop()
-    except Exception:  # noqa: BLE001
-        logger.warning("PyroUbot gagal berhenti dengan bersih.", exc_info=True)
     db = application.bot_data.get("db")
     if db is not None:
         await db.close()

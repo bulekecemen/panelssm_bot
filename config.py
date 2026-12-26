@@ -357,52 +357,27 @@ BACKUP_KEEP: int = _env_int("BACKUP_KEEP", 14)
 BACKUP_SEND_TO_ADMIN: bool = _clean(os.getenv("BACKUP_SEND_TO_ADMIN"), "1") == "1"
 
 
-# ------------------------------------------------------------- userbot owner
-# Kredensial aplikasi Telegram untuk userbot, dibuat di https://my.telegram.org
-# (API development tools). Kosong = fitur userbot nonaktif, bot tetap jalan.
-USERBOT_API_ID: int = _env_int("USERBOT_API_ID", 0)
-USERBOT_API_HASH: str = _clean(os.getenv("USERBOT_API_HASH"))
-# 1 = PyroUbot ikut berjalan di dalam main.py (embedded). 0 = jangan jalankan
-# PyroUbot dari main.py; jalankan proses terpisah ``python -m PyroUbot``.
-USERBOT_EMBEDDED_ENABLED: bool = _clean(os.getenv("USERBOT_EMBEDDED_ENABLED"), "1") != "0"
-# Hanya ID ini yang boleh membuka userbot. Kosong = admin pertama di ADMIN_IDS.
-# Nilai ini bisa diganti saat bot berjalan dari menu Admin → Userbot → ID Owner.
-USERBOT_OWNER_ID: int = _env_int(
-    "USERBOT_OWNER_ID", ADMIN_IDS[0] if ADMIN_IDS else 0
-)
-# Nilai owner yang diatur dari menu bot (0 = pakai .env / admin pertama).
-_OWNER_RUNTIME: int = 0
-
-
+# --------------------------------------------------------------- hak admin
 def owner_id() -> int:
-    """ID owner yang berlaku sekarang: dari menu bot, lalu .env."""
+    """ID owner (admin pertama di ADMIN_IDS), atau 0 bila belum ada admin."""
 
-    return int(_OWNER_RUNTIME or USERBOT_OWNER_ID or 0)
-
-
-def set_owner_id(value: "int | None") -> None:
-    """Ubah owner saat bot berjalan. 0 = kembali ke nilai .env."""
-
-    global _OWNER_RUNTIME
-    _OWNER_RUNTIME = int(value or 0)
+    return int(ADMIN_IDS[0]) if ADMIN_IDS else 0
 
 
 def is_owner(telegram_id: "int | None") -> bool:
-    """True jika ID adalah admin dan pemilik yang boleh memakai userbot."""
+    """True jika ID adalah admin pertama (owner) yang boleh mengatur hak admin."""
 
-    if not is_admin(telegram_id):
+    if not telegram_id or not ADMIN_IDS:
         return False
-    owner = owner_id()
-    return not owner or int(telegram_id) == owner
+    return int(telegram_id) == int(ADMIN_IDS[0])
 
 
 def is_admin(telegram_id: "int | None") -> bool:
-    """True jika telegram_id admin di .env atau owner yang diatur dari menu."""
+    """True jika telegram_id terdaftar di ADMIN_IDS."""
 
     if not telegram_id:
         return False
-    value = int(telegram_id)
-    return value in ADMIN_IDS or (bool(owner_id()) and value == owner_id())
+    return int(telegram_id) in ADMIN_IDS
 
 
 def ensure_directories() -> None:

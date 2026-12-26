@@ -371,13 +371,6 @@ webhook lama dihapus otomatis.
 | `BACKUP_INTERVAL_HOURS` | — | `24` | Interval backup otomatis |
 | `BACKUP_KEEP` | — | `14` | Jumlah file backup yang disimpan |
 | `MENU_BANNER` | — | `assets/banner.jpg` | Banner menu utama: URL `https://`, `file_id` Telegram, atau path file lokal. Bisa juga diganti dari **Menu Admin → ⚙️ Pengaturan Bot → 🖼️ Banner Menu** (kirim foto) |
-| `USERBOT_BOT_TOKEN` | — | — | Token bot manajemen PyroUbot (bot terpisah dari `BOT_TOKEN`; lihat bagian 29) |
-| `USERBOT_API_ID` | — | — | API ID dari https://my.telegram.org untuk PyroUbot |
-| `USERBOT_API_HASH` | — | — | API Hash dari https://my.telegram.org untuk PyroUbot |
-| `USERBOT_OWNER_ID` | — | admin pertama | Telegram ID owner PyroUbot |
-| `USERBOT_MAX_BOT` | — | `60` | Batas jumlah userbot PyroUbot |
-| `USERBOT_LOGS_GROUP` | — | — | ID grup log PyroUbot (opsional) |
-| `USERBOT_DB_PATH` | — | `data/pyroubot.db` | Path database SQLite PyroUbot |
 
 **Penting:** nilai `DEFAULT_MARKUP_*`, `PAYMENT_EXPIRE_MINUTES`, dan `STATUS_SYNC_INTERVAL` hanya dipakai saat database **pertama kali** dibuat. Setelah itu ubah melalui menu admin.
 
@@ -1062,8 +1055,6 @@ Selain itu sudah diverifikasi: seluruh file berhasil dikompilasi, semua modul da
 | Gambar QRIS tidak muncul | `file_id` hanya valid untuk bot yang sama; upload ulang gambar setelah mengganti token. |
 | Bot mati setelah keluar Termux | Gunakan `termux-wake-lock`, tmux, dan nonaktifkan optimasi baterai; lihat bagian 5.6. |
 | Service gagal start | Cek path di unit (`/opt/PENELSSMSTORE`), user `penelssm`, dan permission `logs/`. Lihat `journalctl -u penelssmstore -n 50`. |
-| Bot jalan tapi PyroUbot diam | `USERBOT_BOT_TOKEN`, `USERBOT_API_ID`, atau `USERBOT_API_HASH` belum diisi. Cek log untuk pesan "Bot manajemen PyroUbot tidak dijalankan". Untuk memakai userbot: login lewat `/start` di bot manajemen PyroUbot. |
-| `Conflict: terminated by other getUpdates` setelah menambah PyroUbot | `USERBOT_BOT_TOKEN` memakai token yang sama dengan `BOT_TOKEN`. Buat bot lain di @BotFather untuk bot manajemen PyroUbot. |
 | Bot berhenti dengan traceback di `get_me` / `_do_post` saat start | Koneksi awal ke Telegram gagal (DNS, internet, atau proxy server). Versi terbaru `main.py` menunggu lalu mencoba lagi tanpa berhenti, dan mencatat jenis error aslinya di log. Bila pesannya `InvalidToken`, periksa `BOT_TOKEN`. |
 | `RuntimeError: There is no current event loop in thread 'MainThread'` | Terjadi di Python 3.14 karena `asyncio` tidak lagi membuat event loop otomatis. Versi terbaru `main.py` sudah membuat loop sebelum `run_polling()`; pastikan file `main.py` paling baru, lalu jalankan ulang. |
 | `TypeError: '>' not supported between instances of 'str' and 'int'` saat start | Nilai angka di `.env` (`BACKUP_INTERVAL_HOURS`, `STATUS_SYNC_INTERVAL`, `PAYMENT_EXPIRE_MINUTES`, `HTTP_TIMEOUT`, `BACKUP_KEEP`) dulu dibaca sebagai teks. Versi terbaru `config.py` membacanya sebagai angka dan memakai nilai default bila isian tidak valid; `git pull` lalu jalankan ulang. |
@@ -1892,134 +1883,6 @@ approve ganda ditolak, dua approve bersamaan hanya satu kredit, deposit batal
 tidak bisa disetujui, `ref` ledger ganda ditolak, nominal tidak sah, 26 kunci
 terjemahan deposit lengkap 4 bahasa, dan pengendali laju menghormati jeda
 global.
-
-## 29. Userbot (PyroUbot)
-
-Userbot bot ini memakai paket **PyroUbot** lengkap (folder `PyroUbot/`,
-45 modul dari paket yang dikirim: bot manajemen, inline help, admin,
-broadcast, stiker, translate, vc, dll.). Kode userbot lama (login OTP di
-panel admin dan menu Saved Messages) sudah dihapus dan diganti PyroUbot.
-
-Cara kerja:
-
-- `main.py` menjalankan PyroUbot di latar saat bot mulai
-  (`PyroUbot.runtime.start()`).
-- Ada dua klien: **bot manajemen** (token `USERBOT_BOT_TOKEN`, bot terpisah
-  dari bot toko) dan **userbot** (akun Telegram pribadi yang login lewat bot
-  manajemen).
-- Data PyroUbot disimpan di SQLite `data/pyroubot.db` (terpisah dari
-  database toko). Tidak perlu MongoDB.
-- PyroUbot juga bisa dijalankan mandiri: `python -m PyroUbot`.
-
-Owner bisa melihat status PyroUbot (bot manajemen aktif atau belum, token/API
-terisi atau belum, jumlah userbot) beserta petunjuk singkat login di panel
-admin: `/admin` → **🤖 Userbot**.
-
-### 29.1 Persiapan
-
-1. Buat bot baru di @BotFather untuk bot manajemen PyroUbot. Jangan pakai
-   token yang sama dengan `BOT_TOKEN` bot toko: dua poller dengan token sama
-   akan saling berebut update.
-2. Isi `.env` (atau tab Startup Pterodactyl):
-
-| Variabel | Wajib | Keterangan |
-|---|---|---|
-| `USERBOT_BOT_TOKEN` | ✅ | Token bot manajemen PyroUbot |
-| `USERBOT_API_ID` | ✅ | API ID dari https://my.telegram.org |
-| `USERBOT_API_HASH` | ✅ | API Hash dari https://my.telegram.org |
-| `USERBOT_OWNER_ID` | — | Telegram ID owner; kosong = admin pertama |
-| `USERBOT_MAX_BOT` | — | Batas jumlah userbot (bawaan 60) |
-| `USERBOT_LOGS_GROUP` | — | ID grup log PyroUbot (opsional) |
-| `USERBOT_DEVS` | — | Daftar ID developer, pisahkan spasi |
-| `USERBOT_BLACKLIST_CHAT` | — | ID grup yang diblokir (bawaan dari kode asli) |
-| `USERBOT_RMBG_API` | — | API remove.bg untuk modul stiker |
-
-3. Jalankan `pip install -r requirements.txt`, lalu restart bot.
-
-Egg Pterodactyl baru yang sudah memuat semua variabel `USERBOT_*` di tab
-Startup ada di `deploy/egg-penelssmstore-userbot-pterodactyl.json`. Impor
-egg lewat **Admin Panel → Nests → Import Egg**, lalu buat server dengan egg
-tersebut. Kolom `USERBOT_*` di tab Startup boleh dikosongkan bila nilainya
-ingin diisi lewat file `.env`.
-
-### 29.2 Login userbot
-
-Buka bot manajemen PyroUbot → kirim `/start` → tekan tombol buat userbot →
-kirim nomor `+62…` → kirim kode OTP (boleh dengan spasi, contoh
-`1 2 3 4 5`) → (bila ada) password 2FA. Userbot aktif dan tersimpan di
-database PyroUbot, lalu tersambung lagi otomatis saat bot restart. Admin
-dan masa aktif diatur dari bot manajemen (`/start`, `.addadmin`, `.prem`,
-dll.) atau dari userbot.
-
-Owner (`USERBOT_OWNER_ID`) selalu bisa membuat userbot tanpa perlu masuk
-daftar premium. Bila bot manajemen tidak membalas `/start`, buka `/admin` →
-**🤖 Userbot**: di sana tertulis alasan bot gagal start (token/API kosong
-atau pesan error Telegram), dan periksa apakah username di log
-`[PyroUbot] Bot manajemen aktif: @...` sama dengan bot yang kamu chat.
-
-### 29.3 Perintah userbot
-
-Semua perintah modul PyroUbot bisa dipakai di **Saved Messages, chat
-pribadi, dan grup**, selama pesannya dikirim dari akun userbot sendiri
-(filter `filters.me`), sama seperti kode aslinya. Prefix bawaan `.` dan bisa
-diubah dengan `.prefix [simbol]`.
-
-Contoh: `.help` (menu inline lewat bot manajemen), `.alive`, `.ping`,
-`.addadmin`, `.broadcast`, `.notes`, `.tr`, `.mmf`, dll. Daftar lengkap ada
-di `.help` (bila bot manajemen aktif) atau di file `PyroUbot/modules/*.py`
-(`__HELP__`).
-
-Catatan: notifikasi pesanan otomatis lewat userbot lama (SMM, nokos,
-deposit) sudah tidak ada karena seluruh kode userbot lama diganti PyroUbot.
-Notifikasi pelanggan dari bot toko tetap berjalan seperti biasa.
-
-### 29.3.1 Bila perintah userbot tidak menjawab
-
-1. Pastikan bot sudah di-restart setelah update kode. Userbot yang login
-   setelah modul dimuat kini langsung mendapat handler, tetapi restart tetap
-   diperlukan setelah memperbarui kode.
-2. Buka `/admin` → **🤖 Userbot**. Bot manajemen harus **Aktif** dan jumlah
-   userbot tersambung harus lebih dari 0.
-3. Kirim perintah dari akun userbot sendiri di Saved Messages. Akun lain tidak
-   akan memicu perintah (filter `filters.me`).
-4. Cek log/Console:
-   - `[PyroUbot] Bot manajemen aktif: @...` → bot manajemen jalan.
-   - `[INFO] - (<id>) - STARTED` → userbot tersambung.
-   - `Modul PyroUbot <nama> gagal dimuat: ...` → dependensi belum terpasang.
-     Jalankan ulang `pip install -r requirements.txt` (atau Reinstall Server
-     di Pterodactyl).
-   - `ERROR: Could not install packages due to an OSError: [Errno 28]
-     No space left on device` → kuota disk server penuh saat memasang paket.
-     `opencv-python-headless` dan `numpy` (±115 MB) sudah dihapus dari
-     `requirements.txt` karena hanya dipakai perintah `.tiny` (gif/mp4).
-     `py-tgcalls`/`ntgcalls` (±140 MB) dan `uvloop` (±17 MB) juga dihapus;
-     tanpa `py-tgcalls`, modul panggilan suara (`vctools`) tidak dimuat,
-     modul lain tetap jalan. Hapus folder `deps/` lewat File Manager
-     Pterodactyl (atau Reinstall Server), tarik kode terbaru, lalu Start.
-     Egg baru menghapus `deps/` lama sebelum memasang ulang dan menarik kode
-     sebelum `pip`; bot juga menghapus `deps/` lama saat pasang ulang
-     otomatis. Bila masih penuh, naikkan **Disk Space** server atau hapus
-     file lama di `/home/container` (backup, log, file sesi).
-   - `ModuleNotFoundError: No module named 'aiohttp'` (atau modul lain) →
-     dependensi belum lengkap, biasanya karena `pip` masih memakai
-     `requirements.txt` lama sebelum kode terbaru ditarik. Bot kini mencoba
-     memasang ulang `requirements.txt` otomatis saat PyroUbot gagal diimpor
-     (lihat log `Dependensi PyroUbot selesai dipasang`). Pastikan kode sudah
-     terbaru (`BRANCH=main`), `AUTO_UPDATE=1` di tab Startup, lalu restart.
-   - `Userbot <nama> gagal tersambung: ...` → sesi tidak valid. Login ulang
-     lewat bot manajemen.
-5. Coba perintah tanpa prefix lain: `.ping`, lalu `.help`. Bila prefix pernah
-   diubah dan lupa, kirim `.prefix .` untuk kembali ke titik. Bila prefix sudah
-   bukan `.`, pakai prefix yang terakhir dipakai (misal `!help`).
-
-### 29.4 Uji otomatis
-
-```
-PYTHONPATH=. .venv/bin/python tools/test_userbot.py
-```
-
-Menguji konfigurasi, database SQLite PyroUbot, prefix/perintah, pemuatan
-semua modul, fallback `ask`/keyboard, dan siklus hidup runtime.
 
 ## 30. Saldo, log, banner, dan hak admin
 

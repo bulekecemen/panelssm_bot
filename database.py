@@ -105,20 +105,6 @@ CREATE TABLE IF NOT EXISTS deposit_payments (
     updated_at         TEXT NOT NULL
 );
 
--- Session userbot owner. Satu baris saja (id=1); ``session_enc`` selalu
--- terenkripsi dan tidak pernah ditampilkan di chat.
-CREATE TABLE IF NOT EXISTS userbot_session (
-    id                 INTEGER PRIMARY KEY CHECK (id = 1),
-    owner_id           INTEGER NOT NULL,
-    phone              TEXT NOT NULL DEFAULT '',
-    session_enc        TEXT NOT NULL DEFAULT '',
-    status             TEXT NOT NULL DEFAULT 'inactive',
-    device             TEXT NOT NULL DEFAULT '',
-    last_error         TEXT NOT NULL DEFAULT '',
-    created_at         TEXT NOT NULL,
-    updated_at         TEXT NOT NULL
-);
-
 -- Pendaftar notifikasi stok (kini dipakai katalog SekaliPay).
 CREATE TABLE IF NOT EXISTS stock_alerts (
     telegram_id        INTEGER NOT NULL,
@@ -759,8 +745,6 @@ DEFAULT_SETTINGS = {
     # Jumlah deposit terbuka yang boleh dimiliki satu pengguna (1 - 10).
     "deposit_max_open": "2",
     "deposit_instructions": "",
-    # Notifikasi pesanan ke chat userbot owner. "0" = mati (mute).
-    "userbot_notify": "1",
     "nokos_enabled": "1",
     "nokos_api_key": "",
     "nokos_kurs": "16000",

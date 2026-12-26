@@ -22,13 +22,8 @@ def _grid(buttons: Sequence[InlineKeyboardButton], per_row: int = 2) -> list[lis
     return [list(buttons[i : i + per_row]) for i in range(0, len(buttons), per_row)]
 
 
-def admin_home(show_userbot: bool = False) -> InlineKeyboardMarkup:
-    """Panel admin: aksi utama hijau, navigasi biru, alat bantu tanpa warna.
-
-    ``show_userbot`` hanya untuk owner: menampilkan tombol menu Userbot.
-    """
-
-    userbot_row = [btn("🤖 Userbot", "adm:ub", style="primary")] if show_userbot else []
+def admin_home() -> InlineKeyboardMarkup:
+    """Panel admin: aksi utama hijau, navigasi biru, alat bantu tanpa warna."""
 
     return kb(
         [
@@ -73,7 +68,6 @@ def admin_home(show_userbot: bool = False) -> InlineKeyboardMarkup:
                 btn("🗂️ Log Sistem", "adm:logs", style="primary"),
             ],
             [btn("👥 Hak Admin", "adm:roles", style="primary")],
-            userbot_row,
             [btn("🗄️ Backup Database", "adm:backup")],
             [btn("🏠 Menu Utama", "m:home")],
         ]
@@ -82,12 +76,6 @@ def admin_home(show_userbot: bool = False) -> InlineKeyboardMarkup:
 
 def back_admin(data: str = "adm:home", label: str = "⬅️ Admin") -> InlineKeyboardMarkup:
     return kb([[btn(label, data, style="primary")]])
-
-
-def userbot_menu() -> InlineKeyboardMarkup:
-    """Tombol layar status PyroUbot di panel admin."""
-
-    return kb([[btn("⬅️ Admin", "adm:home", style="primary")]])
 
 
 def receipt_backfill(count: int, confirm: bool = True) -> InlineKeyboardMarkup:
