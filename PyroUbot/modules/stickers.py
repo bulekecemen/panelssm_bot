@@ -3,7 +3,10 @@ import os
 import random
 from io import BytesIO
 
-import cv2
+try:
+    import cv2
+except ImportError:  # opencv opsional; modul stiker lain tetap jalan
+    cv2 = None
 from PIL import Image
 from pyrogram import *
 from pyrogram.enums import ParseMode
@@ -123,6 +126,10 @@ async def _(client, message):
     reply = message.reply_to_message
     if not (reply and (reply.media)):
         return await message.reply("silahkan balas ke pesan sticker!")
+    if cv2 is None:
+        return await message.reply(
+            "Perintah tiny butuh paket opencv yang tidak terpasang di server ini."
+        )
     Tm = await message.reply("processing...")
     ik = await client.download_media(reply)
     im1 = Image.open("storage/TM_BLACK.png")
